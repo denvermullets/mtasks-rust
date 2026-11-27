@@ -596,6 +596,11 @@ pub enum Message {
     ProjectIssueSortChanged(display::ProjectIssueSort),
     /// Change which of a project page's issues are listed (All / Active).
     ProjectIssueFilterChanged(display::ProjectIssueFilter),
+    /// The pointer entered a project page's issue row (local issue id).
+    ProjectIssueRowEntered(String),
+    /// The pointer left that row; clears only if it is still the hovered one,
+    /// so a leave arriving after the next row's enter can't undo it.
+    ProjectIssueRowLeft(String),
     /// Toggle the "Hide completed" filter.
     ToggleHideCompletedProjects,
 
@@ -1245,6 +1250,8 @@ pub struct App {
     project_issue_sort: display::ProjectIssueSort,
     /// Project page Issues list filter (session-only; Rails defaults to Active).
     project_issue_filter: display::ProjectIssueFilter,
+    /// Project page issue row under the pointer: shows its labels, dims its title.
+    hovered_project_issue: Option<String>,
     /// "Hide completed" filter for the Projects table; defaults on, matching Rails.
     hide_completed_projects: bool,
     /// Header search text and the view it was typed on. The filter only applies
@@ -4037,6 +4044,7 @@ impl App {
             project_sort_dir: SortDir::Asc,
             project_issue_sort: display::ProjectIssueSort::default(),
             project_issue_filter: display::ProjectIssueFilter::default(),
+            hovered_project_issue: None,
             hide_completed_projects: true,
             search_query: String::new(),
             search_view: View::Board,
@@ -8237,6 +8245,14 @@ impl App {
             Message::ProjectIssueFilterChanged(filter) => {
                 self.project_issue_filter = filter;
             }
+            Message::ProjectIssueRowEntered(id) => {
+                self.hovered_project_issue = Some(id);
+            }
+            Message::ProjectIssueRowLeft(id) => {
+                if self.hovered_project_issue.as_deref() == Some(id.as_str()) {
+                    self.hovered_project_issue = None;
+                }
+            }
             Message::ToggleHideCompletedProjects => {
                 self.hide_completed_projects = !self.hide_completed_projects;
             }
@@ -9084,6 +9100,8 @@ impl App {
                             self.board_display(),
                             self.project_issue_sort,
                             self.project_issue_filter,
+                            &self.issue_labels,
+                            self.hovered_project_issue.as_deref(),
                             &self.lanes,
                             &self.teams,
                             &self.detail_comments,

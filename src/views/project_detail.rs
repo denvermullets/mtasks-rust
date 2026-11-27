@@ -1,10 +1,11 @@
-use iced::widget::{button, column, container, pick_list, row, scrollable, text_editor, text_input};
+use iced::widget::{button, column, container, mouse_area, pick_list, row, scrollable, text_editor, text_input};
 use crate::views::text;
 use iced::{Alignment, Border, Element, Length, Theme};
 
 use crate::app::{Message, View};
 use crate::scroll::{track, ScrollKey};
-use crate::db::models::{Comment, Issue, Lane, Member, Priority, Project, ProjectStatus, Team};
+use crate::db::models::{Comment, Issue, Label, Lane, Member, Priority, Project, ProjectStatus, Team};
+use crate::views::labels as labels_view;
 use crate::theme::{self as t, radius, space, type_scale};
 use crate::views::issue_detail::{new_comment_composer, push_thread, CommentAttachments, ThreadCtx};
 use crate::display::{CardProperty, DisplayOptions, ProjectIssueFilter, ProjectIssueSort};
@@ -180,6 +181,9 @@ pub fn view<'a>(
     display: &'a DisplayOptions,
     issue_sort: ProjectIssueSort,
     issue_filter: ProjectIssueFilter,
+    issue_labels: &'a std::collections::HashMap<String, Vec<Label>>,
+    // The issue row under the pointer: its labels show and its title dims.
+    hovered_issue: Option<&'a str>,
     lanes: &'a [Lane],
     teams: &'a [Team],
     comments: &'a [Comment],
@@ -327,7 +331,17 @@ pub fn view<'a>(
                 card_layout(page_width(main_width, placement == util::PropertiesPlacement::Sidebar))
             },
             burndown(project, issues),
-            issues_section(visible, display, issue_sort, issue_filter, team, lanes, terminal_showing),
+            issues_section(
+                visible,
+                display,
+                issue_sort,
+                issue_filter,
+                issue_labels,
+                hovered_issue,
+                team,
+                lanes,
+                terminal_showing,
+            ),
         ))
         .push(SHOW_PROJECT_DISCUSSION.then(|| {
             discussion_section(
@@ -765,6 +779,8 @@ fn issues_section<'a>(
     display: &'a DisplayOptions,
     sort: ProjectIssueSort,
     filter: ProjectIssueFilter,
+    issue_labels: &'a std::collections::HashMap<String, Vec<Label>>,
+    hovered_issue: Option<&'a str>,
     team: Option<&'a Team>,
     lanes: &'a [Lane],
     terminal_showing: bool,
@@ -791,7 +807,17 @@ fn issues_section<'a>(
         col = col.push(text("No issues to show").size(type_scale::SM).color(t::text_muted()));
     } else {
         for issue in scoped {
-            col = col.push(issue_row(issue, display, team, lanes, terminal_showing));
+            // Labels only while hovered: the list stays one quiet line per issue.
+            let hovered = hovered_issue == Some(issue.id.as_str());
+            let labels = match issue_labels.get(&issue.id) {
+                Some(ls) if hovered => ls.as_slice(),
+                _ => &[],
+            };
+            col = col.push(
+                mouse_area(issue_row(issue, display, team, lanes, labels, hovered, terminal_showing))
+                    .on_enter(Message::ProjectIssueRowEntered(issue.id.clone()))
+                    .on_exit(Message::ProjectIssueRowLeft(issue.id.clone())),
+            );
         }
     }
 
@@ -867,6 +893,10 @@ fn issue_row<'a>(
     d: &DisplayOptions,
     team: Option<&'a Team>,
     lanes: &'a [Lane],
+    // Shown after the title (empty unless hovered).
+    labels: &'a [Label],
+    // Hovered rows dim the title so the labels read first.
+    hovered: bool,
     terminal_showing: bool,
 ) -> Element<'a, Message> {
     let mut content = row![].spacing(space::S3).align_y(Alignment::Center);
@@ -895,12 +925,22 @@ fn issue_row<'a>(
         container(
             text(&issue.title)
                 .size(type_scale::SM)
-                .color(t::text_primary())
+                .color(if hovered { t::text_muted() } else { t::text_primary() })
                 .wrapping(iced::widget::text::Wrapping::None),
         )
         .width(Length::Fill)
         .clip(true),
     );
+    // Labels keep their full width; the title cell gives way to them.
+    if !labels.is_empty() {
+        content = content.push(
+            labels
+                .iter()
+                .fold(row![].spacing(space::S1).align_y(Alignment::Center), |r, l| {
+                    r.push(labels_view::static_chip(l))
+                }),
+        );
+    }
     // Right-hand facts, only the enabled ones.
     let mut facts: Vec<String> = Vec::new();
     // A project's list is about progress: status always shows, assignee never.
