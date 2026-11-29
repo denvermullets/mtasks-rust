@@ -187,7 +187,13 @@ fn prep_upload_create_in(conn: &Connection, entity_id: &str) -> Prep<UploadPrep>
     }
     // A comment's files upload while it is still being written (and while it
     // has no remote id): its create waits for them, not the other way round.
-    if a.owner_kind != attachments::OwnerKind::Comment {
+    // Same for an inline image anywhere: it is a bare blob, and the body that
+    // references it (an issue create included) waits on its upload. Gating it
+    // on the owner would deadlock an image pasted into a new issue, whose row
+    // may not even exist yet.
+    if a.owner_kind != attachments::OwnerKind::Comment
+        && a.upload_kind != attachments::UploadKind::InlineImage
+    {
         if let Err(o) = owner_remote_id(conn, &a) {
             return Prep::Done(o);
         }
@@ -521,6 +527,29 @@ mod tests {
             prep_attachment_create_in(&conn, &a.id),
             Prep::Done(Outcome::LeavePending(_))
         ));
+    }
+
+    #[test]
+    fn an_inline_image_uploads_before_its_issue_exists_or_has_a_remote_id() {
+        let conn = setup_labels_db(); // i1 has no remote id; "future" has no row
+        for owner in ["i1", "future"] {
+            let a = attachments::add_pending(
+                &conn,
+                &attachments::NewPending {
+                    owner_kind: crate::db::attachments::OwnerKind::Issue,
+                    owner_id: owner.into(),
+                    filename: "image.png".into(),
+                    content_type: "image/png".into(),
+                    byte_size: 12,
+                    checksum: "abc==".into(),
+                    outbox_path: "/tmp/outbox/x".into(),
+                    kind: crate::files::validate::UploadKind::InlineImage,
+                    placeholder_uuid: Some(format!("p-{owner}")),
+                },
+            )
+            .unwrap();
+            assert!(matches!(prep_upload_create_in(&conn, &a.id), Prep::Ready(_)), "{owner}");
+        }
     }
 
     #[test]

@@ -630,6 +630,8 @@ pub enum Message {
     /// Cmd+V with an image-only clipboard in the issue description editor.
     PasteImageIntoDescription,
     PasteImageIntoProjectDescription,
+    /// Cmd+V with an image-only clipboard in the new/edit issue form's description.
+    PasteImageIntoIssueForm,
     /// Cmd+V with an image-only clipboard in the comment / inline reply composer.
     PasteImageIntoComment,
     PasteImageIntoReply,
@@ -1663,7 +1665,7 @@ impl App {
 
     fn close_form_page(&mut self) {
         self.modal = Modal::None;
-        self.issue_form = None;
+        self.discard_issue_form();
         self.project_form = None;
         self.recurring_form = None;
     }
@@ -1986,6 +1988,19 @@ impl App {
             return self.project_detail.as_mut().map(|d| &mut d.suggest);
         }
         self.issue_detail.as_mut().map(|d| &mut d.suggest)
+    }
+
+    /// Close the issue form without saving. A new issue's pasted images are
+    /// cancelled so their uploads never send; a saved or edited issue keeps its.
+    fn discard_issue_form(&mut self) {
+        let Some(form) = self.issue_form.take() else { return };
+        let conn = self.db();
+        if matches!(
+            crate::db::attachments::discard_unsent_for_unsaved_issue(&conn, &form.issue_id),
+            Ok(n) if n > 0
+        ) {
+            self.pending_sync_count = sync_queue::pending_count(&conn).unwrap_or(0);
+        }
     }
 
     /// Comment drafts do not survive leaving their detail view (the state is
@@ -6129,7 +6144,9 @@ impl App {
                                 .map(|m| m.id)
                         });
                         let issue = Issue {
-                            id: uuid::Uuid::new_v4().to_string(),
+                            // Minted when the form opened: it owns the
+                            // images pasted into the description.
+                            id: form.issue_id.clone(),
                             title: form.title.trim().to_string(),
                             description: description.clone(),
                             priority: form.priority.to_i32(),
@@ -7009,7 +7026,7 @@ impl App {
                     }
                 }
                 self.modal = Modal::None;
-                self.issue_form = None;
+                self.discard_issue_form();
                 self.settings_form = None;
                 self.project_form = None;
                 self.recurring_form = None;
@@ -7589,6 +7606,35 @@ impl App {
                             ));
                         }
                         self.load_detail_dependencies(&conn);
+                        self.pending_sync_count = sync_queue::pending_count(&conn).unwrap_or(0);
+                    }
+                    Err(reason) => self.push_toast(reason, ToastKind::Error, false),
+                }
+            }
+
+            Message::PasteImageIntoIssueForm => {
+                let Some(owner) = self.issue_form.as_ref().map(|f| f.issue_id.clone()) else {
+                    return Task::none();
+                };
+                let crate::files::paste::ClipboardPaste::Image(png) =
+                    crate::files::paste::read_clipboard()
+                else {
+                    return Task::none();
+                };
+                let conn = self.db();
+                match crate::files::paste::paste_image_placeholder(
+                    &conn,
+                    &crate::files::outbox::default_root(),
+                    crate::db::attachments::OwnerKind::Issue,
+                    &owner,
+                    &png,
+                ) {
+                    Ok(text) => {
+                        if let Some(f) = &mut self.issue_form {
+                            f.description.perform(iced::widget::text_editor::Action::Edit(
+                                iced::widget::text_editor::Edit::Paste(std::sync::Arc::new(text)),
+                            ));
+                        }
                         self.pending_sync_count = sync_queue::pending_count(&conn).unwrap_or(0);
                     }
                     Err(reason) => self.push_toast(reason, ToastKind::Error, false),

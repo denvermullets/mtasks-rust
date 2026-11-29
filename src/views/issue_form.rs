@@ -15,6 +15,10 @@ pub struct IssueFormState {
     pub priority: Priority,
     pub lane_id: String,
     pub editing_issue_id: Option<String>,
+    /// The local id the issue is saved with: minted up front for a create (as
+    /// a comment draft's id is), the issue's own id on edit. It owns the
+    /// images pasted into the description before the issue row exists.
+    pub issue_id: String,
     /// Local UUIDs of labels attached to this issue, toggled via the chip grid.
     pub selected_label_ids: Vec<String>,
     /// Local UUID of the parent issue when creating a sub-issue. Ignored on
@@ -64,6 +68,7 @@ impl IssueFormState {
             priority: Priority::None,
             lane_id: default_lane_id,
             editing_issue_id: None,
+            issue_id: uuid::Uuid::new_v4().to_string(),
             selected_label_ids: Vec::new(),
             parent_issue_id: None,
             project_id: None,
@@ -110,6 +115,7 @@ impl IssueFormState {
             priority: Priority::from_i32(issue.priority),
             lane_id: issue.lane_id.clone(),
             editing_issue_id: Some(issue.id.clone()),
+            issue_id: issue.id.clone(),
             selected_label_ids: label_ids,
             parent_issue_id: issue.parent_issue_id.clone(),
             project_id: issue.project_id.clone(),
@@ -485,10 +491,13 @@ pub fn page<'a>(
     let description = crate::undo_editor::view(
         &form.description,
         Message::IssueDescriptionChanged,
-        crate::views::issue_detail::editor_binding(None, form.suggest.is_some()),
+        crate::views::issue_detail::paste_image_binding(
+            crate::views::issue_detail::editor_binding(None, form.suggest.is_some()),
+            Message::PasteImageIntoIssueForm,
+        ),
     )
     .id(crate::undo_input::id(DESCRIPTION_KEY))
-    .placeholder("Add description (drop files here)...")
+    .placeholder("Add description (drop files or paste images here)...")
     .padding(0)
     .size(type_scale::SM)
     .style(form_page::borderless_editor)

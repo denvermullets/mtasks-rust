@@ -586,6 +586,27 @@ pub fn discard_unsent_for_drafts(conn: &Connection, draft_ids: &[&str]) -> Resul
     Ok(removed)
 }
 
+/// A new-issue form was closed without saving: cancel the unsent pasted images
+/// owned by the id the issue would have had. A no-op once an `issues` row with
+/// that id exists (saved, or an edit form). Returns how many rows were removed.
+pub fn discard_unsent_for_unsaved_issue(conn: &Connection, issue_id: &str) -> Result<usize> {
+    let saved: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM issues WHERE id = ?1)",
+        params![issue_id],
+        |r| r.get(0),
+    )?;
+    if saved {
+        return Ok(0);
+    }
+    let mut removed = 0;
+    for a in list_for_owner(conn, OwnerKind::Issue, issue_id)? {
+        if remove_local(conn, &a.id)? {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
 /// Inline-image uploads of an owner that are ready for their body to be sent:
 /// placeholder uuid -> (signed id, blob filename). FAILED rows are left out on
 /// purpose, so a body waiting on one stays blocked until Retry/Remove.
@@ -769,6 +790,42 @@ mod comment_file_tests {
         assert!(get(&c, &kept.id).unwrap().is_some());
         let queued: i64 = c
             .query_row("SELECT COUNT(*) FROM sync_queue WHERE entity_id = ?1", params![staged.id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(queued, 0);
+    }
+
+    fn new_inline_image(issue: &str) -> NewPending {
+        NewPending {
+            owner_kind: OwnerKind::Issue,
+            owner_id: issue.into(),
+            filename: "image.png".into(),
+            content_type: "image/png".into(),
+            byte_size: 3,
+            checksum: "abc==".into(),
+            outbox_path: "/tmp/outbox/i".into(),
+            kind: UploadKind::InlineImage,
+            placeholder_uuid: Some("p1".into()),
+        }
+    }
+
+    #[test]
+    fn closing_a_new_issue_form_cancels_its_pasted_images_but_not_a_saved_issues() {
+        let c = conn();
+        let unsaved = add_pending(&c, &new_inline_image("draft")).unwrap();
+        let saved = add_pending(&c, &new_inline_image("saved")).unwrap();
+        c.execute("PRAGMA foreign_keys=OFF", []).ok();
+        c.execute(
+            "INSERT INTO issues (id, title, lane_id, team_id, created_at, updated_at)
+             VALUES ('saved', 't', 'l', 'tm', 'x', 'x')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(discard_unsent_for_unsaved_issue(&c, "draft").unwrap(), 1);
+        assert_eq!(discard_unsent_for_unsaved_issue(&c, "saved").unwrap(), 0);
+        assert!(get(&c, &unsaved.id).unwrap().is_none());
+        assert!(get(&c, &saved.id).unwrap().is_some());
+        let queued: i64 = c
+            .query_row("SELECT COUNT(*) FROM sync_queue WHERE entity_id = ?1", params![unsaved.id], |r| r.get(0))
             .unwrap();
         assert_eq!(queued, 0);
     }
