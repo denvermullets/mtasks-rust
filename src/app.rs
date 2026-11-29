@@ -4589,6 +4589,7 @@ impl App {
         let tab_before = self.active_tab_key().cloned();
         let saved_view_before = self.open_view.as_ref().map(|v| v.view_id.clone());
         let team_nav = matches!(message, Message::SelectTeamView(..));
+        let terminal_keys_before = self.terminals.takes_keys(self.modal != Modal::None);
         let mut task = self.update_inner(message);
         if form_page_before
             && self.form_page_open()
@@ -4623,6 +4624,12 @@ impl App {
         let panel_scope = self.panel_scope();
         self.terminals.set_pinned(self.removed_team_tab());
         self.terminals.sync(panel_scope.as_ref());
+        // A Terminal taking the keyboard takes it from the app's text fields
+        // too: an editor left focused (a comment composer, say) would
+        // otherwise also handle Cmd+V and the keys meant for the shell.
+        if !terminal_keys_before && self.terminals.takes_keys(self.modal != Modal::None) {
+            task = Task::batch([task, crate::form_focus::unfocus_all()]);
+        }
         crate::dock_badge::set_unread(self.notif_unread_count > 0);
         let task = Task::batch([task, self.request_visible_images()]);
         if sync_queue::take_local_write() && self.config.api_token.is_some() {
