@@ -4,13 +4,16 @@
 //! before each edit. Typing is grouped into word-sized steps, so one Cmd+Z
 //! removes a word, not a character. [`view`] builds the editor with Cmd+Z /
 //! Cmd+Shift+Z bound, and [`EditorAction`] carries those keys to `update`.
+//! It also binds macOS Cmd+Delete (delete back to the start of the line),
+//! which iced runs as a plain Backspace.
 
 use std::ops::Deref;
 use std::sync::Arc;
 
 use iced::advanced::text::highlighter::PlainText;
 use iced::keyboard::Key;
-use iced::widget::text_editor::{Action, Binding, Content, Edit, KeyPress, Status, TextEditor};
+use iced::keyboard::key::Named;
+use iced::widget::text_editor::{Action, Binding, Content, Edit, KeyPress, Motion, Status, TextEditor};
 
 /// Most undo steps kept per editor.
 const MAX_STEPS: usize = 200;
@@ -21,6 +24,8 @@ pub enum EditorAction {
     Perform(Action),
     Undo,
     Redo,
+    /// Cmd+Delete: remove the selection, or else back to the line's start.
+    DeleteToLineStart,
 }
 
 impl EditorAction {
@@ -167,6 +172,18 @@ impl UndoableContent {
                     self.restore(&s);
                 }
             }
+            EditorAction::DeleteToLineStart => {
+                if self.content.selection().is_some() {
+                    self.perform(Action::Edit(Edit::Backspace));
+                } else {
+                    // At the line's start this joins it to the line above,
+                    // like macOS.
+                    self.perform_as_one([
+                        Action::Select(Motion::Home),
+                        Action::Edit(Edit::Backspace),
+                    ]);
+                }
+            }
         }
     }
 
@@ -251,12 +268,16 @@ fn floor_char_boundary(s: &str, mut i: usize) -> usize {
     i
 }
 
-/// Undo/redo for a key press: Cmd+Z and Cmd+Shift+Z.
+/// The editor's own keys: Cmd+Z / Cmd+Shift+Z undo and redo, and Cmd+Delete
+/// deletes back to the start of the line.
 pub fn undo_key(press: &KeyPress) -> Option<EditorAction> {
     if !matches!(press.status, Status::Focused { .. }) || !press.modifiers.command() {
         return None;
     }
     match press.key.as_ref() {
+        Key::Named(Named::Backspace) if press.modifiers.macos_command() && !press.modifiers.alt() => {
+            Some(EditorAction::DeleteToLineStart)
+        }
         Key::Character(c) if c.eq_ignore_ascii_case("z") => Some(if press.modifiers.shift() {
             EditorAction::Redo
         } else {
@@ -294,7 +315,6 @@ pub fn view<'a, M: Clone + 'a>(
 mod tests {
     use super::*;
     use iced::keyboard::Modifiers;
-    use iced::widget::text_editor::Motion;
 
     fn typed(c: &mut UndoableContent, s: &str) {
         for ch in s.chars() {
@@ -433,5 +453,42 @@ mod tests {
         assert!(undo_key(&press("z", Modifiers::empty(), Status::Focused { is_hovered: false })).is_none());
         assert!(undo_key(&press("z", cmd, Status::Active)).is_none());
         assert!(undo_key(&press("c", cmd, Status::Focused { is_hovered: false })).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cmd_delete_maps_to_delete_to_line_start() {
+        let focused = Status::Focused { is_hovered: false };
+        let backspace = |modifiers| KeyPress {
+            key: Key::Named(Named::Backspace),
+            modified_key: Key::Named(Named::Backspace),
+            ..press("", modifiers, focused)
+        };
+        assert!(matches!(undo_key(&backspace(Modifiers::LOGO)), Some(EditorAction::DeleteToLineStart)));
+        assert!(undo_key(&backspace(Modifiers::empty())).is_none());
+        assert!(undo_key(&backspace(Modifiers::ALT)).is_none());
+    }
+
+    #[test]
+    fn delete_to_line_start_is_one_step_and_joins_at_the_line_start() {
+        let mut c = UndoableContent::new();
+        typed(&mut c, "first\nhello world");
+        c.apply(EditorAction::DeleteToLineStart);
+        assert_eq!(text(&c), "first\n");
+        c.apply(EditorAction::DeleteToLineStart); // at the line's start: join
+        assert_eq!(text(&c), "first");
+        c.apply(EditorAction::Undo);
+        assert_eq!(text(&c), "first\n");
+        c.apply(EditorAction::Undo);
+        assert_eq!(text(&c), "first\nhello world");
+    }
+
+    #[test]
+    fn delete_to_line_start_removes_only_the_selection() {
+        let mut c = UndoableContent::with_text("hello world");
+        c.perform(Action::Move(Motion::End));
+        c.perform(Action::Select(Motion::WordLeft));
+        c.apply(EditorAction::DeleteToLineStart);
+        assert_eq!(text(&c), "hello ");
     }
 }
