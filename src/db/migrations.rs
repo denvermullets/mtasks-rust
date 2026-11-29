@@ -949,6 +949,15 @@ const MIGRATIONS: &[Migration] = &[
             DELETE FROM list_etags WHERE list = 'members';
         ",
     },
+    Migration {
+        version: 45,
+        name: "panel_states_splits",
+        up: "
+            -- How a Tab's Terminal panes share the panel after a divider
+            -- drag: JSON [[column weights], [row weights]]. NULL is even.
+            ALTER TABLE panel_states ADD COLUMN splits TEXT;
+        ",
+    },
 ];
 
 /// Migrations that rebuild a table other tables reference. They must run with

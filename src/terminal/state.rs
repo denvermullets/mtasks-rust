@@ -23,7 +23,7 @@ use iced::{event, window, Element, Size, Subscription, Task};
 use super::attention::{self, Alert, Need};
 use super::input::{self, Route};
 use super::links::Link;
-use super::panel::{self, Dock, Layout, PanelState, Toggle, MAX_PANES};
+use super::panel::{self, Axis, Dock, Layout, PanelState, Splits, Toggle, MAX_PANES};
 use super::roster::Roster;
 use crate::db::panel_states::StoredPanel;
 use super::{
@@ -64,6 +64,9 @@ pub enum TerminalMessage {
     /// The pointer pressed the strip (docked at the bottom) or the left edge
     /// (docked right).
     DragStart,
+    /// The pointer pressed the divider after column or row `index` of the
+    /// panes.
+    SplitDragStart(Axis, usize),
     /// The pointer moved (window x, y) while dragging.
     DragMove(f32, f32),
     /// The right-docked panel's body (every pane, strip excluded) was laid
@@ -114,12 +117,18 @@ pub enum TerminalMessage {
 
 static WAKE_RX: OnceLock<Mutex<Option<UnboundedReceiver<()>>>> = OnceLock::new();
 
-/// A resize drag in progress: the panel's height docked at the bottom, its
-/// width docked right. The first pointer move after the press fixes where the
-/// drag started (y or x).
+/// A resize drag in progress. The first pointer move after the press fixes
+/// where the drag started (y or x).
 struct Drag {
     start: Option<f32>,
-    start_size: f32,
+    kind: DragKind,
+}
+
+enum DragKind {
+    /// The panel's height docked at the bottom, its width docked right.
+    Panel { start_size: f32 },
+    /// The divider after column or row `index`, from the splits at the press.
+    Split { axis: Axis, index: usize, start: Splits },
 }
 
 pub struct TerminalState {
@@ -328,20 +337,33 @@ impl TerminalState {
                     Dock::Bottom => self.height(),
                     Dock::Right => self.panel_width(),
                 };
-                self.drag = Some(Drag { start: None, start_size });
+                self.drag = Some(Drag { start: None, kind: DragKind::Panel { start_size } });
+            }
+            TerminalMessage::SplitDragStart(axis, index) => {
+                let start = self.panel.splits;
+                self.drag = Some(Drag { start: None, kind: DragKind::Split { axis, index, start } });
             }
             TerminalMessage::DragMove(x, y) => {
                 let (window, inset, sidebar) = (self.window, self.right_inset, self.sidebar);
+                let body = self.body();
+                let (cols, rows) = self.panel.layout.grid(self.dock);
                 if let Some(drag) = &mut self.drag {
-                    match self.dock {
-                        Dock::Bottom => {
+                    match (&drag.kind, self.dock) {
+                        (DragKind::Panel { start_size }, Dock::Bottom) => {
                             let start = *drag.start.get_or_insert(y);
-                            self.panel.height =
-                                Some(panel::drag_height(window.height, drag.start_size, start, y));
+                            self.panel.height = Some(panel::drag_height(window.height, *start_size, start, y));
                         }
-                        Dock::Right => {
+                        (DragKind::Panel { start_size }, Dock::Right) => {
                             let start = *drag.start.get_or_insert(x);
-                            self.width = Some(panel::drag_width(window.width, sidebar, inset, drag.start_size, start, x));
+                            self.width = Some(panel::drag_width(window.width, sidebar, inset, *start_size, start, x));
+                        }
+                        (DragKind::Split { axis, index, start: splits }, _) => {
+                            let (at, n, total) = match axis {
+                                Axis::Cols => (x, cols, body.0),
+                                Axis::Rows => (y, rows, body.1),
+                            };
+                            let start = *drag.start.get_or_insert(at);
+                            self.panel.splits = splits.dragged(*axis, n, total, *index, at - start);
                         }
                     }
                 }
@@ -385,7 +407,7 @@ impl TerminalState {
                 }
             }
             TerminalMessage::SetLayout(layout) => {
-                self.panel.layout = layout;
+                self.panel.set_layout(layout);
                 self.focus_slot(self.panel.focused_pane);
                 self.sent_size.clear();
             }
@@ -522,8 +544,8 @@ impl TerminalState {
         let mut shown = shown;
         // A restored Terminal starts its shell when a pane first shows it.
         if on_screen {
-            for pane in shown.iter_mut().take(layout.slots()) {
-                if let Some(started) = pane.and_then(|id| self.start_restored(id)) {
+            for (slot, pane) in shown.iter_mut().take(layout.slots()).enumerate() {
+                if let Some(started) = pane.and_then(|id| self.start_restored(id, slot)) {
                     *pane = Some(started);
                 }
             }
@@ -556,11 +578,12 @@ impl TerminalState {
         }
         // A pane takes its Terminal's size; a hidden Terminal keeps its last.
         if let (true, Some(cell)) = (on_screen, self.cell) {
-            let grid = self.grid(cell);
             // A too-small pane leaves its PTY at the last size; enlarging
             // the pane sends the new one.
-            for id in visible_ids.iter().flatten().filter(|_| !panel::too_small(grid.0, grid.1)) {
-                if self.sent_size.get(id) != Some(&grid) {
+            for (slot, id) in visible_ids.iter().enumerate() {
+                let Some(id) = id else { continue };
+                let grid = self.grid(cell, slot);
+                if !panel::too_small(grid.0, grid.1) && self.sent_size.get(id) != Some(&grid) {
                     self.sent_size.insert(*id, grid);
                     self.terminals.resize(*id, grid.0, grid.1, cell.0, cell.1);
                 }
@@ -640,13 +663,13 @@ impl TerminalState {
             .into_iter()
             .filter_map(|id| Some((id, self.roster.get(id)?.name.clone())))
             .collect();
-        let too_small = self.cell.is_some_and(|c| {
-            let (cols, rows) = self.grid(c);
-            panel::too_small(cols, rows)
-        });
         let slots = (0..layout.slots())
             .map(|slot| {
                 let id = self.shown[slot];
+                let too_small = self.cell.is_some_and(|c| {
+                    let (cols, rows) = self.grid(c, slot);
+                    panel::too_small(cols, rows)
+                });
                 PaneView {
                     slot,
                     pane: id.map(|_| &self.panes[slot]),
@@ -683,6 +706,7 @@ impl TerminalState {
             .or_else(|| owned.is_empty().then(|| "none open".to_string()));
         Some(terminal_panel::view(PanelView {
             layout,
+            splits: self.panel.splits,
             slots,
             items,
             dir_label: self.dir_for(scope).zip(self.dir_is_own(scope)).map(|(d, own)| {
@@ -1120,29 +1144,29 @@ impl TerminalState {
         self.panes[slot].reset();
     }
 
-    /// Size in cells of one pane; every pane of a layout is the same size.
-    fn grid(&self, cell: (f32, f32)) -> (u16, u16) {
-        let (w, h) = match self.dock {
-            Dock::Bottom => panel::pane_size(
-                self.window.width,
-                self.sidebar,
-                self.window.height,
-                self.panel.height,
-                self.panel.layout,
-            ),
-            Dock::Right => panel::split_body(self.body_size(), self.panel.layout, Dock::Right),
-        };
+    /// The panel body (every pane, strip excluded) in pixels.
+    fn body(&self) -> (f32, f32) {
+        match self.dock {
+            Dock::Bottom => panel::pane_pixels(self.window.width, self.sidebar, self.window.height, self.panel.height),
+            Dock::Right => self.body_size(),
+        }
+    }
+
+    /// Size in cells of the pane in `slot`.
+    fn grid(&self, cell: (f32, f32), slot: usize) -> (u16, u16) {
+        let sizes = panel::pane_sizes(self.body(), self.panel.layout, self.dock, &self.panel.splits);
+        let (w, h) = sizes[slot.min(MAX_PANES - 1)];
         panel::grid_for(w, h, cell.0, cell.1)
     }
 
     /// Start the shell of a restored record in its working directory (home if
     /// that is gone, as for any spawn). Returns the shell's id.
-    fn start_restored(&mut self, id: TerminalId) -> Option<TerminalId> {
+    fn start_restored(&mut self, id: TerminalId, slot: usize) -> Option<TerminalId> {
         let rec = self.roster.unstarted(id)?.clone();
         if self.start_failed.contains(&id) {
             return None;
         }
-        match self.spawn(&rec.team, rec.cwd) {
+        match self.spawn(&rec.team, rec.cwd, slot) {
             Some(new) => {
                 self.roster.replace_id(id, new);
                 for p in self.panel.panes.iter_mut().filter(|p| **p == Some(id)) {
@@ -1163,7 +1187,8 @@ impl TerminalState {
         if !self.terminals.is_exited(id) {
             return;
         }
-        let Some(new) = self.spawn(&rec.team, rec.cwd.clone()) else { return };
+        let slot = self.shown[..self.panel.layout.slots()].iter().position(|p| *p == Some(id)).unwrap_or(0);
+        let Some(new) = self.spawn(&rec.team, rec.cwd.clone(), slot) else { return };
         self.roster.replace_id(id, new);
         self.attention.remove(&id);
         if let Some(old) = self.terminals.close(id) {
@@ -1180,13 +1205,14 @@ impl TerminalState {
     }
 
     /// Start a shell for `team`; shows the error in the strip on failure.
-    fn spawn(&mut self, team: &str, cwd: Option<std::path::PathBuf>) -> Option<TerminalId> {
+    /// `slot` is the pane it starts in, whose size it takes.
+    fn spawn(&mut self, team: &str, cwd: Option<std::path::PathBuf>, slot: usize) -> Option<TerminalId> {
         let font = self.font;
         let cell = *self.cell.get_or_insert_with(|| terminal_panel::measure_cell(font));
         for pane in &mut self.panes {
             pane.set_cell(cell);
         }
-        let (cols, rows) = panel::spawn_grid(self.grid(cell));
+        let (cols, rows) = panel::spawn_grid(self.grid(cell, slot));
         if let Some(note) = cwd.as_deref().and_then(unusable_dir_notice) {
             if !self.notices.contains(&note) {
                 self.notices.push(note);
@@ -1216,7 +1242,7 @@ impl TerminalState {
     /// Start a Terminal in the strip of `scope`, in pane `slot`.
     fn create(&mut self, scope: &Scope, slot: usize) {
         let cwd = self.dir_for(scope).cloned();
-        if let Some(id) = self.spawn(&scope.team, cwd.clone()) {
+        if let Some(id) = self.spawn(&scope.team, cwd.clone(), slot) {
             let label = self.team_labels.get(&scope.team).map(String::as_str);
             self.roster.add_labeled(id, scope, cwd, label);
             self.focus_slot(slot);
@@ -1293,6 +1319,7 @@ mod tests {
             layout: layout.into(),
             panes: panes.map(|k| k.map(str::to_string)),
             focused_pane: 0,
+            ..StoredPanel::default()
         }
     }
 

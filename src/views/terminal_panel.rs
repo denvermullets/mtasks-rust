@@ -18,7 +18,7 @@ use crate::views::text;
 use iced::{font, Color, Element, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::app::Message;
-use crate::terminal::panel::{Dock, Layout, PaneNotice, HANDLE_WIDTH, PANE_GAP, STRIP_HEIGHT};
+use crate::terminal::panel::{Axis, Dock, Layout, PaneNotice, Splits, HANDLE_WIDTH, MAX_PANES, PANE_GAP, STRIP_HEIGHT};
 use crate::terminal::{
     links::Link, pointer, CursorShape, Frame, KeyMods, MouseAction, MouseButton, MouseInput, Rgb, RowData, Run,
     TerminalId, TerminalMessage, WheelInput,
@@ -539,6 +539,8 @@ pub fn measure_cell(font: TermFont) -> (f32, f32) {
 /// Everything the panel view needs, as plain borrowed data.
 pub struct PanelView<'a> {
     pub layout: Layout,
+    /// How the panes share the panel.
+    pub splits: Splits,
     /// One entry per pane of the layout, in slot order.
     pub slots: Vec<PaneView<'a>>,
     /// The team's Terminals, in strip order.
@@ -886,18 +888,23 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
         Dock::Right => strip.into(),
     };
 
-    let (cols, _) = p.layout.grid(p.dock);
+    // Panes take their share of the panel by weight; the gaps between them
+    // are dividers that a drag moves (`SplitDragStart`).
+    let (cols, rows) = p.layout.grid(p.dock);
+    let col_parts = portions(&p.splits.cols, cols);
+    let row_parts = portions(&p.splits.rows, rows);
     let mut slots = p.slots.into_iter();
-    let mut grid = column![].spacing(PANE_GAP).width(Length::Fill).height(Length::Fill);
-    loop {
-        let mut line = row![].spacing(PANE_GAP).width(Length::Fill).height(Length::FillPortion(1));
-        let mut any = false;
-        for pv in slots.by_ref().take(cols) {
-            line = line.push(pane_body(pv));
-            any = true;
+    let mut grid = column![].width(Length::Fill).height(Length::Fill);
+    for (r, row_part) in row_parts.iter().enumerate() {
+        if r > 0 {
+            grid = grid.push(divider(Axis::Rows, r - 1));
         }
-        if !any {
-            break;
+        let mut line = row![].width(Length::Fill).height(Length::FillPortion(*row_part));
+        for (c, (pv, col_part)) in slots.by_ref().zip(col_parts.iter()).enumerate() {
+            if c > 0 {
+                line = line.push(divider(Axis::Cols, c - 1));
+            }
+            line = line.push(container(pane_body(pv)).width(Length::FillPortion(*col_part)).height(Length::Fill));
         }
         grid = grid.push(line);
     }
@@ -934,9 +941,53 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
     }
 }
 
+/// The first `n` weights as fill portions, which are whole numbers.
+fn portions(weights: &[f32; MAX_PANES], n: usize) -> Vec<u16> {
+    let w = &weights[..n.clamp(1, MAX_PANES)];
+    let sum: f32 = w.iter().sum();
+    w.iter().map(|w| ((w / sum) * 10_000.0).round().max(1.0) as u16).collect()
+}
+
+/// The gap after column or row `index` of the panes: a thin line in the
+/// middle of a strip wide enough to grab, which a drag moves.
+fn divider<'a>(axis: Axis, index: usize) -> Element<'a, Message> {
+    let line = |w: Length, h: Length| {
+        container(iced::widget::Space::new().width(w).height(h)).style(|_theme: &Theme| container::Style {
+            background: Some(iced::Background::Color(t::border())),
+            ..Default::default()
+        })
+    };
+    let (strip, cursor) = match axis {
+        Axis::Cols => (
+            container(line(Length::Fixed(1.0), Length::Fill))
+                .width(Length::Fixed(PANE_GAP))
+                .height(Length::Fill)
+                .align_x(Horizontal::Center),
+            mouse::Interaction::ResizingHorizontally,
+        ),
+        Axis::Rows => (
+            container(line(Length::Fill, Length::Fixed(1.0)))
+                .width(Length::Fill)
+                .height(Length::Fixed(PANE_GAP))
+                .align_y(Vertical::Center),
+            mouse::Interaction::ResizingVertically,
+        ),
+    };
+    iced::widget::mouse_area(strip)
+        .on_press(Message::Terminal(TerminalMessage::SplitDragStart(axis, index)))
+        .interaction(cursor)
+        .into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portions_follow_the_weights_of_the_tracks_shown() {
+        assert_eq!(portions(&[3.0, 1.0, 9.0, 9.0], 2), vec![7500, 2500]);
+        assert_eq!(portions(&[1.0; MAX_PANES], 1), vec![10_000]);
+    }
 
     fn row_of(text: &str) -> Arc<RowData> {
         Arc::new(RowData {

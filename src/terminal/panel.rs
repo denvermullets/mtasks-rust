@@ -13,12 +13,16 @@ pub const STRIP_HEIGHT: f32 = 28.0;
 /// Collapsed (Cmd+B) it takes no width.
 pub const SIDEBAR_WIDTH: f32 = 220.0;
 
-/// Gap between panes, in pixels.
-pub const PANE_GAP: f32 = 1.0;
+/// Gap between panes, in pixels. It is also the divider a drag resizes
+/// panes by, so it is wide enough to grab.
+pub const PANE_GAP: f32 = 4.0;
+/// Narrowest (or shortest) a pane gets from dragging a divider.
+pub const MIN_TRACK: f32 = 60.0;
 /// Most panes any layout has.
 pub const MAX_PANES: usize = 4;
 
-/// How the panel divides into panes. Fixed layouts only, no custom splits.
+/// How the panel divides into panes. The dividers between them can be dragged
+/// (`Splits`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Layout {
     #[default]
@@ -124,6 +128,86 @@ pub struct PanelState {
     pub panes: Panes,
     /// Slot of the pane that has focus. Always inside the layout.
     pub focused_pane: usize,
+    /// How the panes share the panel.
+    pub splits: Splits,
+}
+
+/// A grid direction: the columns (dividers run up and down) or the rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Axis {
+    Cols,
+    Rows,
+}
+
+/// How the panes share the panel: a weight for each column and each row of
+/// the layout's grid, of which only the first few count. Equal weights split
+/// it evenly. A row's weights hold for every row (and a column's for every
+/// column), so a 2x2 grid stays a grid.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Splits {
+    pub cols: [f32; MAX_PANES],
+    pub rows: [f32; MAX_PANES],
+}
+
+impl Default for Splits {
+    fn default() -> Self {
+        Splits { cols: [1.0; MAX_PANES], rows: [1.0; MAX_PANES] }
+    }
+}
+
+impl Splits {
+    /// Weights as stored; a missing, zero or damaged one is even (1).
+    pub fn from_stored([cols, rows]: [[f32; MAX_PANES]; 2]) -> Splits {
+        let clean = |w: [f32; MAX_PANES]| w.map(|w| if w.is_finite() && w > 0.0 { w } else { 1.0 });
+        Splits { cols: clean(cols), rows: clean(rows) }
+    }
+
+    pub fn to_stored(self) -> [[f32; MAX_PANES]; 2] {
+        [self.cols, self.rows]
+    }
+
+    fn weights(&self, axis: Axis) -> &[f32; MAX_PANES] {
+        match axis {
+            Axis::Cols => &self.cols,
+            Axis::Rows => &self.rows,
+        }
+    }
+
+    /// Pixels each of `n` tracks along `axis` gets from `total`, the gaps
+    /// between them left out.
+    pub fn tracks(&self, axis: Axis, n: usize, total: f32) -> Vec<f32> {
+        let n = n.clamp(1, MAX_PANES);
+        let room = (total - PANE_GAP * (n - 1) as f32).max(0.0);
+        let w = &self.weights(axis)[..n];
+        let sum: f32 = w.iter().sum();
+        w.iter().map(|w| room * w / sum).collect()
+    }
+
+    /// The splits after the divider after track `index` moved `delta` pixels
+    /// (right or down is positive) from where it was in `self`. Only the two
+    /// tracks beside it change, and neither goes under `MIN_TRACK` (or half
+    /// the pair, when the pair is smaller than two).
+    pub fn dragged(&self, axis: Axis, n: usize, total: f32, index: usize, delta: f32) -> Splits {
+        let mut out = *self;
+        if index + 1 >= n.min(MAX_PANES) {
+            return out;
+        }
+        let t = self.tracks(axis, n, total);
+        let pair = t[index] + t[index + 1];
+        if pair <= 0.0 {
+            return out;
+        }
+        let min = MIN_TRACK.min(pair / 2.0);
+        let first = (t[index] + delta).clamp(min, pair - min);
+        let w = match axis {
+            Axis::Cols => &mut out.cols,
+            Axis::Rows => &mut out.rows,
+        };
+        let sum = w[index] + w[index + 1];
+        w[index] = sum * first / pair;
+        w[index + 1] = sum - w[index];
+        out
+    }
 }
 
 impl PanelState {
@@ -142,6 +226,7 @@ impl PanelState {
             layout: self.layout.name().to_string(),
             panes: std::array::from_fn(|i| self.panes[i].and_then(&key_of)),
             focused_pane: self.focused_pane,
+            splits: self.splits.to_stored(),
         }
     }
 
@@ -163,6 +248,15 @@ impl PanelState {
             layout,
             panes,
             focused_pane: p.focused_pane.min(layout.slots() - 1),
+            splits: Splits::from_stored(p.splits),
+        }
+    }
+
+    /// Choose a layout. Its panes start out even.
+    pub fn set_layout(&mut self, layout: Layout) {
+        if layout != self.layout {
+            self.layout = layout;
+            self.splits = Splits::default();
         }
     }
 
@@ -299,14 +393,19 @@ pub fn press_leaves_right_panel(
     x < left || x > right || y < top || y > bottom
 }
 
-/// Pixels each pane of `layout` gets from a panel body of `body` (w, h).
-pub fn split_body(body: (f32, f32), layout: Layout, dock: Dock) -> (f32, f32) {
-    let (w, h) = body;
+/// Pixels (w, h) each pane of `layout` gets from a panel body of `body`, by
+/// slot. Slots fill the grid row by row; those past the layout are (0, 0).
+pub fn pane_sizes(body: (f32, f32), layout: Layout, dock: Dock, splits: &Splits) -> [(f32, f32); MAX_PANES] {
     let (cols, rows) = layout.grid(dock);
-    (
-        (w - PANE_GAP * (cols - 1) as f32) / cols as f32,
-        (h - PANE_GAP * (rows - 1) as f32) / rows as f32,
-    )
+    let widths = splits.tracks(Axis::Cols, cols, body.0);
+    let heights = splits.tracks(Axis::Rows, rows, body.1);
+    std::array::from_fn(|slot| {
+        if slot < layout.slots() {
+            (widths[slot % cols], heights[slot / cols])
+        } else {
+            (0.0, 0.0)
+        }
+    })
 }
 
 /// Approximate height of the status bar under the panel. Only clicks within a
@@ -330,15 +429,12 @@ pub fn pane_pixels(window_w: f32, sidebar_w: f32, window_h: f32, requested: Opti
     (w, h)
 }
 
-/// Pixels available to each pane of `layout`, which divides the panel evenly.
-pub fn pane_size(
-    window_w: f32,
-    sidebar_w: f32,
-    window_h: f32,
-    requested: Option<f32>,
-    layout: Layout,
-) -> (f32, f32) {
-    split_body(pane_pixels(window_w, sidebar_w, window_h, requested), layout, Dock::Bottom)
+/// Pixels available to each pane of `layout` docked at the bottom, panes
+/// split evenly.
+#[cfg(test)]
+fn pane_size(window_w: f32, sidebar_w: f32, window_h: f32, requested: Option<f32>, layout: Layout) -> (f32, f32) {
+    let body = pane_pixels(window_w, sidebar_w, window_h, requested);
+    pane_sizes(body, layout, Dock::Bottom, &Splits::default())[0]
 }
 
 /// A pane smaller than this many columns by rows says "too small".
@@ -549,6 +645,7 @@ mod tests {
             layout: Layout::Grid,
             panes: [Some(TerminalId(7)), None, Some(TerminalId(3)), None],
             focused_pane: 2,
+            splits: Splits { cols: [2.0, 1.0, 1.0, 1.0], rows: [1.0, 0.5, 1.0, 1.0] },
         };
         let stored = state.to_stored(key_of);
         assert_eq!(stored.layout, "grid");
@@ -628,15 +725,69 @@ mod tests {
     #[test]
     fn two_columns_split_the_width_and_leave_a_gap() {
         assert_eq!(pane_size(1100.0, SIDEBAR_WIDTH, 900.0, None, Layout::Single), (880.0, 272.0));
-        assert_eq!(pane_size(1100.0, SIDEBAR_WIDTH, 900.0, None, Layout::Columns), (439.5, 272.0));
+        assert_eq!(pane_size(1100.0, SIDEBAR_WIDTH, 900.0, None, Layout::Columns), (438.0, 272.0));
+    }
+
+    fn near(got: Vec<f32>, want: &[f32]) {
+        assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.01), "{got:?} != {want:?}");
+    }
+
+    #[test]
+    fn dragging_a_divider_moves_width_between_its_two_panes_only() {
+        // Three tracks of 100 in 308 (two 4 px gaps).
+        let even = Splits::default();
+        assert_eq!(even.tracks(Axis::Rows, 3, 308.0), vec![100.0, 100.0, 100.0]);
+        let s = even.dragged(Axis::Rows, 3, 308.0, 0, 30.0);
+        near(s.tracks(Axis::Rows, 3, 308.0), &[130.0, 70.0, 100.0]);
+        // The columns are untouched.
+        assert_eq!(s.cols, even.cols);
+        // A pane never goes under the minimum.
+        let s = even.dragged(Axis::Rows, 3, 308.0, 1, 500.0);
+        near(s.tracks(Axis::Rows, 3, 308.0), &[100.0, 140.0, MIN_TRACK]);
+        // No divider after the last track.
+        assert_eq!(even.dragged(Axis::Rows, 3, 308.0, 2, 10.0), even);
+    }
+
+    #[test]
+    fn split_panes_keep_their_share_as_the_panel_resizes() {
+        let s = Splits::default().dragged(Axis::Cols, 2, 404.0, 0, 100.0);
+        near(s.tracks(Axis::Cols, 2, 404.0), &[300.0, 100.0]);
+        near(s.tracks(Axis::Cols, 2, 804.0), &[600.0, 200.0]);
+    }
+
+    #[test]
+    fn a_grid_shares_its_column_split_across_both_rows() {
+        let mut s = Splits::default();
+        s.cols[0] = 3.0;
+        let sizes = pane_sizes((804.0, 404.0), Layout::Grid, Dock::Bottom, &s);
+        assert_eq!(sizes, [(600.0, 200.0), (200.0, 200.0), (600.0, 200.0), (200.0, 200.0)]);
+        // Docked right the same layout is one column of four rows.
+        let sizes = pane_sizes((500.0, 412.0), Layout::Grid, Dock::Right, &s);
+        assert_eq!(sizes, [(500.0, 100.0); 4]);
+    }
+
+    #[test]
+    fn stored_splits_that_are_missing_or_damaged_read_as_even() {
+        let s = Splits::from_stored([[0.0, 2.0, f32::NAN, -1.0], [1.5; 4]]);
+        assert_eq!(s.cols, [1.0, 2.0, 1.0, 1.0]);
+        assert_eq!(s.rows, [1.5; 4]);
+    }
+
+    #[test]
+    fn a_new_layout_starts_even() {
+        let mut p = PanelState::default();
+        p.splits.cols[0] = 3.0;
+        p.set_layout(Layout::Columns);
+        assert_eq!(p.splits, Splits::default());
     }
 
     #[test]
     fn docked_right_the_panes_stack_in_one_column() {
         assert_eq!(Layout::Columns.grid(Dock::Right), (1, 2));
         assert_eq!(Layout::Grid.grid(Dock::Right), (1, 4));
-        assert_eq!(split_body((500.0, 803.0), Layout::Grid, Dock::Right), (500.0, 200.0));
-        assert_eq!(split_body((500.0, 801.0), Layout::Columns, Dock::Right), (500.0, 400.0));
+        let even = Splits::default();
+        assert_eq!(pane_sizes((500.0, 812.0), Layout::Grid, Dock::Right, &even)[3], (500.0, 200.0));
+        assert_eq!(pane_sizes((500.0, 804.0), Layout::Columns, Dock::Right, &even)[1], (500.0, 400.0));
     }
 
     #[test]
@@ -722,7 +873,7 @@ mod tests {
         assert_eq!(Layout::Grid.slots(), 4);
         assert_eq!(next_pane(&full(), Layout::Grid, 3, 1), 0);
         assert_eq!(next_pane(&full(), Layout::Grid, 0, -1), 3);
-        assert_eq!(pane_size(1100.0, SIDEBAR_WIDTH, 900.0, None, Layout::Grid), (439.5, 135.5));
+        assert_eq!(pane_size(1100.0, SIDEBAR_WIDTH, 900.0, None, Layout::Grid), (438.0, 134.0));
         assert_eq!(slot_for_new(&[Some(TerminalId(1)), Some(TerminalId(2)), None, None], Layout::Grid, 0), 2);
     }
 

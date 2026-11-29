@@ -28,6 +28,10 @@ pub struct StoredPanel {
     /// The Terminal record key in each pane, by slot.
     pub panes: [Option<String>; PANES],
     pub focused_pane: usize,
+    /// How the panes share the panel: column weights, then row weights (see
+    /// `terminal::panel::Splits`). Zeros, as in a row saved before splits
+    /// were stored, read as even.
+    pub splits: [[f32; PANES]; 2],
 }
 
 /// Replace every stored panel with `rows`. One transaction, so a crash leaves
@@ -44,10 +48,11 @@ pub fn save(conn: &Connection, rows: &[(Option<TabKey>, StoredPanel)]) -> Result
             None => ("implicit", ""),
         };
         let panes = serde_json::to_string(&p.panes).unwrap_or_else(|_| "[]".into());
+        let splits = serde_json::to_string(&p.splits).unwrap_or_else(|_| "[]".into());
         tx.execute(
             "INSERT OR IGNORE INTO panel_states
-                 (tab_kind, tab_ref, visible, height, layout, panes, focused_pane)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 (tab_kind, tab_ref, visible, height, layout, panes, focused_pane, splits)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 kind,
                 tab_ref,
@@ -55,7 +60,8 @@ pub fn save(conn: &Connection, rows: &[(Option<TabKey>, StoredPanel)]) -> Result
                 p.height.map(f64::from),
                 p.layout,
                 panes,
-                p.focused_pane as i64
+                p.focused_pane as i64,
+                splits
             ],
         )?;
     }
@@ -66,7 +72,7 @@ pub fn save(conn: &Connection, rows: &[(Option<TabKey>, StoredPanel)]) -> Result
 /// and a damaged `panes` value reads as empty panes.
 pub fn load(conn: &Connection) -> Result<Vec<(Option<TabKey>, StoredPanel)>> {
     let mut stmt = conn.prepare(
-        "SELECT tab_kind, tab_ref, visible, height, layout, panes, focused_pane FROM panel_states",
+        "SELECT tab_kind, tab_ref, visible, height, layout, panes, focused_pane, splits FROM panel_states",
     )?;
     let rows = stmt.query_map([], |r| {
         let kind: String = r.get(0)?;
@@ -77,6 +83,10 @@ pub fn load(conn: &Connection) -> Result<Vec<(Option<TabKey>, StoredPanel)>> {
         for (slot, key) in panes.into_iter().take(PANES).enumerate() {
             slots[slot] = key;
         }
+        let splits = r
+            .get::<_, Option<String>>(7)?
+            .and_then(|s| serde_json::from_str::<[[f32; PANES]; 2]>(&s).ok())
+            .unwrap_or_default();
         Ok((
             kind,
             tab_ref,
@@ -86,6 +96,7 @@ pub fn load(conn: &Connection) -> Result<Vec<(Option<TabKey>, StoredPanel)>> {
                 layout: r.get(4)?,
                 panes: slots,
                 focused_pane: r.get::<_, i64>(6)?.max(0) as usize,
+                splits,
             },
         ))
     })?;
@@ -119,7 +130,20 @@ mod tests {
             layout: layout.into(),
             panes: panes.map(|k| k.map(str::to_string)),
             focused_pane: 1,
+            splits: [[1.5, 0.5, 1.0, 1.0], [0.75, 1.25, 1.0, 1.0]],
         }
+    }
+
+    #[test]
+    fn a_row_saved_before_splits_loads_them_as_zeros() {
+        let conn = mem();
+        conn.execute(
+            "INSERT INTO panel_states (tab_kind, tab_ref, visible, height, layout, panes, focused_pane)
+             VALUES ('implicit', '', 1, NULL, 'columns', '[]', 0)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(load(&conn).unwrap()[0].1.splits, [[0.0; PANES]; 2]);
     }
 
     #[test]
