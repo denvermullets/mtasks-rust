@@ -538,6 +538,10 @@ pub fn measure_cell(font: TermFont) -> (f32, f32) {
 
 /// Everything the panel view needs, as plain borrowed data.
 pub struct PanelView<'a> {
+    /// Other Tabs' Terminals the strip's "Move in" list offers, by Tab.
+    pub move_groups: Vec<MoveGroup>,
+    /// The list is open.
+    pub move_open: bool,
     pub layout: Layout,
     /// How the panes share the panel.
     pub splits: Splits,
@@ -573,6 +577,53 @@ pub struct PaneView<'a> {
     pub offer: Vec<(TerminalId, String)>,
     /// The Terminal whose shell exited, to say so over its last screen.
     pub notice: Option<(TerminalId, PaneNotice)>,
+}
+
+/// One other Tab's Terminals, in the "Move in" list.
+pub struct MoveGroup {
+    pub title: String,
+    pub items: Vec<MoveItem>,
+}
+
+pub struct MoveItem {
+    pub id: TerminalId,
+    pub name: String,
+    /// A program is running in it: marked "Busy".
+    pub busy: bool,
+    pub exited: bool,
+}
+
+/// The "Move in" list: Terminals of other Tabs grouped by Tab; a click moves one here.
+fn move_menu<'a>(groups: Vec<MoveGroup>) -> Element<'a, Message> {
+    let mut list = column![].spacing(2).padding([6, 10]);
+    for g in groups {
+        list = list.push(text(g.title).size(11).color(t::text_muted()));
+        for item in g.items {
+            let mut label = item.name;
+            if item.exited {
+                label.push_str(" (exited)");
+            }
+            let mut line = row![text(label).size(12)].spacing(8).align_y(iced::Alignment::Center);
+            if item.busy {
+                line = line.push(text("Busy").size(11).color(t::warning()));
+            }
+            list = list.push(
+                button(line)
+                    .padding([2, 8])
+                    .on_press(Message::Terminal(TerminalMessage::MoveHere(item.id)))
+                    .style(button::text),
+            );
+        }
+    }
+    container(scrollable::Scrollable::new(list).width(Length::Fill))
+        .max_height(160)
+        .width(Length::Fill)
+        .style(|_theme: &Theme| container::Style {
+            background: Some(iced::Background::Color(t::base(t::bg_menu()))),
+            border: iced::Border { color: t::border(), width: 1.0, radius: 0.0.into() },
+            ..Default::default()
+        })
+        .into()
 }
 
 /// One Terminal in the strip.
@@ -820,6 +871,21 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
             .on_press(Message::Terminal(TerminalMessage::New))
             .style(button::text),
     );
+    if !p.move_groups.is_empty() {
+        let on = p.move_open;
+        strip = strip.push(
+            button(text("Move in").size(11))
+                .padding([2, 8])
+                .on_press(Message::Terminal(TerminalMessage::ToggleMoveMenu))
+                .style(move |_theme: &Theme, _status| button::Style {
+                    background: on.then(|| iced::Background::Color(t::bg_card_focused())),
+                    text_color: if on { t::text_primary() } else { t::text_secondary() },
+                    border: iced::Border { radius: 4.0.into(), ..Default::default() },
+                    ..Default::default()
+                }),
+        );
+    }
+    let menu = (p.move_open && !p.move_groups.is_empty()).then(|| move_menu(p.move_groups));
     for layout in [Layout::Single, Layout::Columns, Layout::Grid] {
         let label = layout.label(p.dock);
         let on = layout == p.layout;
@@ -908,6 +974,7 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
         }
         grid = grid.push(line);
     }
+    let grid = column![].width(Length::Fill).height(Length::Fill).push(menu).push(grid);
     // While translucent, one base layer behind every pane (the panes skip
     // their own backgrounds); opaque, the panes paint as before.
     let grid = container(grid).width(Length::Fill).height(Length::Fill).style(|_theme: &Theme| container::Style {

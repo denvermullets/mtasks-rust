@@ -37,6 +37,8 @@ pub enum Change {
     /// The folder the record's next shell starts in (Restart, or the next
     /// launch) follows a new strip folder; the running shell does not move.
     Moved { key: String, cwd: Option<PathBuf> },
+    /// The Terminal moved to another Tab (JRST-565).
+    Retabbed { key: String, tab_id: TabId },
 }
 
 /// Store `changes` in order, in one transaction. A change to a record that is
@@ -65,6 +67,12 @@ pub fn apply(conn: &Connection, changes: &[Change]) -> Result<()> {
             }
             Change::Removed { key } => {
                 tx.execute("DELETE FROM terminal_records WHERE id = ?1", params![key])?;
+            }
+            Change::Retabbed { key, tab_id } => {
+                tx.execute(
+                    "UPDATE terminal_records SET tab_id = ?2 WHERE id = ?1",
+                    params![key, tab_id.to_string()],
+                )?;
             }
             Change::Moved { key, cwd } => {
                 tx.execute(
@@ -167,6 +175,16 @@ mod tests {
         apply(&c, &[Change::Added(open.clone()), Change::Added(closed)]).unwrap();
         assert_eq!(purge_closed_tabs(&c).unwrap(), 1);
         assert_eq!(all(&c).unwrap(), vec![open]);
+    }
+
+    #[test]
+    fn a_retabbed_record_comes_back_in_its_new_tab() {
+        let c = mem();
+        team(&c, "t1");
+        apply(&c, &[Change::Added(stored("k1", "t1", "Terminal 1", Some("/w")))]).unwrap();
+        apply(&c, &[Change::Retabbed { key: "k1".into(), tab_id: tab(2) }]).unwrap();
+        let got = all(&c).unwrap();
+        assert_eq!((got[0].tab_id, got[0].name.as_str(), got[0].cwd.clone()), (tab(2), "Terminal 1", Some("/w".into())));
     }
 
     #[test]

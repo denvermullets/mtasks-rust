@@ -82,6 +82,11 @@ pub enum TerminalMessage {
     NewIn(usize),
     /// A Terminal chosen in the strip: it goes in the focused pane.
     Select(TerminalId),
+    /// The strip's "Move in" control: open or close the list of other Tabs'
+    /// Terminals (JRST-565).
+    ToggleMoveMenu,
+    /// A Terminal of another Tab chosen in that list: it moves into this Tab.
+    MoveHere(TerminalId),
     /// A Terminal chosen in an empty pane. One already in another pane moves.
     Pick(usize, TerminalId),
     /// A layout chosen in the strip.
@@ -183,6 +188,8 @@ pub struct TerminalState {
     window_focused: bool,
     /// The panel was on screen at the last `sync`.
     on_screen: bool,
+    /// The "Move in" list is open.
+    move_menu: bool,
 }
 
 /// A banner about one Terminal, for the app to post. A click on it reveals
@@ -233,6 +240,7 @@ impl TerminalState {
             alerts: Vec::new(),
             window_focused: true,
             on_screen: false,
+            move_menu: false,
         }
     }
 
@@ -255,6 +263,7 @@ impl TerminalState {
         self.panel = PanelState::from_stored(stored, |key| self.roster.id_of_key(key));
         self.renaming = None;
         self.drag = None;
+        self.move_menu = false;
     }
 
     /// The strip is being dragged: its height is stored on release.
@@ -399,6 +408,13 @@ impl TerminalState {
                     self.focus_slot(slot);
                     self.place(slot, id);
                     self.focused = true;
+                }
+            }
+            TerminalMessage::ToggleMoveMenu => self.move_menu = !self.move_menu,
+            TerminalMessage::MoveHere(id) => {
+                self.move_menu = false;
+                if let Some(scope) = scope {
+                    self.move_into(id, scope);
                 }
             }
             TerminalMessage::SetLayout(layout) => {
@@ -646,7 +662,8 @@ impl TerminalState {
     }
 
     /// The panel for the current strip, if it is showing.
-    pub fn panel_view(&self, scope: Option<&Scope>) -> Option<Element<'_, Message>> {
+    /// `other_tabs` is every open Tab's title in bar order, for the "Move in" list.
+    pub fn panel_view(&self, scope: Option<&Scope>, other_tabs: &[(TabId, String)]) -> Option<Element<'_, Message>> {
         let scope = scope?;
         if !self.panel.visible {
             return None;
@@ -699,7 +716,10 @@ impl TerminalState {
             .error
             .clone()
             .or_else(|| owned.is_empty().then(|| "none open".to_string()));
+        let groups = self.movable(scope.tab, other_tabs);
         Some(terminal_panel::view(PanelView {
+            move_groups: groups,
+            move_open: self.move_menu,
             layout,
             splits: self.panel.splits,
             slots,
@@ -1045,6 +1065,48 @@ impl TerminalState {
             pane.reset();
         }
         self.shown = self.panel.panes;
+    }
+
+    /// Move `id` from another Tab into the Tab of `scope` (JRST-565). The
+    /// shell keeps running: only its owner changes, so its name, folder,
+    /// scrollback and program stay. It opens in the first empty pane, else
+    /// the focused one. The Tab it left drops it from its panel the next time
+    /// that panel is shown (`reconcile`). Returns whether it moved.
+    pub fn move_into(&mut self, id: TerminalId, scope: &Scope) -> bool {
+        if !self.roster.reassign(id, scope.tab) {
+            return false;
+        }
+        self.renaming = None;
+        let slots = self.panel.layout.slots();
+        let slot = (0..slots).find(|&s| self.panel.panes[s].is_none()).unwrap_or(self.panel.focused_pane);
+        self.panel.visible = true;
+        self.focus_slot(slot);
+        self.place(slot, id);
+        self.focused = true;
+        self.attention.remove(&id);
+        true
+    }
+
+    /// Other Tabs' Terminals for the "Move in" list: for each of `tabs` (open
+    /// Tabs in bar order, with their titles) that has any, its title and
+    /// Terminals. The active Tab is never listed.
+    pub fn movable(&self, active: TabId, tabs: &[(TabId, String)]) -> Vec<terminal_panel::MoveGroup> {
+        tabs.iter()
+            .filter(|(tab, _)| *tab != active)
+            .filter_map(|(tab, title)| {
+                let items: Vec<terminal_panel::MoveItem> = self
+                    .roster
+                    .of_tab(*tab)
+                    .map(|r| terminal_panel::MoveItem {
+                        id: r.id,
+                        name: r.name.clone(),
+                        busy: self.terminals.is_busy(r.id),
+                        exited: r.shell && self.terminals.is_exited(r.id),
+                    })
+                    .collect();
+                (!items.is_empty()).then(|| terminal_panel::MoveGroup { title: title.clone(), items })
+            })
+            .collect()
     }
 
     /// A click on a sidebar row has just focused `tab`: show its panel if it
@@ -1473,7 +1535,7 @@ mod tests {
         t.restore_panel(&panel("single", [Some("k1"), None, None, None]));
         t.sync(None);
         assert!(!t.panel_showing(None));
-        assert!(t.panel_view(None).is_none());
+        assert!(t.panel_view(None, &[]).is_none());
         assert!(!t.takes_keys(false));
     }
 
@@ -1494,6 +1556,37 @@ mod tests {
         assert_eq!(keys(&Scope::project("a", "q")), ["k1", "k2", "k3"]);
         assert_eq!(keys(&Scope::team("z")), ["k1", "k2", "k3"]);
         assert_eq!(keys(&Scope::new(Scope::tab_n(2), "a", None)), ["k4"]);
+    }
+
+    #[test]
+    fn a_moved_terminal_leaves_its_tab_joins_the_active_one_and_is_stored() {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![
+            record("k1", "a"),
+            Stored { tab_id: Scope::tab_n(2), name: "claude".into(), ..record("k2", "a") },
+        ]);
+        let b = Scope::new(Scope::tab_n(2), "a", None);
+        let k1 = t.roster.id_of_key("k1").unwrap();
+        // Tab 2 sees Tab 1's Terminal in its list, not its own.
+        let titles = [(Scope::tab_n(1), "A".to_string()), (Scope::tab_n(2), "B".to_string())];
+        let groups = t.movable(Scope::tab_n(2), &titles);
+        assert_eq!((groups.len(), groups[0].title.as_str(), groups[0].items[0].id), (1, "A", k1));
+        t.restore_panel(&StoredPanel::default());
+        let _ = t.take_record_changes();
+        assert!(t.move_into(k1, &b));
+        assert_eq!(t.owned_by(&a()), Vec::<TerminalId>::new());
+        assert_eq!(t.owned_by(&b).len(), 2);
+        assert_eq!(t.panel.panes[0], Some(k1), "opens in a pane here");
+        assert!(t.panel.visible);
+        assert_eq!(
+            t.take_record_changes(),
+            vec![crate::db::terminal_records::Change::Retabbed { key: "k1".into(), tab_id: Scope::tab_n(2) }]
+        );
+        assert!(!t.move_into(k1, &b), "already here");
+        // The Tab it left drops it from a parked panel on its next sync.
+        t.restore_panel(&panel("single", [Some("k1"), None, None, None]));
+        t.sync(Some(&a()));
+        assert_eq!(t.panel.panes[0], None);
     }
 
     #[test]
