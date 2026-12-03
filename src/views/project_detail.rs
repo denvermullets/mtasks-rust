@@ -2,7 +2,8 @@ use iced::widget::{button, column, container, mouse_area, pick_list, row, text_e
 use crate::views::text;
 use iced::{Alignment, Border, Element, Length, Theme};
 
-use crate::app::{Message, View};
+use crate::app::Message;
+use crate::views::fade_link::fade_link;
 use crate::scroll::{track, ScrollKey};
 use crate::db::models::{Comment, Issue, Label, Lane, Member, Priority, Project, ProjectStatus, Team};
 use crate::views::labels as labels_view;
@@ -171,7 +172,6 @@ const PRIORITIES: [Priority; 5] = [
 #[allow(clippy::too_many_arguments)]
 pub fn view<'a>(
     project: &'a Project,
-    show_back: bool,
     detail: &'a ProjectDetailState,
     team: Option<&'a Team>,
     members: &'a [Member],
@@ -208,35 +208,7 @@ pub fn view<'a>(
     // The open date field calendar, if any.
     date_picker_state: Option<&date_picker::DatePickerState>,
 ) -> Element<'a, Message> {
-    // ---- Breadcrumb: "← Projects › <name> [› #<rails id>]" ----
-    let mut breadcrumb = row![].spacing(space::S2).align_y(Alignment::Center);
-    if show_back {
-        breadcrumb = breadcrumb
-            .push(
-                button(text("← Projects").size(type_scale::SM).color(t::text_secondary()))
-                    .on_press(Message::NavigateToView(View::ProjectList))
-                    .padding(0)
-                    .style(button::text),
-            )
-            .push(text("›").size(type_scale::SM).color(t::text_muted()));
-    }
-    breadcrumb = breadcrumb.push(text(&project.name).size(type_scale::SM).color(t::text_secondary()));
-    // The Rails id (what the JAIT MCP's `get_project` takes); absent until synced.
-    if let Some(id) = project.remote_id {
-        breadcrumb = breadcrumb
-            .push(text("›").size(type_scale::SM).color(t::text_muted()))
-            .push(text(format!("#{id}")).size(type_scale::SM).color(t::text_secondary()));
-    }
-
-    breadcrumb = breadcrumb
-        .width(Length::Fill)
-        .push(iced::widget::space::horizontal())
-        .push(
-            button(text("Dependencies").size(type_scale::XS).color(t::accent()))
-                .on_press(Message::OpenProjectDependencyMap(project.id.clone()))
-                .padding(0)
-                .style(button::text),
-        );
+    // The trail (Projects › name › #id) is in the app header, not here.
 
     // ---- Header: status dot + buffered title ----
     let status_color = project
@@ -289,8 +261,10 @@ pub fn view<'a>(
 
     let head = column![]
         .spacing(space::S4)
-        .push(breadcrumb)
         .push(header)
+        .push(
+            fade_link("Dependencies", type_scale::XS, t::accent(), Message::OpenProjectDependencyMap(project.id.clone())),
+        )
         .push(
             detail
                 .error
@@ -313,10 +287,7 @@ pub fn view<'a>(
             on_image: Some(Message::OpenInlineImage),
         }))
         .push(
-            button(text("+ Attach file").size(type_scale::XS).color(t::accent()))
-                .on_press(Message::PickAttachmentFiles)
-                .padding(0)
-                .style(button::text),
+            fade_link("+ Attach file", type_scale::XS, t::accent(), Message::PickAttachmentFiles),
         );
     let sections = column![]
         .spacing(space::S8)
@@ -351,7 +322,8 @@ pub fn view<'a>(
         }));
     let left = column![]
         .spacing(space::S6)
-        .padding(space::S8)
+        // Less above the title: the header's rule already sets it apart.
+        .padding(iced::Padding { top: space::S4, ..iced::Padding::new(space::S8) })
         .width(Length::Fill)
         .push(head)
         .push(sections);

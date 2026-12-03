@@ -9233,8 +9233,6 @@ impl App {
                     (Some(project), Some(detail)) if detail.project_id == *project_id => {
                         project_detail::view(
                             project,
-                            // Always a way back to the team's Projects.
-                            true,
                             detail,
                             self.detail_team(),
                             &self.detail_members,
