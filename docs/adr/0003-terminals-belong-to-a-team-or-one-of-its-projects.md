@@ -1,3 +1,7 @@
+---
+status: superseded by ADR 0004
+---
+
 # Terminals belong to a team or one of its projects
 
 A Terminal started on a project belongs to that project: it lists in the project's strip, not the team's, and a project's strip lists only its own. A project Tab shows its project's strip on every page (an issue opened in it included). A team Tab shows the team's own strip, or a project's while that project's page is open in it. Before this, every Terminal belonged to its team alone, and every team and project Tab on that team showed the same strip. We changed it because a project is where most of the issues worked in one session live, so its shells (an agent, a dev server, a checkout) belong with it rather than mixed in with every other project on the team.
