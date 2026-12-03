@@ -901,7 +901,9 @@ impl TerminalState {
             panel_shown,
             side_width: self.width,
             bottom_height: self.panel.height,
-            // Detail pages put Properties inline beside the panel.
+            // A side Dock puts Properties inline, so no column ever sits
+            // beside the panel; a bottom Dock has no side panel to share
+            // the row with.
             properties_column: false,
         }
     }

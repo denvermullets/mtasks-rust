@@ -124,10 +124,11 @@ pub enum PropertiesPlacement {
     Inline,
 }
 
-/// Properties go under the description while a right-docked Terminal panel
-/// shares the page, which would leave too little room for the panel too.
-pub fn properties_placement(open: bool, terminal_width: f32) -> PropertiesPlacement {
-    match (open, terminal_width > 0.0) {
+/// Properties go under the description whenever the Terminal panel is on a
+/// side Dock (a side panel would leave too little room for the column too),
+/// shown or not. A bottom Dock keeps the column on the page's right.
+pub fn properties_placement(open: bool, dock: crate::terminal::panel::Dock) -> PropertiesPlacement {
+    match (open, dock.is_side()) {
         (false, _) => PropertiesPlacement::Hidden,
         (true, false) => PropertiesPlacement::Sidebar,
         (true, true) => PropertiesPlacement::Inline,
@@ -333,10 +334,13 @@ mod sidebar_tests {
 
     #[test]
     fn properties_go_inline_beside_a_right_docked_terminal() {
-        assert_eq!(properties_placement(false, 0.0), PropertiesPlacement::Hidden);
-        assert_eq!(properties_placement(false, 480.0), PropertiesPlacement::Hidden);
-        assert_eq!(properties_placement(true, 0.0), PropertiesPlacement::Sidebar);
-        assert_eq!(properties_placement(true, 480.0), PropertiesPlacement::Inline);
+        use crate::terminal::panel::Dock;
+        for dock in [Dock::Bottom, Dock::Left, Dock::Right] {
+            assert_eq!(properties_placement(false, dock), PropertiesPlacement::Hidden);
+        }
+        assert_eq!(properties_placement(true, Dock::Bottom), PropertiesPlacement::Sidebar);
+        assert_eq!(properties_placement(true, Dock::Left), PropertiesPlacement::Inline);
+        assert_eq!(properties_placement(true, Dock::Right), PropertiesPlacement::Inline);
     }
 
     #[test]
