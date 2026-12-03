@@ -364,19 +364,26 @@ impl App {
     /// Write the open Tabs to the local database when they changed since the
     /// last write, so a relaunch can bring them back. Local only: nothing is
     /// queued for Data sync.
-    pub(super) fn save_tabs(&mut self) {
+    ///
+    /// Returns whether the stored Tabs are the current ones: false only when
+    /// the write failed, so Terminal records wait (see
+    /// `take_record_changes_if_tabs_saved`).
+    pub(super) fn save_tabs(&mut self) -> bool {
         let Some(set) = self.tab_set.clone() else {
-            return;
+            return true;
         };
         let pages = self.tab_pages(&set);
         if self.saved_tabs.as_ref().is_some_and(|(s, p)| *s == set && *p == pages) {
-            return;
+            return true;
         }
         let conn = self.db();
         if crate::db::open_tabs::save(&conn, &set, &pages).is_ok() {
             self.saved_tabs = Some((set, pages));
             // A Tab may be on another team's project: its label needs the name.
             self.reload_tab_projects(&conn);
+            true
+        } else {
+            false
         }
     }
 

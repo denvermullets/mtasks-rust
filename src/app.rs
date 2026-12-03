@@ -4646,8 +4646,8 @@ impl App {
         self.stash_dashboard_session();
         self.retain_open_view();
         self.discard_dead_composers();
-        self.save_tabs();
-        self.save_terminal_records();
+        let tabs_saved = self.save_tabs();
+        self.save_terminal_records(tabs_saved);
         self.save_panel();
         self.save_panel_width();
         let panel_scope = self.panel_scope();
@@ -4736,11 +4736,11 @@ impl App {
     }
 
     /// Store what changed in the Terminal strips since the last message.
-    fn save_terminal_records(&mut self) {
+    fn save_terminal_records(&mut self, tabs_saved: bool) {
         for note in self.terminals.take_notices() {
             self.push_toast(note, ToastKind::Error, false);
         }
-        let changes = self.terminals.take_record_changes();
+        let changes = self.terminals.take_record_changes_if_tabs_saved(tabs_saved);
         if changes.is_empty() {
             return;
         }

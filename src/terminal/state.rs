@@ -904,6 +904,17 @@ impl TerminalState {
         self.roster.take_changes()
     }
 
+    /// Like `take_record_changes`, but only once the open Tabs are on disk: a
+    /// record must never name a Tab id that `open_tabs` lacks, or the next
+    /// launch purges it. While `tabs_saved` is false the changes stay queued.
+    pub fn take_record_changes_if_tabs_saved(&mut self, tabs_saved: bool) -> Vec<crate::db::terminal_records::Change> {
+        if tabs_saved {
+            self.take_record_changes()
+        } else {
+            Vec::new()
+        }
+    }
+
     /// A strip name is being edited.
     pub fn is_renaming(&self) -> bool {
         self.renaming.is_some()
@@ -1448,6 +1459,19 @@ mod tests {
         // Clearing is its own message, so a cancelled picker never clears.
         let _ = t.update(TerminalMessage::DirPicked(None), Some(&Scope::team("b")));
         assert!(t.team_dirs.contains_key("b"));
+    }
+
+    #[test]
+    fn record_changes_wait_while_the_open_tabs_are_not_saved() {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a")]);
+        let _ = t.take_record_changes();
+        t.set_dir(&a(), Some("/work".into()));
+        // The open_tabs write failed: records must not name a Tab the store
+        // doesn't have, so the changes stay queued.
+        assert!(t.take_record_changes_if_tabs_saved(false).is_empty());
+        assert_eq!(t.take_record_changes_if_tabs_saved(true).len(), 1, "stored once the Tabs are");
+        assert!(t.take_record_changes_if_tabs_saved(true).is_empty());
     }
 
     #[test]
