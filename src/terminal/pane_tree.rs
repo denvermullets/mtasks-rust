@@ -1169,6 +1169,132 @@ fn same_shape(a: &PaneNode, b: &PaneNode) -> bool {
     }
 }
 
+// --- drop-zone hit test ---
+
+/// Share of a Pane's width/height each edge band takes.
+pub const EDGE_BAND: f32 = 0.25;
+
+/// Which part of a Pane the pointer is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropZone {
+    Centre,
+    Edge(Edge),
+}
+
+/// What a valid drop would do (the chip's label).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropKind {
+    /// Centre, the Terminal is showing elsewhere: "⇄ Swap".
+    Swap,
+    /// Centre, the Terminal isn't showing: "⇄ Show here".
+    ShowHere,
+    /// Edge: a new Pane opens on that edge.
+    Split(Edge),
+}
+
+impl DropKind {
+    /// The label shown while hovering.
+    pub fn label(self) -> &'static str {
+        match self {
+            DropKind::Swap => "⇄ Swap",
+            DropKind::ShowHere => "⇄ Show here",
+            DropKind::Split(_) => "Split",
+        }
+    }
+}
+
+impl DropRefusal {
+    /// The reason shown in the red tint.
+    pub fn reason(self) -> &'static str {
+        match self {
+            DropRefusal::AlreadyHere => "Already here",
+            DropRefusal::FourPanes => "Four panes is the most",
+            DropRefusal::NoSuchPane => "No such pane",
+        }
+    }
+}
+
+/// The hit test's answer: a Pane, the zone, and whether releasing there works.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DropTarget {
+    /// Tree-order position of the Pane (as `drop_on_centre`/`drop_on_edge` take).
+    pub pane: usize,
+    pub zone: DropZone,
+    pub verdict: Result<DropKind, DropRefusal>,
+}
+
+/// The zone of `rect` the point is in, or `None` outside it. Each edge band is
+/// the outer `EDGE_BAND` of the width (left/right) or height (top/bottom); in
+/// overlaps the nearest edge wins (ties: Top, Bottom, Left, Right). With
+/// `edges == false` the whole rect is the centre.
+pub fn zone_in(rect: Rect, px: f32, py: f32, edges: bool) -> Option<DropZone> {
+    if !rect.contains(px, py) {
+        return None;
+    }
+    if !edges {
+        return Some(DropZone::Centre);
+    }
+    let (bw, bh) = (rect.w * EDGE_BAND, rect.h * EDGE_BAND);
+    let candidates = [
+        (Edge::Top, py - rect.y, bh),
+        (Edge::Bottom, rect.y + rect.h - py, bh),
+        (Edge::Left, px - rect.x, bw),
+        (Edge::Right, rect.x + rect.w - px, bw),
+    ];
+    let mut best: Option<(Edge, f32)> = None;
+    for (edge, dist, band) in candidates {
+        if dist < band && best.map_or(true, |(_, d)| dist < d) {
+            best = Some((edge, dist));
+        }
+    }
+    Some(best.map_or(DropZone::Centre, |(e, _)| DropZone::Edge(e)))
+}
+
+impl PaneTree {
+    /// Whether dropping `x` on `zone` of Pane `target` would work, decided by
+    /// running the real drop on a clone so the verdict never disagrees with
+    /// release.
+    pub fn drop_verdict(
+        &self,
+        x: TerminalId,
+        target: usize,
+        zone: DropZone,
+        dock: Dock,
+    ) -> Result<DropKind, DropRefusal> {
+        let mut probe = self.clone();
+        match zone {
+            DropZone::Centre => probe.drop_on_centre(x, target).map(|d| match d {
+                CentreDrop::Swapped => DropKind::Swap,
+                CentreDrop::Replaced { .. } => DropKind::ShowHere,
+            }),
+            DropZone::Edge(edge) => {
+                let along_horizontal = screen_axis(SplitAxis::Along, dock) == ScreenAxis::Horizontal;
+                probe
+                    .drop_on_edge(x, target, edge, along_horizontal)
+                    .map(|_| DropKind::Split(edge))
+            }
+        }
+    }
+
+    /// Which drop target the pointer (panel-body pixels, same space as
+    /// `layout`) is over while dragging Terminal `x`; `None` outside every Pane
+    /// (gaps included). At `MAX_PANES` Panes no edges are offered: the whole
+    /// Pane is the centre.
+    pub fn hit_test(
+        &self,
+        size: (f32, f32),
+        dock: Dock,
+        pointer: (f32, f32),
+        x: TerminalId,
+    ) -> Option<DropTarget> {
+        let edges = self.pane_count() < MAX_PANES;
+        self.layout(size, dock).panes.iter().find_map(|p| {
+            let zone = zone_in(p.rect, pointer.0, pointer.1, edges)?;
+            Some(DropTarget { pane: p.index, zone, verdict: self.drop_verdict(x, p.index, zone, dock) })
+        })
+    }
+}
+
 #[cfg(test)]
 mod json_tests {
     use super::*;
@@ -2568,5 +2694,135 @@ mod edge_tests {
     fn a_missing_target_is_refused() {
         let mut tr = PaneTree::single_empty();
         assert_eq!(tr.drop_on_edge(t(1), 5, Edge::Left, true), Err(DropRefusal::NoSuchPane));
+    }
+}
+
+#[cfg(test)]
+mod hit_test_tests {
+    use super::*;
+
+    fn t(n: u64) -> TerminalId {
+        TerminalId(n)
+    }
+    fn r(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect { x, y, w, h }
+    }
+    fn many(n: u64) -> PaneTree {
+        PaneTree {
+            root: PaneNode::Split {
+                axis: SplitAxis::Along,
+                children: (1..=n).map(|i| Child { weight: 1.0, node: PaneNode::filled(t(i)) }).collect(),
+            },
+        }
+    }
+
+    #[test]
+    fn bands_are_the_outer_quarter() {
+        let rc = r(0.0, 0.0, 100.0, 80.0);
+        assert_eq!(zone_in(rc, 10.0, 40.0, true), Some(DropZone::Edge(Edge::Left)));
+        assert_eq!(zone_in(rc, 90.0, 40.0, true), Some(DropZone::Edge(Edge::Right)));
+        assert_eq!(zone_in(rc, 50.0, 10.0, true), Some(DropZone::Edge(Edge::Top)));
+        assert_eq!(zone_in(rc, 50.0, 70.0, true), Some(DropZone::Edge(Edge::Bottom)));
+        assert_eq!(zone_in(rc, 50.0, 40.0, true), Some(DropZone::Centre));
+        assert_eq!(zone_in(rc, 24.9, 40.0, true), Some(DropZone::Edge(Edge::Left)));
+        assert_eq!(zone_in(rc, 25.0, 40.0, true), Some(DropZone::Centre));
+        assert_eq!(zone_in(rc, 50.0, 19.9, true), Some(DropZone::Edge(Edge::Top)));
+        assert_eq!(zone_in(rc, 50.0, 20.0, true), Some(DropZone::Centre));
+    }
+
+    #[test]
+    fn corners_go_to_the_nearest_edge() {
+        let rc = r(0.0, 0.0, 100.0, 80.0);
+        assert_eq!(zone_in(rc, 5.0, 15.0, true), Some(DropZone::Edge(Edge::Left)));
+        assert_eq!(zone_in(rc, 15.0, 5.0, true), Some(DropZone::Edge(Edge::Top)));
+        assert_eq!(zone_in(rc, 95.0, 70.0, true), Some(DropZone::Edge(Edge::Right)));
+        assert_eq!(zone_in(rc, 80.0, 75.0, true), Some(DropZone::Edge(Edge::Bottom)));
+        // Exact tie in the corner is deterministic: Top before the sides.
+        assert_eq!(zone_in(rc, 5.0, 5.0, true), Some(DropZone::Edge(Edge::Top)));
+    }
+
+    #[test]
+    fn outside_is_none() {
+        let rc = r(10.0, 10.0, 100.0, 80.0);
+        assert_eq!(zone_in(rc, 9.9, 50.0, true), None);
+        assert_eq!(zone_in(rc, 110.0, 50.0, true), None);
+        let tr = many(2);
+        assert_eq!(tr.hit_test((200.0, 100.0), Dock::Bottom, (-5.0, 50.0), t(1)), None);
+        assert_eq!(tr.hit_test((200.0, 100.0), Dock::Bottom, (50.0, 500.0), t(1)), None);
+    }
+
+    #[test]
+    fn four_panes_offer_no_edges() {
+        let tr = many(4);
+        let layout = tr.layout((400.0, 100.0), Dock::Bottom);
+        for p in &layout.panes {
+            let hit = tr
+                .hit_test((400.0, 100.0), Dock::Bottom, (p.rect.x + 1.0, p.rect.y + 1.0), t(9))
+                .unwrap();
+            assert_eq!(hit.zone, DropZone::Centre);
+            assert_eq!(hit.pane, p.index);
+            assert_eq!(hit.verdict, Ok(DropKind::ShowHere));
+        }
+    }
+
+    #[test]
+    fn own_pane_is_already_here() {
+        let tr = many(2);
+        let l = tr.layout((200.0, 100.0), Dock::Bottom);
+        let own = &l.panes[0].rect;
+        let c = tr.hit_test((200.0, 100.0), Dock::Bottom, (own.x + own.w / 2.0, 50.0), t(1)).unwrap();
+        assert_eq!(c.verdict, Err(DropRefusal::AlreadyHere));
+        let e = tr.hit_test((200.0, 100.0), Dock::Bottom, (own.x + 1.0, 50.0), t(1)).unwrap();
+        assert_eq!(e.zone, DropZone::Edge(Edge::Left));
+        assert_eq!(e.verdict, Err(DropRefusal::AlreadyHere));
+    }
+
+    #[test]
+    fn centre_says_swap_or_show_here() {
+        let tr = many(2);
+        let l = tr.layout((200.0, 100.0), Dock::Bottom);
+        let other = &l.panes[1].rect;
+        let mid = (other.x + other.w / 2.0, 50.0);
+        assert_eq!(tr.hit_test((200.0, 100.0), Dock::Bottom, mid, t(1)).unwrap().verdict, Ok(DropKind::Swap));
+        assert_eq!(tr.hit_test((200.0, 100.0), Dock::Bottom, mid, t(7)).unwrap().verdict, Ok(DropKind::ShowHere));
+        assert_eq!(DropKind::Swap.label(), "⇄ Swap");
+        assert_eq!(DropKind::ShowHere.label(), "⇄ Show here");
+    }
+
+    #[test]
+    fn a_fifth_pane_is_refused_with_its_reason() {
+        let tr = many(4);
+        let v = tr.drop_verdict(t(9), 0, DropZone::Edge(Edge::Left), Dock::Bottom);
+        assert_eq!(v, Err(DropRefusal::FourPanes));
+        assert_eq!(DropRefusal::FourPanes.reason(), "Four panes is the most");
+        assert_eq!(DropRefusal::AlreadyHere.reason(), "Already here");
+    }
+
+    #[test]
+    fn verdict_agrees_with_the_real_drop_everywhere() {
+        let size = (300.0, 120.0);
+        for dock in [Dock::Bottom, Dock::Left, Dock::Right] {
+            for tr in [many(2), many(4), PaneTree::single_empty()] {
+                for dragged in [t(1), t(3), t(9)] {
+                    let ah = screen_axis(SplitAxis::Along, dock) == ScreenAxis::Horizontal;
+                    let mut y = 0.0;
+                    while y < size.1 {
+                        let mut x = 0.0;
+                        while x < size.0 {
+                            if let Some(hit) = tr.hit_test(size, dock, (x, y), dragged) {
+                                let mut real = tr.clone();
+                                let ok = match hit.zone {
+                                    DropZone::Centre => real.drop_on_centre(dragged, hit.pane).is_ok(),
+                                    DropZone::Edge(e) => real.drop_on_edge(dragged, hit.pane, e, ah).is_ok(),
+                                };
+                                assert_eq!(ok, hit.verdict.is_ok());
+                            }
+                            x += 7.0;
+                        }
+                        y += 7.0;
+                    }
+                }
+            }
+        }
     }
 }
