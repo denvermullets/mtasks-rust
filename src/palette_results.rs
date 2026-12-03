@@ -44,6 +44,9 @@ pub enum PaletteNav {
     /// Switch the project page between always-stacked cards and side by side
     /// when roomy (`Message::ToggleProjectCardsStacked`).
     ToggleProjectCardsStacked,
+    /// Split the focused Pane (`TerminalMessage::Split`), as the strip's
+    /// split button does.
+    SplitTerminal,
     /// Dock the Terminal panel on this edge (`Message::SetTerminalDock`).
     SetTerminalDock(crate::window_arrangement::Dock),
     /// Focus the open Tab at this position (`TabMessage::Focus`).
@@ -96,6 +99,7 @@ impl PaletteNav {
             | PaletteNav::ToggleProperties
             | PaletteNav::ToggleProjectCardsStacked
             | PaletteNav::SetTerminalDock(_)
+            | PaletteNav::SplitTerminal
             | PaletteNav::Settings
             | PaletteNav::WhatsNew
             | PaletteNav::ToggleSidebar
@@ -170,6 +174,8 @@ pub struct PaletteData {
     pub terminal_focus: TerminalFocus,
     /// The Terminal panel is on screen, so it can be hidden.
     pub terminal_panel_showing: bool,
+    /// Panes in the showing panel, empty ones included (0 while it is hidden).
+    pub terminal_pane_count: usize,
     /// The project page stacks its cards at every width.
     pub project_cards_stacked: bool,
     /// Where the Terminal panel is docked.
@@ -351,6 +357,16 @@ fn push_commands(needle: &str, data: &PaletteData, rows: &mut Vec<PaletteRow>) {
                 });
             }
         }
+    }
+    if data.terminal_panel_showing
+        && data.terminal_pane_count < crate::terminal::pane_tree::MAX_PANES
+        && name_matches(needle, "Split Terminal")
+    {
+        rows.push(PaletteRow {
+            primary: "Split Terminal".to_string(),
+            secondary: "Split the focused pane along its longer side".to_string(),
+            nav: PaletteNav::SplitTerminal,
+        });
     }
     match data.terminal_focus {
         TerminalFocus::App if name_matches(needle, "Focus Terminal") => {
@@ -1009,6 +1025,21 @@ mod tests {
         // Unfiltered, the commands are listed too.
         let all = palette_results("", &with(TerminalFocus::App));
         assert!(all.iter().any(|r| r.nav == PaletteNav::FocusTerminal));
+    }
+
+    #[test]
+    fn split_terminal_is_offered_only_while_showing_with_room() {
+        let split = |terminal_panel_showing, terminal_pane_count| {
+            let d = PaletteData { terminal_panel_showing, terminal_pane_count, ..PaletteData::default() };
+            palette_results("split", &d).into_iter().any(|r| r.nav == PaletteNav::SplitTerminal)
+        };
+        assert!(split(true, 1));
+        assert!(split(true, 3));
+        assert!(!split(true, 4));
+        assert!(!split(false, 1));
+        // Listed in the empty palette too.
+        let d = PaletteData { terminal_panel_showing: true, terminal_pane_count: 1, ..PaletteData::default() };
+        assert!(palette_results("", &d).iter().any(|r| r.nav == PaletteNav::SplitTerminal));
     }
 
     #[test]

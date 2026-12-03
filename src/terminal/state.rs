@@ -869,6 +869,12 @@ impl TerminalState {
         scope.is_some() && self.panel.visible
     }
 
+    /// Panes in the showing panel for this page, empty ones included; 0 when
+    /// the panel isn't showing.
+    pub fn palette_pane_count(&self, scope: Option<&Scope>) -> usize {
+        if self.panel_showing(scope) { self.panel.pane_count() } else { 0 }
+    }
+
     /// The panel for the current strip, if it is showing.
     /// `other_tabs` is every open Tab's title in bar order, for the "Move in" list.
     pub fn panel_view(&self, scope: Option<&Scope>, other_tabs: &[(TabId, String)]) -> Option<Element<'_, Message>> {
