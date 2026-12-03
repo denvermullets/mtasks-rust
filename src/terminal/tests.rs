@@ -471,6 +471,7 @@ mod lifecycle;
 mod links;
 mod load;
 mod mouse;
+mod panel_move;
 mod resize;
 mod scroll;
 mod select;
