@@ -427,6 +427,30 @@ pub fn tint(hue: Color) -> (Color, Color) {
     tint_for(tok(), hue)
 }
 
+/// How many hues a theme offers for team tiles (see `tile_hues_for`).
+pub const TILE_HUE_COUNT: usize = 6;
+
+/// Hues for the sidebar's team tiles, drawn only from the theme's own
+/// colors: its accent pair, its highlight, its secondary text tone, and
+/// blends between them. A monochrome theme (Phosphor Green, Ink) therefore
+/// gives monochrome tiles in a few tones, rather than a Tailwind rainbow.
+pub fn tile_hues_for(t: &Tokens) -> [Color; TILE_HUE_COUNT] {
+    let neutral = t.gray[3];
+    [
+        t.accent,
+        t.highlight,
+        mix(t.accent, t.highlight, 0.5),
+        neutral,
+        mix(t.accent, neutral, 0.5),
+        mix(t.highlight, neutral, 0.5),
+    ]
+}
+
+/// `tile_hues_for` in the current theme.
+pub fn tile_hues() -> [Color; TILE_HUE_COUNT] {
+    tile_hues_for(tok())
+}
+
 /// Label color on the accent fill (`hovered`: on `accent_hover`).
 pub fn on_accent_for(t: &Tokens, hovered: bool) -> Color {
     on_fill_for(t, if hovered { t.accent_hover } else { t.accent })
@@ -766,6 +790,17 @@ mod tests {
                     t.key,
                     contrast_ratio(label, fill)
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn tile_hue_labels_meet_4_5_to_1_in_every_theme() {
+        for t in THEMES.iter() {
+            for (i, hue) in tile_hues_for(t).into_iter().enumerate() {
+                let (fill, label) = tint_for(t, hue);
+                let ratio = contrast_ratio(label, fill);
+                assert!(ratio >= 4.5, "{} tile hue {i}: {ratio:.2}:1", t.key);
             }
         }
     }

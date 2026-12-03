@@ -380,36 +380,17 @@ const NESTED_PAD: f32 = ROW_PAD + TILE_W + TILE_GAP + 8.0;
 /// before the sub-row icons.
 const GUIDE_X: f32 = SUB_PAD - 9.0;
 
-/// Tile colors, picked per team by hashing its identifier, so a team keeps
-/// its color across launches and machines. The tile is a soft tint of the
-/// hue over the theme's menu background, labelled in the hue (see `t::tint`).
-const TILE_COLORS: [Color; 10] = [
-    hex(0x6366f1), // indigo
-    hex(0x0ea5e9), // sky
-    hex(0x14b8a6), // teal
-    hex(0x22c55e), // green
-    hex(0x84cc16), // lime
-    hex(0xeab308), // yellow
-    hex(0xf97316), // orange
-    hex(0xef4444), // red
-    hex(0xec4899), // pink
-    hex(0xa855f7), // purple
-];
-
-const fn hex(rgb: u32) -> Color {
-    Color::from_rgb(
-        ((rgb >> 16) & 0xff) as f32 / 255.0,
-        ((rgb >> 8) & 0xff) as f32 / 255.0,
-        (rgb & 0xff) as f32 / 255.0,
-    )
-}
-
+/// Tile colors are picked per team by hashing its identifier, so a team
+/// keeps its slot across launches and machines; the slot's hue comes from
+/// the current theme (`t::tile_hues`), so tiles never leave its palette. The
+/// tile is a soft tint of the hue over the menu background (see `t::tint`).
+///
 /// The tile color index for an identifier (FNV-1a, so it is stable).
 fn tile_color_index(identifier: &str) -> usize {
     let hash = identifier
         .bytes()
         .fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
-    hash as usize % TILE_COLORS.len()
+    hash as usize % t::TILE_HUE_COUNT
 }
 
 /// The team's colored identifier tile. An archived team's tile is greyed
@@ -419,7 +400,7 @@ fn team_tile<'a>(team: &Team, is_home: bool) -> Element<'a, Message> {
     let (fill, label_color) = if archived {
         (t::border(), t::text_muted())
     } else {
-        t::tint(TILE_COLORS[tile_color_index(&team.identifier)])
+        t::tint(t::tile_hues()[tile_color_index(&team.identifier)])
     };
     let tile = container(
         text(team.identifier.clone())
@@ -1097,12 +1078,13 @@ mod tests {
 
 #[cfg(test)]
 mod tile_tests {
-    use super::{tile_color_index, TILE_COLORS};
+    use super::tile_color_index;
+    use crate::theme::TILE_HUE_COUNT;
 
     #[test]
     fn a_team_keeps_its_tile_color_and_teams_spread_across_the_palette() {
         assert_eq!(tile_color_index("JRST"), tile_color_index("JRST"));
-        assert!(tile_color_index("").lt(&TILE_COLORS.len()));
+        assert!(tile_color_index("") < TILE_HUE_COUNT);
         let used: std::collections::HashSet<usize> =
             ["JRST", "JAIT", "99S", "PROJ", "OPS", "WEB", "MOB", "API"].iter().map(|i| tile_color_index(i)).collect();
         assert!(used.len() >= 4, "{used:?}");
