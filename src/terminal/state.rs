@@ -734,6 +734,7 @@ impl TerminalState {
                 }
             }),
             can_clear_dir: self.dir_is_own(scope) == Some(true),
+            dir_blocked: scope.folder_unavailable(),
             note,
             dock: self.dock,
             height: panel::panel_height(self.window.height, self.panel.height),

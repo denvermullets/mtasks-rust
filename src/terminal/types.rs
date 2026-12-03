@@ -248,6 +248,25 @@ impl Scope {
     pub fn new(tab: TabId, team: impl Into<String>, project: Option<String>) -> Self {
         Scope { tab, team: team.into(), project }
     }
+
+    /// Why the folder button is unavailable here: folders are per team, and a
+    /// cross-team page has none. `None` where a folder can be set.
+    pub fn folder_unavailable(&self) -> Option<&'static str> {
+        (self.team == Self::NO_TEAM).then_some("Folders are set per team \u{2014} go to a team page")
+    }
+}
+
+#[cfg(test)]
+mod scope_folder_tests {
+    use super::*;
+
+    #[test]
+    fn cross_team_scopes_say_why_the_folder_button_is_off() {
+        let none = Scope::new(Scope::tab_n(1), Scope::NO_TEAM, None);
+        assert_eq!(none.folder_unavailable(), Some("Folders are set per team \u{2014} go to a team page"));
+        assert_eq!(Scope::team("a").folder_unavailable(), None);
+        assert_eq!(Scope::project("a", "p").folder_unavailable(), None);
+    }
 }
 
 #[cfg(test)]

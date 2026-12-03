@@ -557,6 +557,8 @@ pub struct PanelView<'a> {
     /// Whether the strip has its own folder to clear: false on a project's
     /// strip that uses the team's.
     pub can_clear_dir: bool,
+    /// Why the folder button is disabled (a cross-team page), shown on hover.
+    pub dir_blocked: Option<&'static str>,
     pub dock: Dock,
     /// Panel height docked at the bottom.
     pub height: f32,
@@ -914,13 +916,27 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
         .on_press(Message::ToggleTerminalDock)
         .style(button::text),
     );
-    strip = strip
-        .push(
-            button(text(p.dir_label.unwrap_or_else(|| "Folder".to_string())).size(11))
-            .padding([2, 8])
-            .on_press(Message::Terminal(TerminalMessage::PickDir))
-            .style(button::text),
-        );
+    let folder = button(text(p.dir_label.unwrap_or_else(|| "Folder".to_string())).size(11))
+        .padding([2, 8])
+        .on_press_maybe(p.dir_blocked.is_none().then_some(Message::Terminal(TerminalMessage::PickDir)))
+        .style(button::text);
+    strip = match p.dir_blocked {
+        Some(reason) => strip.push(
+            iced::widget::tooltip(
+                folder,
+                container(text(reason).size(12).color(t::text_strong()))
+                    .padding([4, 8])
+                    .style(|_theme: &Theme| container::Style {
+                        background: Some(iced::Background::Color(t::bg_menu())),
+                        border: iced::Border { color: t::border(), width: 1.0, radius: 4.0.into() },
+                        ..Default::default()
+                    }),
+                iced::widget::tooltip::Position::Top,
+            )
+            .gap(4),
+        ),
+        None => strip.push(folder),
+    };
     if p.can_clear_dir {
         // New shells start in the team's folder, or home, again.
         strip = strip.push(
