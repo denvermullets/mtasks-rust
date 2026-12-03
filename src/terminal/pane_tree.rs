@@ -383,6 +383,81 @@ fn split_nth_pane(node: &mut PaneNode, n: usize, axis: SplitAxis, new_first: boo
     }
 }
 
+// --- centre drop ---
+
+/// Why a drop is refused (the hit test shows these as the red-tint reason).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropRefusal {
+    /// The Terminal already sits in that Pane ("Already here").
+    AlreadyHere,
+    /// It would make a fifth Pane ("Four panes is the most").
+    FourPanes,
+    /// The target position isn't a Pane of this tree.
+    NoSuchPane,
+}
+
+/// What a centre drop did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CentreDrop {
+    /// The dropped Terminal was showing elsewhere; the two traded Panes.
+    Swapped,
+    /// The dropped Terminal took the Pane. `displaced` is the Terminal that was
+    /// there (now showing nowhere: the caller puts it on its own), `None` if the
+    /// Pane was empty.
+    Replaced { displaced: Option<TerminalId> },
+}
+
+impl PaneTree {
+    /// Put Terminal `x` in the Pane at tree-order `target`. Sizes stay with the
+    /// Panes: a swap only trades the Terminals, a replace only changes the one.
+    /// Dropping `x` on its own Pane is `Err(AlreadyHere)`.
+    ///
+    /// If `x` was in a parked group, the caller removes it there with
+    /// `remove_terminal` on the group's tree (which collapses it by the remove
+    /// rule); this tree only knows what it shows.
+    pub fn drop_on_centre(
+        &mut self,
+        x: TerminalId,
+        target: usize,
+    ) -> Result<CentreDrop, DropRefusal> {
+        let panes = self.panes();
+        let Some(&there) = panes.get(target) else {
+            return Err(DropRefusal::NoSuchPane);
+        };
+        match self.position_of_terminal(x) {
+            Some(from) if from == target => Err(DropRefusal::AlreadyHere),
+            Some(from) => {
+                set_nth_pane(&mut self.root, from, there);
+                set_nth_pane(&mut self.root, target, Some(x));
+                Ok(CentreDrop::Swapped)
+            }
+            None => {
+                set_nth_pane(&mut self.root, target, Some(x));
+                Ok(CentreDrop::Replaced { displaced: there })
+            }
+        }
+    }
+}
+
+/// Set the `n`th Pane's Terminal. A no-op if `n` is out of range.
+fn set_nth_pane(node: &mut PaneNode, n: usize, value: Option<TerminalId>) {
+    fn go(node: &mut PaneNode, n: &mut usize, value: Option<TerminalId>) -> bool {
+        match node {
+            PaneNode::Pane(t) => {
+                if *n == 0 {
+                    *t = value;
+                    return true;
+                }
+                *n -= 1;
+                false
+            }
+            PaneNode::Split { children, .. } => children.iter_mut().any(|c| go(&mut c.node, n, value)),
+        }
+    }
+    let mut n = n;
+    go(node, &mut n, value);
+}
+
 #[cfg(test)]
 mod json_tests {
     use super::*;
@@ -729,5 +804,113 @@ mod split_tests {
         let mut tr = PaneTree::single_empty();
         assert_eq!(tr.split_focused(3, (800.0, 300.0), true), None);
         assert_eq!(tr, PaneTree::single_empty());
+    }
+}
+
+#[cfg(test)]
+mod centre_tests {
+    use super::*;
+
+    fn t(n: u64) -> TerminalId {
+        TerminalId(n)
+    }
+    fn leaf(w: f32, n: u64) -> Child {
+        Child { weight: w, node: PaneNode::filled(t(n)) }
+    }
+    /// along[ 1 (w 1), across[ 2 (w 1), empty (w 3) ] (w 2) ]
+    fn sample() -> PaneTree {
+        PaneTree {
+            root: PaneNode::Split {
+                axis: SplitAxis::Along,
+                children: vec![
+                    leaf(1.0, 1),
+                    Child {
+                        weight: 2.0,
+                        node: PaneNode::Split {
+                            axis: SplitAxis::Across,
+                            children: vec![
+                                leaf(1.0, 2),
+                                Child { weight: 3.0, node: PaneNode::empty() },
+                            ],
+                        },
+                    },
+                ],
+            },
+        }
+    }
+    /// Every weight in the tree, depth first.
+    fn all_weights(n: &PaneNode, out: &mut Vec<f32>) {
+        if let PaneNode::Split { children, .. } = n {
+            for c in children {
+                out.push(c.weight);
+                all_weights(&c.node, out);
+            }
+        }
+    }
+
+    #[test]
+    fn two_showing_terminals_swap_and_sizes_stay_with_the_panes() {
+        let mut tr = sample();
+        let (mut before, mut after) = (vec![], vec![]);
+        all_weights(&tr.root, &mut before);
+        assert_eq!(tr.drop_on_centre(t(2), 0), Ok(CentreDrop::Swapped));
+        assert_eq!(tr.panes(), vec![Some(t(2)), Some(t(1)), None]);
+        all_weights(&tr.root, &mut after);
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn a_hidden_terminal_replaces_and_reports_the_displaced_one() {
+        let mut tr = sample();
+        assert_eq!(
+            tr.drop_on_centre(t(9), 0),
+            Ok(CentreDrop::Replaced { displaced: Some(t(1)) })
+        );
+        assert_eq!(tr.panes(), vec![Some(t(9)), Some(t(2)), None]);
+    }
+
+    #[test]
+    fn an_empty_pane_is_simply_filled() {
+        let mut tr = sample();
+        assert_eq!(tr.drop_on_centre(t(9), 2), Ok(CentreDrop::Replaced { displaced: None }));
+        assert_eq!(tr.panes(), vec![Some(t(1)), Some(t(2)), Some(t(9))]);
+    }
+
+    #[test]
+    fn a_showing_terminal_can_swap_into_an_empty_pane() {
+        let mut tr = sample();
+        assert_eq!(tr.drop_on_centre(t(1), 2), Ok(CentreDrop::Swapped));
+        assert_eq!(tr.panes(), vec![None, Some(t(2)), Some(t(1))]);
+    }
+
+    #[test]
+    fn dropping_on_its_own_pane_is_already_here_and_changes_nothing() {
+        let mut tr = sample();
+        let before = tr.clone();
+        assert_eq!(tr.drop_on_centre(t(2), 1), Err(DropRefusal::AlreadyHere));
+        assert_eq!(tr, before);
+    }
+
+    #[test]
+    fn a_missing_target_is_refused() {
+        let mut tr = sample();
+        assert_eq!(tr.drop_on_centre(t(9), 3), Err(DropRefusal::NoSuchPane));
+    }
+
+    #[test]
+    fn the_dropped_terminal_leaves_its_parked_group_which_collapses() {
+        let mut showing = sample();
+        let mut group = PaneTree {
+            root: PaneNode::Split {
+                axis: SplitAxis::Along,
+                children: vec![leaf(1.0, 7), leaf(1.0, 8)],
+            },
+        };
+        assert_eq!(
+            showing.drop_on_centre(t(7), 0),
+            Ok(CentreDrop::Replaced { displaced: Some(t(1)) })
+        );
+        group.remove_terminal(t(7), 0);
+        assert_eq!(group, PaneTree { root: PaneNode::filled(t(8)) });
     }
 }
