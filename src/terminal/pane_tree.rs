@@ -12,6 +12,7 @@
 //!   per operation at the bottom (e.g. `mod remove_tests`).
 use serde::{Deserialize, Serialize};
 
+use super::panel::{Dock, PANE_GAP};
 use super::TerminalId;
 
 /// Most Panes one tree may hold, empty ones included.
@@ -120,6 +121,135 @@ impl PaneTree {
     /// Number of Panes, empty ones included.
     pub fn pane_count(&self) -> usize {
         self.root.count_panes()
+    }
+}
+
+// --- layout (rects per Dock) ---
+
+/// A rectangle in panel-body pixels, origin at the body's top-left.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+}
+
+/// A screen direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenAxis {
+    Horizontal,
+    Vertical,
+}
+
+/// Where a split sits in the tree: child indices from the root (empty = root).
+pub type SplitPath = Vec<usize>;
+
+/// One Pane's place on screen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaneRect {
+    /// Position in tree (reading) order, same as `PaneTree::panes()`.
+    pub index: usize,
+    pub terminal: Option<TerminalId>,
+    pub rect: Rect,
+}
+
+/// The gap between two siblings of a split, as a draggable strip.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DividerRect {
+    /// The split this divider belongs to.
+    pub split: SplitPath,
+    /// Sits after child `after` (and before `after + 1`).
+    pub after: usize,
+    /// Which way the split lays out, so a drag reads the matching pointer axis.
+    pub axis: ScreenAxis,
+    /// The hit rect: the full gap, spanning the split's cross extent.
+    pub rect: Rect,
+}
+
+/// Every Pane and divider rect of a tree.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TreeLayout {
+    pub panes: Vec<PaneRect>,
+    pub dividers: Vec<DividerRect>,
+}
+
+/// Which screen axis a split on `axis` runs, on `dock` (ADR 0005): along is
+/// left to right on a bottom Dock and top to bottom on a side Dock. Anything
+/// that is not `Bottom` is a side Dock, so a `Left` variant needs no change here.
+pub fn screen_axis(axis: SplitAxis, dock: Dock) -> ScreenAxis {
+    let along_horizontal = matches!(dock, Dock::Bottom);
+    match (axis, along_horizontal) {
+        (SplitAxis::Along, true) | (SplitAxis::Across, false) => ScreenAxis::Horizontal,
+        _ => ScreenAxis::Vertical,
+    }
+}
+
+/// A weight that can be laid out: finite and positive, else even (1.0).
+fn usable(w: f32) -> f32 {
+    if w.is_finite() && w > 0.0 { w } else { 1.0 }
+}
+
+/// Pixels each child gets along a split's axis from `total`, gaps left out.
+fn track_sizes(children: &[Child], total: f32) -> Vec<f32> {
+    let room = (total - PANE_GAP * (children.len() - 1) as f32).max(0.0);
+    let sum: f32 = children.iter().map(|c| usable(c.weight)).sum();
+    children.iter().map(|c| room * usable(c.weight) / sum).collect()
+}
+
+fn lay_out(node: &PaneNode, r: Rect, dock: Dock, path: &mut SplitPath, out: &mut TreeLayout) {
+    match node {
+        PaneNode::Pane(t) => {
+            out.panes.push(PaneRect { index: out.panes.len(), terminal: *t, rect: r })
+        }
+        PaneNode::Split { axis, children } => {
+            let sa = screen_axis(*axis, dock);
+            let total = if sa == ScreenAxis::Horizontal { r.w } else { r.h };
+            let mut at = if sa == ScreenAxis::Horizontal { r.x } else { r.y };
+            let n = children.len();
+            for (i, (c, size)) in children.iter().zip(track_sizes(children, total)).enumerate() {
+                let (cr, gap) = match sa {
+                    ScreenAxis::Horizontal => (
+                        Rect { x: at, w: size, ..r },
+                        Rect { x: at + size, w: PANE_GAP, ..r },
+                    ),
+                    ScreenAxis::Vertical => (
+                        Rect { y: at, h: size, ..r },
+                        Rect { y: at + size, h: PANE_GAP, ..r },
+                    ),
+                };
+                path.push(i);
+                lay_out(&c.node, cr, dock, path, out);
+                path.pop();
+                if i + 1 < n {
+                    out.dividers.push(DividerRect {
+                        split: path.clone(),
+                        after: i,
+                        axis: sa,
+                        rect: gap,
+                    });
+                }
+                at += size + PANE_GAP;
+            }
+        }
+    }
+}
+
+impl PaneTree {
+    /// Where every Pane and divider goes in a panel body of `size` (w, h) on
+    /// `dock`. Weights scale proportionally, so resizing the body just calls
+    /// this again; there is no minimum (the "too small" notice reads the sizes).
+    pub fn layout(&self, size: (f32, f32), dock: Dock) -> TreeLayout {
+        let mut out = TreeLayout::default();
+        let body = Rect { x: 0.0, y: 0.0, w: size.0.max(0.0), h: size.1.max(0.0) };
+        lay_out(&self.root, body, dock, &mut Vec::new(), &mut out);
+        out
     }
 }
 
@@ -340,5 +470,135 @@ mod json_tests {
         );
         let s = format!(r#"{{"split":"along","children":[{leaf},{inner},{leaf}]}}"#);
         assert_eq!(PaneTree::from_json(&s, id_of).unwrap_err(), PaneTreeError::TooManyPanes(5));
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    fn leaf(w: f32) -> Child {
+        Child { weight: w, node: PaneNode::empty() }
+    }
+    fn split(axis: SplitAxis, weight: f32, children: Vec<Child>) -> Child {
+        Child { weight, node: PaneNode::Split { axis, children } }
+    }
+    fn r(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect { x, y, w, h }
+    }
+    fn rects(t: &PaneTree, size: (f32, f32), dock: Dock) -> Vec<Rect> {
+        t.layout(size, dock).panes.iter().map(|p| p.rect).collect()
+    }
+    /// 2x2: along of two, each an across of two.
+    fn grid() -> PaneTree {
+        let col = |w| split(SplitAxis::Across, w, vec![leaf(1.0), leaf(1.0)]);
+        PaneTree {
+            root: PaneNode::Split { axis: SplitAxis::Along, children: vec![col(1.0), col(1.0)] },
+        }
+    }
+    fn two(weights: (f32, f32)) -> PaneTree {
+        PaneTree {
+            root: PaneNode::Split {
+                axis: SplitAxis::Along,
+                children: vec![leaf(weights.0), leaf(weights.1)],
+            },
+        }
+    }
+
+    #[test]
+    fn a_single_pane_fills_the_body() {
+        let l = PaneTree::single_empty().layout((300.0, 200.0), Dock::Bottom);
+        assert_eq!(l.panes[0].rect, r(0.0, 0.0, 300.0, 200.0));
+        assert!(l.dividers.is_empty());
+    }
+
+    #[test]
+    fn along_runs_left_to_right_on_a_bottom_dock() {
+        let l = two((1.0, 3.0)).layout((408.0, 100.0), Dock::Bottom);
+        assert_eq!(l.panes[0].rect, r(0.0, 0.0, 100.0, 100.0));
+        assert_eq!(l.panes[1].rect, r(108.0, 0.0, 300.0, 100.0));
+        assert_eq!(l.dividers.len(), 1);
+        assert_eq!(l.dividers[0].rect, r(100.0, 0.0, 8.0, 100.0));
+        assert_eq!(l.dividers[0].axis, ScreenAxis::Horizontal);
+        assert_eq!((l.dividers[0].split.len(), l.dividers[0].after), (0, 0));
+    }
+
+    #[test]
+    fn along_runs_top_to_bottom_on_a_right_dock() {
+        let l = two((1.0, 3.0)).layout((100.0, 408.0), Dock::Right);
+        assert_eq!(l.panes[0].rect, r(0.0, 0.0, 100.0, 100.0));
+        assert_eq!(l.panes[1].rect, r(0.0, 108.0, 100.0, 300.0));
+        assert_eq!(l.dividers[0].rect, r(0.0, 100.0, 100.0, 8.0));
+        assert_eq!(l.dividers[0].axis, ScreenAxis::Vertical);
+    }
+
+    #[test]
+    fn a_two_by_two_on_a_bottom_dock() {
+        let got = rects(&grid(), (408.0, 208.0), Dock::Bottom);
+        assert_eq!(
+            got,
+            vec![
+                r(0.0, 0.0, 200.0, 100.0),
+                r(0.0, 108.0, 200.0, 100.0),
+                r(208.0, 0.0, 200.0, 100.0),
+                r(208.0, 108.0, 200.0, 100.0),
+            ]
+        );
+        let l = grid().layout((408.0, 208.0), Dock::Bottom);
+        // One between the columns, one inside each column.
+        assert_eq!(l.dividers.len(), 3);
+        assert_eq!(l.dividers[0].rect, r(0.0, 100.0, 200.0, 8.0));
+        assert_eq!(l.dividers[0].split, vec![0]);
+        assert_eq!(l.dividers[1].rect, r(200.0, 0.0, 8.0, 208.0));
+        assert!(l.dividers[1].split.is_empty());
+        assert_eq!(l.dividers[2].rect, r(208.0, 100.0, 200.0, 8.0));
+        assert_eq!(l.dividers[2].split, vec![1]);
+    }
+
+    #[test]
+    fn a_two_by_two_on_a_side_dock_is_sideways() {
+        let got = rects(&grid(), (208.0, 408.0), Dock::Right);
+        assert_eq!(
+            got,
+            vec![
+                r(0.0, 0.0, 100.0, 200.0),
+                r(108.0, 0.0, 100.0, 200.0),
+                r(0.0, 208.0, 100.0, 200.0),
+                r(108.0, 208.0, 100.0, 200.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn panes_scale_proportionally_with_the_body_and_have_no_minimum() {
+        let t = two((1.0, 3.0));
+        let big = rects(&t, (808.0, 100.0), Dock::Bottom);
+        assert_eq!((big[0].w, big[1].w), (200.0, 600.0));
+        let tiny = rects(&t, (28.0, 100.0), Dock::Bottom);
+        assert_eq!((tiny[0].w, tiny[1].w), (5.0, 15.0));
+        let none = rects(&t, (4.0, 100.0), Dock::Bottom);
+        assert_eq!((none[0].w, none[1].w), (0.0, 0.0));
+    }
+
+    #[test]
+    fn unusable_weights_lay_out_as_even() {
+        let got = rects(&two((0.0, f32::NAN)), (208.0, 50.0), Dock::Bottom);
+        assert_eq!((got[0].w, got[1].w), (100.0, 100.0));
+    }
+
+    #[test]
+    fn panes_carry_their_terminal_and_reading_order() {
+        let t = PaneTree {
+            root: PaneNode::Split {
+                axis: SplitAxis::Along,
+                children: vec![
+                    Child { weight: 1.0, node: PaneNode::filled(TerminalId(5)) },
+                    leaf(1.0),
+                ],
+            },
+        };
+        let l = t.layout((208.0, 50.0), Dock::Bottom);
+        assert_eq!((l.panes[0].index, l.panes[0].terminal), (0, Some(TerminalId(5))));
+        assert_eq!((l.panes[1].index, l.panes[1].terminal), (1, None));
     }
 }
