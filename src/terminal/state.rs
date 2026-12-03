@@ -991,15 +991,10 @@ impl TerminalState {
     /// an empty pane). The displaced Terminal goes on its own; `x` leaves any
     /// parked group.
     fn drop_on_focused_centre(&mut self, x: TerminalId) {
-        let target = self.panel.focused_pane;
-        if self.panel.tree.drop_on_centre(x, target).is_err() {
-            return;
+        if self.apply_drop(x, self.panel.focused_pane, DropZone::Centre).is_ok() {
+            self.renaming = None;
+            self.focused = true;
         }
-        self.panel.leave_groups(x);
-        self.renaming = None;
-        self.reshow_panes();
-        self.sent_size.clear();
-        self.focused = true;
     }
 
     /// Panes in the showing panel for this page, empty ones included; 0 when
