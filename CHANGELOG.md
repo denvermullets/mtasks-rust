@@ -1,5 +1,12 @@
-<!-- last-sha: ba211e2eba0c339996e389aa7df67f3753fcb3a2 -->
+<!-- last-sha: 4de6f2560551a630088e85d3636269ea22c5a00a -->
 # What's new
+
+## 0.19.0 · 2026-12-03
+- **Tabs that stay put.** Clicking around now stays in the tab you're in. Press Cmd+T to open a new tab on the page you're looking at, or Cmd+click an issue, project or sidebar page (or use its "Open in new Tab" menu) to open it in a new tab. In the command palette, Cmd+T opens the result in a new tab. Cmd+[ and Cmd+] switch between tabs.
+- **Terminals belong to tabs.** Each tab now has its own terminals, and they show on cross-team pages like Dashboards too. The count of open terminals moves from the sidebar to the tab bar. Closing a tab stops its terminals, and reopening it brings them back with the same panel layout. You can also pull a terminal from another tab into the one you're in. On cross-team pages the folder button explains that folders are set per team.
+- **Split terminals.** The split button grows one pane into two, then four, each with a new terminal. Splits stay grouped, so picking any terminal in one brings the whole split back, and "Unsplit" in the panel's menu returns to one pane. Cmd+Shift+[ and Cmd+Shift+] move between panes.
+- **Double-click the title bar (yes, Kevin, this one's for you).** Double-clicking the top of the window now does what your Mac is set to do (zoom, minimize or nothing), and double-clicking again restores the window. Kevin double-clicked that bar so many times hoping something would happen that we finally gave in.
+- **Polish.** Team icons in the sidebar use softer colors that fit your theme, with easier-to-read letters, and spacing around groups is tidier. A tab on a team or Dashboard that has since been removed now opens Home at launch and keeps its terminals.
 
 ## 0.18.0 · 2026-12-03
 - **Paste images into issues.** Press Cmd+V with an image copied to drop it straight into a new or existing issue's description. If you close a new issue without saving, its pasted images are discarded. Pasting while a terminal has focus goes to the terminal, not the issue.
