@@ -129,6 +129,24 @@ impl Roster {
         self.records.retain(|r| r.id != id);
     }
 
+    /// The Terminal's shell ended with its Tab but its record stays: it is
+    /// unstarted again, under a new placeholder id. Returns that id.
+    pub fn stop(&mut self, id: TerminalId) -> Option<TerminalId> {
+        let new = TerminalId(self.next_placeholder);
+        let r = self.records.iter_mut().find(|r| r.id == id)?;
+        self.next_placeholder -= 1;
+        r.id = new;
+        r.shell = false;
+        Some(new)
+    }
+
+    /// Delete every record of a Tab for good.
+    pub fn forget_tab(&mut self, tab: TabId) {
+        for id in self.ids_of_tab(tab) {
+            self.remove(id);
+        }
+    }
+
     /// The changes since the last call, in order, for the app to store.
     pub fn take_changes(&mut self) -> Vec<Change> {
         std::mem::take(&mut self.changes)
@@ -318,6 +336,21 @@ mod tests {
         };
         assert!(!key.is_empty());
         assert!(r.take_changes().is_empty());
+    }
+
+    #[test]
+    fn a_stopped_terminal_keeps_its_record_unstarted() {
+        let mut r = Roster::default();
+        r.add(id(1), &Scope::team("a"), Some("/tmp".into()));
+        r.rename(id(1), "api");
+        r.take_changes();
+        let new = r.stop(id(1)).unwrap();
+        assert!(r.get(id(1)).is_none());
+        let rec = r.unstarted(new).unwrap();
+        assert_eq!((rec.name.as_str(), rec.cwd.clone()), ("api", Some("/tmp".into())));
+        assert!(r.take_changes().is_empty(), "nothing is deleted from the store");
+        r.forget_tab(Scope::tab_n(1));
+        assert!(matches!(&r.take_changes()[..], [Change::Removed { .. }]));
     }
 
     #[test]

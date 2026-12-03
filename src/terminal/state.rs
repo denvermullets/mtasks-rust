@@ -990,6 +990,40 @@ impl TerminalState {
         }
     }
 
+    /// The Tab is closing but may come back: stop every shell and keep the
+    /// records (names, folders) as unstarted Terminals, which start when a
+    /// pane first shows them.
+    pub fn stop_tab(&mut self, tab: TabId) {
+        for id in self.roster.ids_of_tab(tab) {
+            if !self.roster.get(id).is_some_and(|r| r.shell) {
+                continue;
+            }
+            let Some(new) = self.roster.stop(id) else { continue };
+            self.attention.remove(&id);
+            self.sent_visible.remove(&id);
+            self.sent_size.remove(&id);
+            if self.renaming.as_ref().is_some_and(|(r, _)| *r == id) {
+                self.renaming = None;
+            }
+            for p in self.panel.panes.iter_mut().filter(|p| **p == Some(id)) {
+                *p = Some(new);
+            }
+            if let Some(closing) = self.terminals.close(id) {
+                self.closing.retain(|c| !c.is_done());
+                self.closing.push(closing);
+            }
+        }
+        for pane in &mut self.panes {
+            pane.reset();
+        }
+        self.shown = self.panel.panes;
+    }
+
+    /// The Tab left the reopen history: delete its records.
+    pub fn forget_tab(&mut self, tab: TabId) {
+        self.close_tab(tab);
+    }
+
     /// Stop a Terminal now. It leaves the strip at once; its shell is
     /// reaped in the background.
     fn close(&mut self, id: TerminalId) {
@@ -1471,6 +1505,20 @@ mod tests {
         let r = t.roster.get(TerminalId(1)).unwrap();
         assert_eq!((r.team.as_str(), r.project.as_deref()), ("a", Some("p")));
         assert!(t.owned_by(&Scope::new(Scope::tab_n(2), "a", Some("p".into()))).is_empty());
+    }
+
+    #[test]
+    fn closing_a_tab_keeps_its_records_stopped_until_it_is_forgotten() {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a"), record("k2", "a")]);
+        let tab = Scope::tab_n(1);
+        t.stop_tab(tab);
+        let kept: Vec<_> = t.roster.of_tab(tab).map(|r| (r.key.clone(), r.shell)).collect();
+        assert_eq!(kept, vec![("k1".to_string(), false), ("k2".to_string(), false)]);
+        assert!(t.take_record_changes().is_empty());
+        t.forget_tab(tab);
+        assert_eq!(t.roster.of_tab(tab).count(), 0);
+        assert_eq!(t.take_record_changes().len(), 2);
     }
 
     #[test]
