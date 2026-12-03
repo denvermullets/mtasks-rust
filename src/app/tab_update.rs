@@ -7,7 +7,7 @@ use iced::Task;
 use super::{project_detail, App, Message, View};
 use crate::db::queries;
 use crate::tab_state::{self, CommentDraft, DetailFrom, ParkedTab, Switch};
-use crate::tabs::{Page, TabKey, TabSet};
+use crate::tabs::{Page, Tab, TabId, TabKey, TabSet};
 
 #[derive(Debug, Clone)]
 pub enum TabMessage {
@@ -18,7 +18,7 @@ pub enum TabMessage {
     /// Cmd+W: close the active Tab.
     CloseActive,
     /// The ask was answered: close this Tab, busy Terminals and all.
-    CloseConfirmed(TabKey),
+    CloseConfirmed(TabId),
     /// Back from an issue opened in a project Tab to the project, its root.
     BackToRoot,
     /// Back from a team Tab's issue to the page it was opened from.
@@ -44,7 +44,8 @@ const CLOSED_TABS_KEPT: usize = 20;
 /// A closed Tab: where it sat in the bar and the page it was on.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClosedTab {
-    pub key: TabKey,
+    /// The Tab as it was, id included: reopening brings back the same Tab.
+    pub tab: Tab,
     pub index: usize,
     pub page: Page,
 }
@@ -92,11 +93,11 @@ impl App {
                     return self.close_tab(index, false);
                 }
             }
-            TabMessage::CloseConfirmed(key) => {
-                if self.modal == super::Modal::TabCloseConfirm(key.clone()) {
+            TabMessage::CloseConfirmed(id) => {
+                if self.modal == super::Modal::TabCloseConfirm(id) {
                     self.modal = super::Modal::None;
                 }
-                let index = self.tab_set.as_ref().and_then(|s| s.tabs().iter().position(|k| *k == key));
+                let index = self.tab_set.as_ref().and_then(|s| s.index_of(id));
                 if let Some(index) = index {
                     return self.close_tab(index, true);
                 }
@@ -160,12 +161,18 @@ impl App {
     fn close_tab(&mut self, index: usize, confirmed: bool) -> Task<Message> {
         self.ensure_tab_set();
         let home = self.home_tab_key();
-        let Some(key) = self.tab_set.as_ref().and_then(|s| s.tabs().get(index)).cloned() else {
+        let Some(tab) = self.tab_set.as_ref().and_then(|s| s.tabs().get(index)).cloned() else {
             return Task::none();
         };
-        let scope = self.tab_terminal_scope(&key);
+        // Terminals are still shared by everyone on the same team or project
+        // strip, so another Tab on this page keeps them alive.
+        let shared = self
+            .tab_set
+            .as_ref()
+            .is_some_and(|s| s.tabs().iter().any(|t| t.id != tab.id && t.key == tab.key));
+        let scope = self.tab_terminal_scope(&tab.key).filter(|_| !shared);
         if !confirmed && scope.as_ref().is_some_and(|s| !self.terminals.busy_names(s).is_empty()) {
-            self.modal = super::Modal::TabCloseConfirm(key);
+            self.modal = super::Modal::TabCloseConfirm(tab.id);
             return Task::none();
         }
         let Some(set) = self.tab_set.as_ref() else {
@@ -179,19 +186,19 @@ impl App {
         let Some(closed) = tab_state::close_index(set, index, &home) else {
             return Task::none();
         };
-        self.closed_tabs.retain(|c| c.key != closed.closed);
-        self.closed_tabs.push(ClosedTab { key: closed.closed.clone(), index, page });
+        self.closed_tabs.retain(|c| c.tab.id != closed.closed.id);
+        self.closed_tabs.push(ClosedTab { tab: closed.closed.clone(), index, page });
         if self.closed_tabs.len() > CLOSED_TABS_KEPT {
             self.closed_tabs.remove(0);
         }
         // The closed Tab's comment draft goes with it, staged files included.
-        if let Some(draft) = self.parked_tabs.forget(&closed.closed).and_then(|p| p.comment_draft) {
+        if let Some(draft) = self.parked_tabs.forget(closed.closed.id).and_then(|p| p.comment_draft) {
             self.drop_drafts(&draft.owner_ids());
         }
         if let Some(scope) = scope {
             self.terminals.close_scope(&scope);
         }
-        if closed.closed == from {
+        if closed.closed.id == from.id {
             self.discard_live_composers();
         }
         if let Some(to) = closed.to {
@@ -200,7 +207,7 @@ impl App {
             self.commit_issue_detail();
             self.commit_project_detail();
             self.stash_dashboard_session();
-            if closed.closed != from {
+            if closed.closed.id != from.id {
                 self.stash_active_tab(from);
             }
             return self.restore_tab(&to);
@@ -219,8 +226,8 @@ impl App {
             let Some(set) = self.tab_set.as_ref() else {
                 return Task::none();
             };
-            if set.tabs().contains(&closed.key)
-                || !tab_subject_exists(&self.teams, &self.dashboards, &conn, &closed.key)
+            if set.get(closed.tab.id).is_some()
+                || !tab_subject_exists(&self.teams, &self.dashboards, &conn, &closed.tab.key)
             {
                 continue;
             }
@@ -228,9 +235,9 @@ impl App {
                 return Task::none();
             };
             let from = set.active().clone();
-            set.reopen(closed.key.clone(), closed.index);
-            self.restored_pages.insert(closed.key.clone(), closed.page);
-            return self.apply_switch(Switch::Moved { from, to: closed.key });
+            set.reopen(closed.tab.clone(), closed.index);
+            self.restored_pages.insert(closed.tab.id, closed.page);
+            return self.apply_switch(Switch::Moved { from, to: closed.tab });
         }
         Task::none()
     }
@@ -283,8 +290,8 @@ impl App {
             &home,
         );
         let active = set.active().clone();
-        for key in &pruned.closed {
-            if let Some(draft) = self.parked_tabs.forget(key).and_then(|p| p.comment_draft) {
+        for tab in &pruned.closed {
+            if let Some(draft) = self.parked_tabs.forget(tab.id).and_then(|p| p.comment_draft) {
                 self.drop_drafts(&draft.owner_ids());
             }
         }
@@ -376,13 +383,13 @@ impl App {
         set.tabs()
             .iter()
             .enumerate()
-            .map(|(i, key)| {
+            .map(|(i, tab)| {
                 if i == set.active_index() {
-                    tab_state::stored_page(key, &self.view, self.open_view.as_ref())
-                } else if let Some(p) = self.parked_tabs.get(key) {
-                    tab_state::stored_page(key, &p.view, p.open_view.as_ref())
+                    tab_state::stored_page(&tab.key, &self.view, self.open_view.as_ref())
+                } else if let Some(p) = self.parked_tabs.get(tab.id) {
+                    tab_state::stored_page(&tab.key, &p.view, p.open_view.as_ref())
                 } else {
-                    self.restored_pages.get(key).cloned().unwrap_or(Page::Root)
+                    self.restored_pages.get(&tab.id).cloned().unwrap_or(Page::Root)
                 }
             })
             .collect()
@@ -511,7 +518,13 @@ impl App {
 
     /// The active Tab's key, once the set exists.
     pub(super) fn active_tab_key(&self) -> Option<&TabKey> {
-        self.tab_set.as_ref().map(|set| set.active())
+        self.tab_set.as_ref().map(|set| set.active_key())
+    }
+
+    /// The active Tab's id, once the set exists.
+    #[allow(dead_code)] // for JRST-560..562
+    pub(super) fn active_tab_id(&self) -> Option<TabId> {
+        self.tab_set.as_ref().map(|set| set.active_id())
     }
 
     fn apply_switch(&mut self, switch: Switch) -> Task<Message> {
@@ -526,13 +539,13 @@ impl App {
         self.restore_tab(&to)
     }
 
-    /// Park the live per-Tab fields under `key`. Add new per-Tab fields here.
-    pub(super) fn stash_active_tab(&mut self, key: TabKey) {
+    /// Park the live per-Tab fields under `tab`'s id. Add new per-Tab fields here.
+    pub(super) fn stash_active_tab(&mut self, tab: Tab) {
         let draft = self.take_comment_draft();
-        let key_is_cross_team = key.is_cross_team();
-        let view = tab_state::parked_view(&key, self.view.clone());
+        let key_is_cross_team = tab.key.is_cross_team();
+        let view = tab_state::parked_view(&tab.key, self.view.clone());
         self.parked_tabs.save(
-            key,
+            tab.id,
             ParkedTab {
                 scroll_state: self.scroll_state.clone(),
                 search_query: self.search_query.clone(),
@@ -644,19 +657,20 @@ impl App {
         self.drop_drafts(&draft.owner_ids());
     }
 
-    /// Make `key`'s Tab live: apply its parked fields (or defaults on first
+    /// Make `tab` live: apply its parked fields (or defaults on first
     /// focus), then reload data from the local database. Per-Tab fields that
     /// aren't parked yet are reset so they can't leak between Tabs. Add new
     /// per-Tab fields here.
     ///
     /// The returned task scrolls every scrollable the restored view shows to
     /// the Tab's offset (see `tab_state::scroll_keys`).
-    pub(super) fn restore_tab(&mut self, key: &TabKey) -> Task<Message> {
-        let parked = self.parked_tabs.take(key);
+    pub(super) fn restore_tab(&mut self, tab: &Tab) -> Task<Message> {
+        let key = &tab.key;
+        let parked = self.parked_tabs.take(tab.id);
         // A Tab restored at launch returns to its stored page on first focus.
-        let restored = self.restored_pages.remove(key).filter(|_| parked.is_none());
+        let restored = self.restored_pages.remove(&tab.id).filter(|_| parked.is_none());
         // A Tab restored at launch returns to its stored panel on first focus.
-        let restored_panel = self.restored_panels.remove(key);
+        let restored_panel = self.restored_panels.remove(&tab.id);
         let (view, team, scroll_state, search, focus, collapsed, open_view, draft, detail_from, panel, map) = match parked {
             Some(p) => (
                 p.view,
@@ -908,7 +922,7 @@ impl App {
         };
         set.tabs()
             .iter()
-            .map(|key| self.tab_terminal_scope(key).and_then(|s| self.terminals.scope_need(&s)))
+            .map(|tab| self.tab_terminal_scope(&tab.key).and_then(|s| self.terminals.scope_need(&s)))
             .collect()
     }
 
@@ -920,7 +934,7 @@ impl App {
         };
         set.tabs()
             .iter()
-            .map(|key| *key == TabKey::Inbox && self.notif_unread_count > 0)
+            .map(|tab| tab.key == TabKey::Inbox && self.notif_unread_count > 0)
             .collect()
     }
 
@@ -932,9 +946,9 @@ impl App {
         set.tabs()
             .iter()
             .enumerate()
-            .map(|(i, key)| {
+            .map(|(i, tab)| {
                 let label = tab_state::label(
-                    key,
+                    &tab.key,
                     |id| {
                         self.teams
                             .iter()
@@ -962,8 +976,8 @@ impl App {
         let Some(set) = &self.tab_set else {
             return;
         };
-        for key in set.tabs() {
-            if let TabKey::Project(id) = key {
+        for tab in set.tabs() {
+            if let TabKey::Project(id) = &tab.key {
                 if let Ok(Some(p)) = queries::get_project(conn, id) {
                     self.tab_projects.insert(id.clone(), (p.name, p.team_id));
                 }

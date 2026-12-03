@@ -745,7 +745,7 @@ pub enum Modal {
     /// confirm's sibling; Not now keeps the install-on-quit plan.
     RestartConfirm(semver::Version),
     /// Ask before closing a Tab whose Terminal strip has a busy Terminal.
-    TabCloseConfirm(crate::tabs::TabKey),
+    TabCloseConfirm(crate::tabs::TabId),
     /// The update chip's popover (versions, Release notes, Restart now).
     UpdatePopover,
     Settings,
@@ -1097,11 +1097,11 @@ pub struct App {
     saved_tabs: Option<(crate::tabs::TabSet, Vec<crate::tabs::Page>)>,
     /// Pages restored at launch for Tabs not focused yet; a Tab takes its
     /// entry the first time it becomes live.
-    restored_pages: HashMap<crate::tabs::TabKey, crate::tabs::Page>,
+    restored_pages: HashMap<crate::tabs::TabId, crate::tabs::Page>,
     /// The panels last written to the local database, so a change is saved once.
-    saved_panels: Option<Vec<(Option<crate::tabs::TabKey>, crate::db::panel_states::StoredPanel)>>,
+    saved_panels: Option<Vec<(Option<crate::tabs::TabId>, crate::db::panel_states::StoredPanel)>>,
     /// Panels stored for Tabs restored at launch, until each is first focused.
-    restored_panels: HashMap<crate::tabs::TabKey, crate::db::panel_states::StoredPanel>,
+    restored_panels: HashMap<crate::tabs::TabId, crate::db::panel_states::StoredPanel>,
     /// Window width and the tab bar's sideways scroll, for keeping the active
     /// Tab in view. Neither is per Tab.
     window_width: f32,
@@ -4320,7 +4320,7 @@ impl App {
         match &self.modal {
             Modal::QuitConfirm => Some(Message::QuitConfirmed),
             Modal::RestartConfirm(_) => Some(Message::RestartConfirmed),
-            Modal::TabCloseConfirm(key) => Some(Message::Tab(TabMessage::CloseConfirmed(key.clone()))),
+            Modal::TabCloseConfirm(key) => Some(Message::Tab(TabMessage::CloseConfirmed(*key))),
             Modal::TerminalCloseConfirm(id) => Some(Message::Terminal(
                 crate::terminal::TerminalMessage::CloseConfirmed(*id),
             )),
@@ -9489,7 +9489,10 @@ impl App {
             }
             Modal::TabCloseConfirm(key) => {
                 let names = self
-                    .tab_terminal_scope(key)
+                    .tab_set
+                    .as_ref()
+                    .and_then(|set| set.key_of(*key))
+                    .and_then(|k| self.tab_terminal_scope(k))
                     .map(|s| self.terminals.busy_names(&s))
                     .unwrap_or_default();
                 let body = match names.as_slice() {
@@ -9503,7 +9506,7 @@ impl App {
                     "Close Tab?",
                     body,
                     "Close",
-                    Message::Tab(TabMessage::CloseConfirmed(key.clone())),
+                    Message::Tab(TabMessage::CloseConfirmed(*key)),
                 );
                 iced::widget::stack![base, confirm].into()
             }

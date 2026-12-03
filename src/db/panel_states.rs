@@ -5,14 +5,13 @@
 //! Panes are stored by the Terminal record's `key` (see `terminal_records`),
 //! never by the engine's `TerminalId`, which is new on every spawn.
 //!
-//! A row belongs to a Tab, or to `None`: the one implicit Tab, which is how
+//! A row belongs to a Tab by its id, or to `None`: the one implicit Tab, which is how
 //! panel state was saved before Tabs had their own. A launch moves it onto a
 //! real Tab and the next save drops it.
 
 use rusqlite::{params, Connection, Result};
 
-use crate::db::open_tabs::{from_parts, to_parts};
-use crate::tabs::TabKey;
+use crate::tabs::TabId;
 
 /// Panes a layout can have, as in `terminal::panel::MAX_PANES`.
 pub const PANES: usize = 4;
@@ -36,26 +35,19 @@ pub struct StoredPanel {
 
 /// Replace every stored panel with `rows`. One transaction, so a crash leaves
 /// the old set or the new one. A Tab appears once; a repeat keeps the first.
-pub fn save(conn: &Connection, rows: &[(Option<TabKey>, StoredPanel)]) -> Result<()> {
+pub fn save(conn: &Connection, rows: &[(Option<TabId>, StoredPanel)]) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute("DELETE FROM panel_states", [])?;
     for (tab, p) in rows {
-        let (kind, tab_ref) = match tab {
-            Some(key) => {
-                let (kind, r) = to_parts(key);
-                (kind, r.unwrap_or(""))
-            }
-            None => ("implicit", ""),
-        };
+        let tab_id = tab.map(|id| id.to_string()).unwrap_or_default();
         let panes = serde_json::to_string(&p.panes).unwrap_or_else(|_| "[]".into());
         let splits = serde_json::to_string(&p.splits).unwrap_or_else(|_| "[]".into());
         tx.execute(
             "INSERT OR IGNORE INTO panel_states
-                 (tab_kind, tab_ref, visible, height, layout, panes, focused_pane, splits)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                 (tab_id, visible, height, layout, panes, focused_pane, splits)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
-                kind,
-                tab_ref,
+                tab_id,
                 p.visible as i64,
                 p.height.map(f64::from),
                 p.layout,
@@ -68,45 +60,43 @@ pub fn save(conn: &Connection, rows: &[(Option<TabKey>, StoredPanel)]) -> Result
     tx.commit()
 }
 
-/// Every stored panel. A row of a Tab kind this build doesn't know is skipped,
+/// Every stored panel. A row whose Tab id doesn't read back is skipped,
 /// and a damaged `panes` value reads as empty panes.
-pub fn load(conn: &Connection) -> Result<Vec<(Option<TabKey>, StoredPanel)>> {
+pub fn load(conn: &Connection) -> Result<Vec<(Option<TabId>, StoredPanel)>> {
     let mut stmt = conn.prepare(
-        "SELECT tab_kind, tab_ref, visible, height, layout, panes, focused_pane, splits FROM panel_states",
+        "SELECT tab_id, visible, height, layout, panes, focused_pane, splits FROM panel_states",
     )?;
     let rows = stmt.query_map([], |r| {
-        let kind: String = r.get(0)?;
-        let tab_ref: String = r.get(1)?;
-        let panes: String = r.get(5)?;
+        let tab_id: String = r.get(0)?;
+        let panes: String = r.get(4)?;
         let panes: Vec<Option<String>> = serde_json::from_str(&panes).unwrap_or_default();
         let mut slots: [Option<String>; PANES] = Default::default();
         for (slot, key) in panes.into_iter().take(PANES).enumerate() {
             slots[slot] = key;
         }
         let splits = r
-            .get::<_, Option<String>>(7)?
+            .get::<_, Option<String>>(6)?
             .and_then(|s| serde_json::from_str::<[[f32; PANES]; 2]>(&s).ok())
             .unwrap_or_default();
         Ok((
-            kind,
-            tab_ref,
+            tab_id,
             StoredPanel {
-                visible: r.get::<_, i64>(2)? != 0,
-                height: r.get::<_, Option<f64>>(3)?.map(|h| h as f32),
-                layout: r.get(4)?,
+                visible: r.get::<_, i64>(1)? != 0,
+                height: r.get::<_, Option<f64>>(2)?.map(|h| h as f32),
+                layout: r.get(3)?,
                 panes: slots,
-                focused_pane: r.get::<_, i64>(6)?.max(0) as usize,
+                focused_pane: r.get::<_, i64>(5)?.max(0) as usize,
                 splits,
             },
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (kind, tab_ref, panel) = row?;
-        if kind == "implicit" {
+        let (tab_id, panel) = row?;
+        if tab_id.is_empty() {
             out.push((None, panel));
-        } else if let Some(key) = from_parts(&kind, Some(tab_ref).filter(|r| !r.is_empty())) {
-            out.push((Some(key), panel));
+        } else if let Some(id) = TabId::parse(&tab_id) {
+            out.push((Some(id), panel));
         }
     }
     Ok(out)
@@ -138,8 +128,8 @@ mod tests {
     fn a_row_saved_before_splits_loads_them_as_zeros() {
         let conn = mem();
         conn.execute(
-            "INSERT INTO panel_states (tab_kind, tab_ref, visible, height, layout, panes, focused_pane)
-             VALUES ('implicit', '', 1, NULL, 'columns', '[]', 0)",
+            "INSERT INTO panel_states (tab_id, visible, height, layout, panes, focused_pane)
+             VALUES ('', 1, NULL, 'columns', '[]', 0)",
             [],
         )
         .unwrap();
@@ -171,15 +161,15 @@ mod tests {
     fn each_tabs_panel_round_trips_separately() {
         let conn = mem();
         let rows = vec![
-            (Some(TabKey::Team("t1".into())), panel("grid", [Some("a"), Some("b"), None, None])),
-            (Some(TabKey::Project("p1".into())), panel("single", [Some("a"), None, None, None])),
-            (Some(TabKey::Team("t2".into())), StoredPanel { layout: "single".into(), ..Default::default() }),
+            (Some(TabId::new()), panel("grid", [Some("a"), Some("b"), None, None])),
+            (Some(TabId::new()), panel("single", [Some("a"), None, None, None])),
+            (Some(TabId::new()), StoredPanel { layout: "single".into(), ..Default::default() }),
         ];
         save(&conn, &rows).unwrap();
         let mut loaded = load(&conn).unwrap();
         let mut want = rows;
-        loaded.sort_by_key(|(k, _)| format!("{k:?}"));
-        want.sort_by_key(|(k, _)| format!("{k:?}"));
+        loaded.sort_by_key(|(k, _)| k.map(|id| id.to_string()));
+        want.sort_by_key(|(k, _)| k.map(|id| id.to_string()));
         assert_eq!(loaded, want);
     }
 
@@ -187,7 +177,7 @@ mod tests {
     fn saving_again_replaces_what_was_stored() {
         let conn = mem();
         save(&conn, &[(None, panel("grid", [None, None, None, None]))]).unwrap();
-        let second = vec![(Some(TabKey::Team("t".into())), panel("columns", [Some("x"), None, None, None]))];
+        let second = vec![(Some(TabId::new()), panel("columns", [Some("x"), None, None, None]))];
         save(&conn, &second).unwrap();
         assert_eq!(load(&conn).unwrap(), second);
     }
@@ -196,8 +186,8 @@ mod tests {
     fn a_damaged_panes_value_reads_as_empty_panes() {
         let conn = mem();
         conn.execute(
-            "INSERT INTO panel_states (tab_kind, tab_ref, visible, layout, panes, focused_pane)
-             VALUES ('implicit', '', 1, 'grid', 'not json', 0)",
+            "INSERT INTO panel_states (tab_id, visible, layout, panes, focused_pane)
+             VALUES ('', 1, 'grid', 'not json', 0)",
             [],
         )
         .unwrap();

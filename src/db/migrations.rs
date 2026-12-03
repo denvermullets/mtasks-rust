@@ -958,6 +958,41 @@ const MIGRATIONS: &[Migration] = &[
             ALTER TABLE panel_states ADD COLUMN splits TEXT;
         ",
     },
+    Migration {
+        version: 46,
+        name: "stable_tab_ids",
+        up: "
+            -- A Tab has its own id (ADR 0004), so two Tabs can be on the same
+            -- page. Existing rows get one each: 32 hex digits, which is a UUID
+            -- without hyphens and reads back as one.
+            ALTER TABLE open_tabs ADD COLUMN tab_id TEXT;
+            UPDATE open_tabs SET tab_id = lower(hex(randomblob(16)));
+            CREATE UNIQUE INDEX idx_open_tabs_tab_id ON open_tabs(tab_id);
+            -- panel_states follows: one row per Tab id, '' for the implicit
+            -- panel saved before Tabs had their own. A panel whose Tab isn't
+            -- open is dropped; nothing could read it back.
+            CREATE TABLE panel_states_v2 (
+                tab_id TEXT PRIMARY KEY,
+                visible INTEGER NOT NULL,
+                height REAL,
+                layout TEXT NOT NULL,
+                panes TEXT NOT NULL,
+                focused_pane INTEGER NOT NULL,
+                splits TEXT
+            );
+            INSERT OR IGNORE INTO panel_states_v2
+                (tab_id, visible, height, layout, panes, focused_pane, splits)
+            SELECT o.tab_id, p.visible, p.height, p.layout, p.panes, p.focused_pane, p.splits
+            FROM panel_states p
+            JOIN open_tabs o ON o.kind = p.tab_kind AND COALESCE(o.ref_id, '') = p.tab_ref;
+            INSERT OR IGNORE INTO panel_states_v2
+                (tab_id, visible, height, layout, panes, focused_pane, splits)
+            SELECT '', visible, height, layout, panes, focused_pane, splits
+            FROM panel_states WHERE tab_kind = 'implicit';
+            DROP TABLE panel_states;
+            ALTER TABLE panel_states_v2 RENAME TO panel_states;
+        ",
+    },
 ];
 
 /// Migrations that rebuild a table other tables reference. They must run with
@@ -1608,6 +1643,48 @@ mod tests {
         assert!(table_exists(&conn, "panel_states"));
         let teams: i64 = conn.query_row("SELECT COUNT(*) FROM teams", [], |r| r.get(0)).unwrap();
         assert_eq!(teams, 1);
+    }
+
+    #[test]
+    fn upgrade_from_v45_gives_each_open_tab_an_id_and_moves_panels_onto_them() {
+        let conn = open_mem();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
+        )
+        .unwrap();
+        for m in MIGRATIONS.iter().filter(|m| m.version < 46) {
+            conn.execute_batch(m.up).unwrap();
+            conn.execute("INSERT INTO schema_migrations VALUES (?1, 'x')", rusqlite::params![m.version]).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO open_tabs (position, kind, ref_id, is_active) VALUES
+               (0, 'team', 't1', 1), (1, 'inbox', NULL, 0);
+             INSERT INTO panel_states (tab_kind, tab_ref, visible, layout, panes, focused_pane)
+               VALUES ('team', 't1', 1, 'grid', '[]', 0),
+                      ('team', 'closed', 1, 'single', '[]', 0),
+                      ('implicit', '', 0, 'columns', '[]', 0);",
+        )
+        .unwrap();
+
+        run(&conn).unwrap();
+
+        let ids: Vec<String> = conn
+            .prepare("SELECT tab_id FROM open_tabs ORDER BY position")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_>>()
+            .unwrap();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+        assert!(ids.iter().all(|id| id.len() == 32));
+        let layout_of = |id: &str| -> Option<String> {
+            conn.query_row("SELECT layout FROM panel_states WHERE tab_id = ?1", [id], |r| r.get(0)).ok()
+        };
+        assert_eq!(layout_of(&ids[0]).as_deref(), Some("grid"));
+        assert_eq!(layout_of("").as_deref(), Some("columns"));
+        let rows: i64 = conn.query_row("SELECT COUNT(*) FROM panel_states", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 2, "the panel of a Tab that isn't open is dropped");
     }
 
     #[test]
