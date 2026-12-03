@@ -188,6 +188,22 @@ mod tests {
     }
 
     #[test]
+    fn with_no_active_row_the_first_tab_is_active() {
+        // Migration 47 adds Tabs for orphaned Terminals as inactive rows, so an
+        // empty open_tabs can end up with no active row at all.
+        let conn = mem();
+        conn.execute_batch(
+            "INSERT INTO open_tabs (position, kind, ref_id, is_active, tab_id) VALUES
+               (0, 'team', 't1', 0, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
+               (1, 'team', 't2', 0, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');",
+        )
+        .unwrap();
+        let loaded = load(&conn, &home()).unwrap().unwrap().tabs;
+        assert_eq!(loaded.active_index(), 0);
+        assert_eq!(loaded.active_key(), &TabKey::Team("t1".into()));
+    }
+
+    #[test]
     fn each_tabs_page_round_trips_and_a_missing_page_is_the_root() {
         let conn = mem();
         let keys = vec![
