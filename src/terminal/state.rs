@@ -492,6 +492,9 @@ impl TerminalState {
                     Route::CloseTab => {
                         return Task::done(Message::Tab(crate::app::TabMessage::CloseActive))
                     }
+                    Route::NewTab => {
+                        return Task::done(Message::Tab(crate::app::TabMessage::New))
+                    }
                     Route::ReopenTab => {
                         return Task::done(Message::Tab(crate::app::TabMessage::ReopenClosed))
                     }
