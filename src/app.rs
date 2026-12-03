@@ -8930,20 +8930,7 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let open_terminals: HashMap<String, usize> = self
-            .teams
-            .iter()
-            .map(|t| (t.id.clone(), self.terminals.open_count(&t.id)))
-            .filter(|(_, n)| *n > 0)
-            .collect();
-        let terminal_needs: HashMap<String, crate::terminal::Need> = self
-            .teams
-            .iter()
-            .filter_map(|t| Some((t.id.clone(), self.terminals.team_need(&t.id)?)))
-            .collect();
         let team_sidebar = team_list::view(team_list::SidebarState {
-            open_terminals,
-            terminal_needs,
             teams: &self.teams,
             selected_team_id: self.selected_team_id.as_deref(),
             expanded_teams: &self.expanded_teams,
@@ -9333,6 +9320,7 @@ impl App {
             .push(tab_bar::view(
                 &self.tab_labels(),
                 &self.tab_needs(),
+                &self.tab_open_counts(),
                 &self.tab_unread(),
                 self.window_width,
                 self.sidebar_width(),

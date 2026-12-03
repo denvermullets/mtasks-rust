@@ -912,6 +912,14 @@ impl App {
         set.tabs().iter().map(|t| t.id).zip(self.tab_labels().into_iter().map(|(l, _)| l)).collect()
     }
 
+    /// Per Tab in bar order, how many of its Terminals are Open.
+    pub(super) fn tab_open_counts(&self) -> Vec<usize> {
+        let Some(set) = &self.tab_set else {
+            return Vec::new();
+        };
+        set.tabs().iter().map(|tab| self.terminals.tab_open_count(tab.id)).collect()
+    }
+
     /// Per Tab, whether it has unread Notifications: only the Inbox Tab, while
     /// the unread count is above zero.
     pub(super) fn tab_unread(&self) -> Vec<bool> {
