@@ -68,11 +68,26 @@ impl Rect {
 }
 
 /// Which side of the window the sidebar is on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum SidebarSide {
     #[default]
     Left,
     Right,
+}
+
+impl SidebarSide {
+    /// Every side, in the order Settings lists them.
+    pub const ALL: [SidebarSide; 2] = [SidebarSide::Left, SidebarSide::Right];
+}
+
+impl std::fmt::Display for SidebarSide {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            SidebarSide::Left => "Left",
+            SidebarSide::Right => "Right",
+        })
+    }
 }
 
 /// Where the Terminal panel is docked.

@@ -106,6 +106,10 @@ pub struct Config {
     /// `None` is the default. Device-wide and local-only.
     #[serde(default)]
     pub sidebar_width: Option<f32>,
+    /// Which side of the window the teams sidebar sits on. Device-wide and
+    /// local-only; a missing value reads as left.
+    #[serde(default)]
+    pub sidebar_side: crate::window_arrangement::SidebarSide,
     /// Whether the issue page shows its Properties (`/` toggles it).
     /// Device-wide and local-only, shown by default.
     #[serde(default = "default_true")]
@@ -333,6 +337,7 @@ impl Default for Config {
             project_properties_open: false,
             sidebar_collapsed: false,
             sidebar_width: None,
+            sidebar_side: Default::default(),
             issue_properties_open: true,
             project_cards_stacked: false,
             terminal_dock: default_terminal_dock(),
@@ -523,6 +528,21 @@ mod tests {
         assert!(!toml::to_string_pretty(&cfg)
             .unwrap()
             .contains("sync_interval"));
+    }
+
+    #[test]
+    fn sidebar_side_defaults_left_and_round_trips() {
+        use crate::window_arrangement::SidebarSide;
+        let old: Config = toml::from_str("api_base_url = \"http://x\"\n").unwrap();
+        assert_eq!(old.sidebar_side, SidebarSide::Left);
+        for side in SidebarSide::ALL {
+            let cfg = Config { sidebar_side: side, ..Default::default() };
+            let body = toml::to_string_pretty(&cfg).unwrap();
+            let back: Config = toml::from_str(&body).unwrap();
+            assert_eq!(back.sidebar_side, side);
+        }
+        let right: Config = toml::from_str("sidebar_side = \"right\"\n").unwrap();
+        assert_eq!(right.sidebar_side, SidebarSide::Right);
     }
 
     #[test]

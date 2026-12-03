@@ -170,6 +170,8 @@ pub struct TerminalState {
     width: Option<f32>,
     /// The app sidebar's stored width (0 while collapsed). The window may draw it narrower.
     sidebar: f32,
+    /// Which side the app sidebar is on (the device-wide setting).
+    sidebar_side: SidebarSide,
     /// Docked right: the panel body's laid-out size, once measured.
     body: Option<Size>,
     focused: bool,
@@ -231,6 +233,7 @@ impl TerminalState {
             dock: Dock::Bottom,
             width: None,
             sidebar: panel::SIDEBAR_WIDTH,
+            sidebar_side: SidebarSide::Left,
             body: None,
             focused: false,
             window: Size::new(1100.0, 700.0),
@@ -891,7 +894,7 @@ impl TerminalState {
     fn inputs(&self, panel_shown: bool) -> Inputs {
         Inputs {
             window: (self.window.width, self.window.height),
-            sidebar_side: SidebarSide::Left,
+            sidebar_side: self.sidebar_side,
             sidebar_width: self.sidebar,
             sidebar_collapsed: self.sidebar <= 0.0,
             dock: self.dock,
@@ -962,6 +965,13 @@ impl TerminalState {
 
     /// The app sidebar collapsed or expanded: the panel's room changes, so
     /// the right-docked body is re-measured and each pane resized.
+    pub fn set_sidebar_side(&mut self, side: SidebarSide) {
+        if self.sidebar_side != side {
+            self.sidebar_side = side;
+            self.body = None;
+        }
+    }
+
     pub fn set_sidebar_width(&mut self, width: f32) {
         if self.sidebar != width {
             self.sidebar = width;
