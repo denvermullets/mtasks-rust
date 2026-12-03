@@ -906,6 +906,14 @@ impl App {
             .collect()
     }
 
+    /// Every open Tab's id and bar label, in bar order (the "Move in" list's groups).
+    pub(super) fn tab_titles(&self) -> Vec<(TabId, String)> {
+        let Some(set) = &self.tab_set else {
+            return Vec::new();
+        };
+        set.tabs().iter().map(|t| t.id).zip(self.tab_labels().into_iter().map(|(l, _)| l)).collect()
+    }
+
     /// Per Tab, whether it has unread Notifications: only the Inbox Tab, while
     /// the unread count is above zero.
     pub(super) fn tab_unread(&self) -> Vec<bool> {
