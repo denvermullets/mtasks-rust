@@ -21,6 +21,7 @@ use iced::keyboard::{self, key::Physical};
 use iced::{event, window, Element, Size, Subscription, Task};
 
 use super::attention::{self, Alert, Need};
+use super::chip_drag::ChipDrag;
 use super::input::{self, Route};
 use super::links::Link;
 use super::pane_tree::{PaneTree, SplitPath};
@@ -93,6 +94,17 @@ pub enum TerminalMessage {
     /// Esc (or anything else that abandons the move): back to the Dock the
     /// move started from.
     GripCancel,
+    /// The pointer pressed a strip chip (its Terminal; whether it is the shown
+    /// one). Under `GRIP_THRESHOLD` of travel it stays a click.
+    ChipPress(TerminalId, bool),
+    /// The pointer moved (window x, y) while a chip is held.
+    ChipMove(f32, f32),
+    /// The pointer left the window while a chip is held.
+    ChipLeft,
+    /// The chip was released: a click selects it, a drag ends.
+    ChipEnd,
+    /// Esc (or anything else that abandons the drag): nothing changes.
+    ChipCancel,
     /// Hide the panel. Every Terminal keeps running; the keyboard goes to the app.
     Hide,
     /// "New Terminal", from the strip or an empty panel.
@@ -184,6 +196,8 @@ struct Grip {
 pub struct TerminalState {
     drag: Option<Drag>,
     grip: Option<Grip>,
+    /// A strip chip is held (a click, or a drag of its Terminal).
+    chip: Option<ChipDrag>,
     /// The Dock a finished move left, for the app to store (`take_dock_to_save`).
     dock_to_save: Option<Dock>,
     pointer: Option<(f32, f32)>,
@@ -259,6 +273,7 @@ impl TerminalState {
             }),
             drag: None,
             grip: None,
+            chip: None,
             dock_to_save: None,
             pointer: None,
             roster: Roster::default(),
@@ -316,6 +331,7 @@ impl TerminalState {
         self.renaming = None;
         self.drag = None;
         self.cancel_grip(None);
+        self.cancel_chip(None);
         self.move_menu = false;
         self.actions_menu = false;
     }
@@ -351,6 +367,38 @@ impl TerminalState {
     /// about a move is stored.
     pub fn take_dock_to_save(&mut self) -> Option<Dock> {
         self.dock_to_save.take()
+    }
+
+    /// A chip is being dragged (the press has travelled far enough).
+    pub fn is_dragging_chip(&self) -> bool {
+        self.chip.as_ref().is_some_and(|c| c.moving)
+    }
+
+    /// A press on a chip is held, dragging yet or not.
+    pub fn chip_held(&self) -> bool {
+        self.chip.is_some()
+    }
+
+    /// The Terminal whose chip is being dragged: its chip shows dimmed.
+    pub fn dragged_chip(&self) -> Option<TerminalId> {
+        self.chip.as_ref().filter(|c| c.moving).map(|c| c.id)
+    }
+
+    /// While a chip is dragged: its name and where the pointer is (window
+    /// point), for the ghost.
+    pub fn chip_ghost(&self) -> Option<(String, f32, f32)> {
+        let c = self.chip.as_ref().filter(|c| c.moving)?;
+        Some((self.roster.get(c.id)?.name.clone(), c.pos.0, c.pos.1))
+    }
+
+    /// Abandon a chip press or drag: nothing changes but the resize hold,
+    /// which ends. Harmless with no chip held.
+    pub fn cancel_chip(&mut self, scope: Option<&Scope>) {
+        if let Some(c) = self.chip.take() {
+            if c.moving {
+                self.finish_move(scope);
+            }
+        }
     }
 
     /// Abandon a grip press or move: the Dock the move began at comes back,
@@ -409,6 +457,9 @@ impl TerminalState {
                 // `open` re-checks the scheme: nothing but http(s), or a safe explicit link, opens.
                 super::links::open(&url, explicit);
             }
+            // A chip being dragged over a pane is the drag's: the program
+            // sees no motion, wheel or release from it.
+            TerminalMessage::Wheel(..) | TerminalMessage::Mouse(..) if self.is_dragging_chip() => {}
             TerminalMessage::Wheel(slot, w) => {
                 if let Some(id) = self.shown.get(slot).copied().flatten() {
                     self.terminals.wheel(id, w);
@@ -529,8 +580,41 @@ impl TerminalState {
                 }
             }
             TerminalMessage::GripCancel => self.cancel_grip(scope),
+            TerminalMessage::ChipPress(id, active) => {
+                self.cancel_chip(scope);
+                self.chip = Some(ChipDrag::press(id, active));
+            }
+            TerminalMessage::ChipMove(x, y) => {
+                let inside = x >= 0.0 && y >= 0.0 && x <= self.window.width && y <= self.window.height;
+                let Some(c) = &mut self.chip else {
+                    return Task::none();
+                };
+                if c.sample(x, y, inside) {
+                    self.terminals.begin_drag();
+                }
+            }
+            TerminalMessage::ChipLeft => {
+                if let Some(c) = &mut self.chip {
+                    c.inside = false;
+                }
+            }
+            TerminalMessage::ChipEnd => {
+                let Some(c) = self.chip.take() else {
+                    return Task::none();
+                };
+                if !c.moving {
+                    // Under the threshold it was a click on the chip.
+                    return self.update(
+                        if c.active { TerminalMessage::RenameStart(c.id) } else { TerminalMessage::Select(c.id) },
+                        scope,
+                    );
+                }
+                self.finish_move(scope);
+            }
+            TerminalMessage::ChipCancel => self.cancel_chip(scope),
             TerminalMessage::Hide => {
                 self.cancel_grip(scope);
+                self.cancel_chip(scope);
                 // `sync` tells the engine they're hidden (`set_visible`).
                 self.panel.visible = false;
                 self.focused = false;
@@ -651,9 +735,10 @@ impl TerminalState {
             TerminalMessage::DirPicked(_) | TerminalMessage::ClearDir => {}
             // A move in progress takes the keyboard: Esc abandons it, and the
             // shell sees none of it.
-            TerminalMessage::Key(Physical::Code(code), ..) if self.grip.is_some() => {
+            TerminalMessage::Key(Physical::Code(code), ..) if self.grip.is_some() || self.chip.is_some() => {
                 if code == keyboard::key::Code::Escape {
                     self.cancel_grip(scope);
+                    self.cancel_chip(scope);
                 }
             }
             TerminalMessage::Key(Physical::Code(code), mods, text) => {
@@ -922,6 +1007,7 @@ impl TerminalState {
                         self.roster.get(*id).is_some_and(|r| r.shell) && self.terminals.is_exited(*id)
                     }),
                     need: g.members.iter().find_map(|id| self.attention.get(id).copied()),
+                    dragging: self.dragged_chip() == Some(first),
                     editing: self
                         .renaming
                         .as_ref()
@@ -1001,6 +1087,20 @@ impl TerminalState {
                 }
                 iced::Event::Mouse(iced::mouse::Event::ButtonReleased(_)) => {
                     Some(Message::Terminal(TerminalMessage::GripEnd))
+                }
+                _ => None,
+            }));
+        }
+        if self.chip.is_some() {
+            subs.push(event::listen_with(|e, _status, _id| match e {
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                    Some(Message::Terminal(TerminalMessage::ChipMove(position.x, position.y)))
+                }
+                iced::Event::Mouse(iced::mouse::Event::CursorLeft) => {
+                    Some(Message::Terminal(TerminalMessage::ChipLeft))
+                }
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(_)) => {
+                    Some(Message::Terminal(TerminalMessage::ChipEnd))
                 }
                 _ => None,
             }));
@@ -1440,6 +1540,7 @@ impl TerminalState {
         self.window_focused = focused;
         if !focused {
             self.cancel_grip(None);
+            self.cancel_chip(None);
         }
     }
 
@@ -1625,6 +1726,30 @@ fn unusable_dir_notice(dir: &std::path::Path) -> Option<String> {
          allow JAIT under System Settings > Privacy & Security > Files and Folders.",
         crate::terminal::display_path(dir)
     ))
+}
+
+// --- what the gesture tests in `terminal/tests` read ---
+#[cfg(test)]
+impl TerminalState {
+    /// The Terminal of the record `key`.
+    pub fn id_for(&self, key: &str) -> Option<TerminalId> {
+        self.roster.id_of_key(key)
+    }
+
+    /// The record key in each Pane, in tree order.
+    pub fn pane_keys(&self) -> Vec<Option<String>> {
+        self.panel.tree.panes().into_iter().map(|id| id.and_then(|id| self.roster.key_of(id))).collect()
+    }
+
+    /// The record key in the focused Pane.
+    pub fn focused_key(&self) -> Option<String> {
+        self.panel.focused_terminal().and_then(|id| self.roster.key_of(id))
+    }
+
+    /// The grid (cols, rows) the engine was last told for `id`.
+    pub fn grid_of(&self, id: TerminalId) -> Option<(u16, u16)> {
+        self.terminals.entries.get(&id).map(|e| e.size)
+    }
 }
 
 #[cfg(test)]

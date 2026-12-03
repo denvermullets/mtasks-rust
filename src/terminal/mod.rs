@@ -13,6 +13,7 @@
 #![allow(dead_code)]
 
 pub mod attention;
+mod chip_drag;
 mod engine;
 mod input;
 pub mod links;

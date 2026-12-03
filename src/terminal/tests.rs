@@ -465,6 +465,7 @@ fn mode_2031_pushes_a_report_when_the_theme_changes() {
 }
 
 mod attention;
+mod chip_drag;
 mod hidden;
 mod keys;
 mod lifecycle;

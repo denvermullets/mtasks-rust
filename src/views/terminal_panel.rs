@@ -642,6 +642,8 @@ pub struct StripItem {
     pub exited: bool,
     /// What its program is waiting on the person for, shown as a dot.
     pub need: Option<crate::terminal::Need>,
+    /// Its chip is being dragged: it shows dimmed.
+    pub dragging: bool,
     /// The text being typed while this Terminal is renamed.
     pub editing: Option<String>,
 }
@@ -717,25 +719,46 @@ fn strip_button<'a>(item: StripItem) -> Element<'a, Message> {
             .into();
     }
     let label = if item.exited { format!("{} (exited)", item.name) } else { item.name };
-    let (active, id) = (item.active, item.id);
-    let content = row![text(label).size(12)]
+    let (active, id, dim) = (item.active, item.id, if item.dragging { CHIP_DIMMED } else { 1.0 });
+    let color = if active { t::text_primary() } else { t::text_secondary() };
+    let content = row![text(label).size(12).color(fade(color, dim))]
         .push(item.need.map(attention_dot))
         .spacing(6)
         .align_y(iced::Alignment::Center);
-    button(content)
+    // The chip's press is ours, not a button's: released under the drag
+    // threshold it is the click it used to be (`ChipEnd`: choosing the
+    // Terminal already shown renames it), past it a drag of the Terminal.
+    let chip = container(content).padding([2, 8]).style(move |_theme: &Theme| container::Style {
+        background: active.then(|| iced::Background::Color(fade(t::bg_card_focused(), dim))),
+        border: iced::Border { radius: 4.0.into(), ..Default::default() },
+        ..Default::default()
+    });
+    iced::widget::mouse_area(chip)
+        .on_press(Message::Terminal(TerminalMessage::ChipPress(id, active)))
+        .interaction(mouse::Interaction::Pointer)
+        .into()
+}
+
+/// How much of itself the source chip keeps while it is dragged.
+const CHIP_DIMMED: f32 = 0.35;
+
+fn fade(c: Color, by: f32) -> Color {
+    Color { a: c.a * by, ..c }
+}
+
+/// The chip ghost that follows the pointer during a chip drag.
+pub fn chip_ghost<'a>(name: String, x: f32, y: f32) -> Element<'a, Message> {
+    let label = container(text(name).size(12).color(t::text_primary()))
         .padding([2, 8])
-        // Choosing the Terminal already shown renames it.
-        .on_press(Message::Terminal(if active {
-            TerminalMessage::RenameStart(id)
-        } else {
-            TerminalMessage::Select(id)
-        }))
-        .style(move |_theme: &Theme, _status| button::Style {
-            background: active.then(|| iced::Background::Color(t::bg_card_focused())),
-            text_color: if active { t::text_primary() } else { t::text_secondary() },
-            border: iced::Border { radius: 4.0.into(), ..Default::default() },
+        .style(|_theme: &Theme| container::Style {
+            background: Some(iced::Background::Color(t::bg_card_focused())),
+            border: iced::Border { radius: 4.0.into(), width: 1.0, color: t::accent() },
             ..Default::default()
-        })
+        });
+    container(label)
+        .padding(iced::Padding { top: y + 12.0, left: x + 12.0, right: 0.0, bottom: 0.0 })
+        .width(Length::Fill)
+        .height(Length::Fill)
         .into()
 }
 

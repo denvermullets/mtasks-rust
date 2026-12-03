@@ -4934,6 +4934,13 @@ impl App {
                 {
                     return self.update(Message::Terminal(crate::terminal::TerminalMessage::GripCancel));
                 }
+                // Likewise a drag of a strip chip.
+                if key == keyboard::Key::Named(keyboard::key::Named::Escape)
+                    && self.terminals.chip_held()
+                    && !self.terminals.takes_keys(self.modal != Modal::None)
+                {
+                    return self.update(Message::Terminal(crate::terminal::TerminalMessage::ChipCancel));
+                }
                 // Esc in the strip's rename field cancels the rename.
                 if key == keyboard::Key::Named(keyboard::key::Named::Escape)
                     && self.modal == Modal::None
@@ -9545,6 +9552,14 @@ impl App {
         // The panel being moved by its grip: a ghost follows the pointer.
         let base: Element<'_, Message> = match self.terminals.panel_ghost() {
             Some((x, y)) => iced::widget::stack![base, crate::views::terminal_panel::move_ghost(x, y)]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            None => base,
+        };
+        // A chip being dragged: its ghost follows the pointer.
+        let base: Element<'_, Message> = match self.terminals.chip_ghost() {
+            Some((name, x, y)) => iced::widget::stack![base, crate::views::terminal_panel::chip_ghost(name, x, y)]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into(),
