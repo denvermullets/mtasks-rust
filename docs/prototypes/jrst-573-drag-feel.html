@@ -1,0 +1,460 @@
+<!doctype html>
+<!--
+  PROTOTYPE — throwaway. JRST-573: How should dragging the panel and Terminal chips look and feel?
+  Three variants of the Terminal panel drag + chip-to-Pane drag, switchable via ?variant=A|B|C
+  (or the floating bar / ← → keys). Open the file in a browser: `open docs/prototypes/jrst-573-drag-feel.html`.
+  Assumption: an HTML mock in the Default theme instead of an Iced build. The real drag is hand-rolled
+  either way (JRST-570), so feel transfers; Iced-specific rendering does not need judging here.
+  Not decided here: where a left Dock sits relative to the sidebar (JRST-574). This mock puts it inside the sidebar.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<title>PROTOTYPE — JRST-573 drag feel</title>
+<style>
+:root{--menu:#000;--bg:#0B0A0A;--fg:#121111;--ctx:#191818;--hl:#BAD4F7;--stroke:#22242B;--acc:#92E8D4;--hov:#1E1D1D;
+  --t1:#e5e7eb;--t2:#99a1af;--t3:#6a7282;--bad:#f87171}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);font:12px -apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:var(--t1);user-select:none;-webkit-user-select:none;overflow:hidden}
+#win{position:absolute;inset:0;display:flex;flex-direction:column}
+#title{height:28px;flex:none;display:flex;align-items:center;padding:0 12px;gap:8px;background:var(--menu)}
+.tl{width:12px;height:12px;border-radius:50%}
+#title .crumb{margin-left:70px;color:var(--t2)}
+#body{flex:1;display:flex;min-height:0}
+#sidebar{width:220px;flex:none;background:var(--menu);padding:10px 8px;color:var(--t2)}
+#sidebar .row{padding:5px 8px;border-radius:4px}
+#sidebar .row.on{background:var(--ctx);color:var(--t1)}
+#sidebar h4{margin:12px 8px 6px;font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--t3);font-weight:600}
+#main{flex:1;display:flex;min-width:0;min-height:0;position:relative}
+#page{flex:1;min-width:200px;min-height:200px;padding:14px;overflow:hidden;display:flex;gap:10px}
+.lane{flex:1;min-width:120px;display:flex;flex-direction:column;gap:6px}
+.lane h5{margin:0 0 4px;color:var(--t2);font-size:11px;font-weight:600}
+.card{background:var(--fg);border:1px solid var(--stroke);border-radius:6px;padding:8px;color:var(--t1)}
+.card small{display:block;color:var(--t3);margin-top:4px}
+#panel{flex:none;display:flex;flex-direction:column;background:var(--bg);position:relative;min-width:0;min-height:0;transition:opacity .12s}
+#panel.b{border-top:1px solid var(--stroke)} #panel.l{border-right:1px solid var(--stroke)} #panel.r{border-left:1px solid var(--stroke)}
+#strip{height:28px;flex:none;display:flex;align-items:center;gap:2px;padding:0 10px}
+#strip .spacer{flex:1;align-self:stretch}
+.chip{padding:2px 8px;border-radius:4px;color:var(--t2);white-space:nowrap}
+.chip.active{background:var(--ctx);color:var(--t1)}
+.chip.shown::after{content:'';display:inline-block;width:4px;height:4px;border-radius:2px;background:var(--t3);margin-left:6px;vertical-align:middle}
+.chip.dragging{opacity:.35}
+.ico{color:var(--t2);padding:3px 5px;border-radius:4px}
+.grip{color:var(--t3);padding:3px 4px;margin-right:4px;cursor:grab;letter-spacing:-2px}
+.grip:hover{color:var(--t1);background:var(--hov)}
+#panes{flex:1;display:flex;min-height:0;min-width:0;padding:0 6px 6px}
+.split{display:flex;gap:6px;min-width:0;min-height:0}
+.pane{background:var(--fg);border:1px solid var(--stroke);border-radius:6px;position:relative;min-width:0;min-height:0;padding:6px 8px;
+  font:12px ui-monospace,Menlo,monospace;color:var(--t2);overflow:hidden;white-space:pre}
+.pane.act{border-color:#33363f}
+.pane b{color:var(--acc);font-weight:normal}
+.sash{position:absolute;z-index:3}
+.sash:hover,.sash.on{background:rgba(146,232,212,.25)}
+#ov{position:absolute;inset:0;pointer-events:none;z-index:50}
+.zone{position:absolute;border-radius:8px;border:1px dashed rgba(146,232,212,.45);background:rgba(146,232,212,.06);
+  display:flex;align-items:center;justify-content:center;color:var(--acc);font-size:11px;transition:background .08s}
+.zone.hot{background:rgba(146,232,212,.18);border-style:solid}
+.zone.cur{opacity:.35}
+.prev{position:absolute;border-radius:6px;background:rgba(146,232,212,.14);border:1px solid var(--acc);
+  display:flex;align-items:center;justify-content:center;color:var(--acc);font-size:12px;transition:all .08s}
+.prev.outline{background:none;border:2px dashed var(--acc)}
+.prev.bad{background:rgba(248,113,113,.1);border-color:var(--bad);color:var(--bad)}
+.line{position:absolute;background:var(--acc);border-radius:2px;box-shadow:0 0 8px var(--acc)}
+.ghost{position:absolute;padding:2px 8px;border-radius:4px;background:var(--ctx);color:var(--t1);border:1px solid var(--acc);
+  box-shadow:0 4px 14px rgba(0,0,0,.6);white-space:nowrap;opacity:.92}
+.compass{position:absolute;width:28px;height:28px;border-radius:5px;background:rgba(18,17,17,.9);border:1px solid #3a3d47;
+  display:flex;align-items:center;justify-content:center;color:var(--t2);font-size:13px}
+.compass.hot{border-color:var(--acc);color:var(--acc);background:rgba(146,232,212,.15)}
+.compass.bad{opacity:.3}
+.toast{position:absolute;left:50%;top:40px;transform:translateX(-50%);background:var(--ctx);border:1px solid var(--stroke);padding:4px 10px;border-radius:6px;color:var(--t2)}
+/* prototype chrome: deliberately loud so it reads as not-the-design */
+#dbg{position:fixed;top:36px;right:8px;width:270px;z-index:100;background:#fff3;backdrop-filter:blur(6px);border:1px solid #fff4;border-radius:8px;
+  padding:8px 10px;font:11px ui-monospace,Menlo,monospace;color:#fff;white-space:pre-wrap;pointer-events:auto}
+#dbg label{display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:4px}
+#dbg input{width:110px}
+#sw{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:101;display:flex;align-items:center;gap:6px;background:#ffd400;color:#000;
+  border-radius:999px;padding:4px 6px;box-shadow:0 4px 18px rgba(0,0,0,.6);font-weight:600}
+#sw button{border:0;background:#000;color:#ffd400;border-radius:999px;width:24px;height:24px;cursor:pointer;font-weight:700}
+</style>
+</head>
+<body>
+<div id="win">
+  <div id="title"><span class="tl" style="background:#ff5f57"></span><span class="tl" style="background:#febc2e"></span><span class="tl" style="background:#28c840"></span><span class="crumb">My Project › Board</span></div>
+  <div id="body">
+    <div id="sidebar">
+      <div class="row on">My Project</div><div class="row">Ops</div><div class="row">Website</div>
+      <h4>Tabs</h4><div class="row on">mtasks-rusty</div><div class="row">mtasks</div>
+    </div>
+    <div id="main"></div>
+  </div>
+  <div id="ov"></div>
+</div>
+<div id="dbg"></div>
+<div id="sw"><button id="prev">‹</button><span id="swl"></span><button id="next">›</button></div>
+<script>
+const VARIANTS = {
+  A: 'Edge targets + sash',
+  B: 'Nearest edge; direction decides',
+  C: 'Grip handle; live reflow',
+};
+const KEYS = Object.keys(VARIANTS);
+let V = new URLSearchParams(location.search).get('variant');
+if (!VARIANTS[V]) V = 'A';
+
+const S = {
+  dock: 'bottom', h: 260, w: 420,
+  terms: [{id:1,n:'zsh'},{id:2,n:'rails s'},{id:3,n:'cargo test'},{id:4,n:'tail -f log'}],
+  active: 1,
+  tree: {axis:'along', kids:[{t:1},{t:2}], w:[1,1]},
+  drag: null,
+  threshold: 5, band: 25,
+  last: '—',
+};
+const $ = s => document.querySelector(s);
+const el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+/* ---------- tree ---------- */
+const leaves = (n, a = []) => (n.t ? a.push(n.t) : n.kids.forEach(k => leaves(k, a)), a);
+const clone = n => JSON.parse(JSON.stringify(n));
+function normalize(n) {
+  if (n.t) return n;
+  let kids = [], w = [];
+  n.kids.forEach((k, i) => {
+    k = normalize(k);
+    if (!k.t && k.axis === n.axis) { // merge same-axis nesting
+      const tot = k.w.reduce((a, b) => a + b, 0);
+      k.kids.forEach((kk, j) => { kids.push(kk); w.push(n.w[i] * k.w[j] / tot); });
+    } else { kids.push(k); w.push(n.w[i]); }
+  });
+  if (kids.length === 1) return kids[0];
+  return {axis: n.axis, kids, w};
+}
+function remove(n, t) {
+  if (n.t) return n.t === t ? null : n;
+  const kids = [], w = [];
+  n.kids.forEach((k, i) => { const r = remove(k, t); if (r) { kids.push(r); w.push(n.w[i]); } });
+  if (!kids.length) return null;
+  return normalize({axis: n.axis, kids, w});
+}
+function insert(n, target, t, axis, before) {
+  if (n.t) return n.t === target ? {axis, kids: before ? [{t}, n] : [n, {t}], w: [1, 1]} : n;
+  const i = n.kids.findIndex(k => k.t === target);
+  if (i >= 0 && n.axis === axis) {
+    const half = n.w[i] / 2;
+    n.w[i] = half;
+    n.kids.splice(before ? i : i + 1, 0, {t});
+    n.w.splice(before ? i : i + 1, 0, half);
+    return n;
+  }
+  n.kids = n.kids.map(k => insert(k, target, t, axis, before));
+  return normalize(n);
+}
+function replaceLeaf(n, from, to) { if (n.t) { if (n.t === from) n.t = to; else if (n.t === to) n.t = from; return; } n.kids.forEach(k => replaceLeaf(k, from, to)); }
+const treeStr = n => n.t ? String(n.t) : `${n.axis}(${n.kids.map((k, i) => treeStr(k) + (n.w[i] !== 1 ? '·' + (+n.w[i].toFixed(2)) : '')).join(', ')})`;
+// A screen direction becomes along/across through the Dock (ADR 0005).
+const horizontal = axis => (axis === 'along') === (S.dock === 'bottom');
+const axisFor = dir => ((dir === 'l' || dir === 'r') === (S.dock === 'bottom')) ? 'along' : 'across';
+
+/* ---------- render ---------- */
+const name = id => S.terms.find(x => x.id === id).n;
+const BODY = {1:'~/mtasks-rusty $ git status\nOn branch dev', 2:'=> Booting Puma\n* Listening on :3000', 3:'running 412 tests\n.........', 4:'GET /api/issues 200 4ms\nGET /api/teams 200 2ms'};
+function renderTree(n, flex) {
+  let e;
+  if (n.t) {
+    e = el('div', 'pane' + (n.t === S.active ? ' act' : ''));
+    e.dataset.t = n.t;
+    e.innerHTML = `<b>${name(n.t)}</b>\n${BODY[n.t]}\n$ <span style="background:var(--t2)"> </span>`;
+  } else {
+    e = el('div', 'split');
+    e.style.flexDirection = horizontal(n.axis) ? 'row' : 'column';
+    n.kids.forEach((k, i) => e.appendChild(renderTree(k, n.w[i])));
+  }
+  e.style.flex = `${flex} 1 0`;
+  return e;
+}
+function render() {
+  const main = $('#main'); main.innerHTML = '';
+  main.style.flexDirection = S.dock === 'bottom' ? 'column' : 'row';
+  const page = el('div'); page.id = 'page';
+  [['Backlog', ['Dock the panel left', 'Sidebar on the right']], ['In Progress', ['Pane split tree']], ['Done', ['Inventory left-sidebar code', 'pane_grid research']]]
+    .forEach(([h, cs]) => { const l = el('div', 'lane'); l.appendChild(el('h5', '', h)); cs.forEach((c, i) => { const d = el('div', 'card', c); d.appendChild(el('small', '', 'JRST-5' + (70 + i))); l.appendChild(d); }); page.appendChild(l); });
+  const panel = el('div', {bottom: 'b', left: 'l', right: 'r'}[S.dock]); panel.id = 'panel';
+  if (S.dock === 'bottom') panel.style.height = S.h + 'px'; else panel.style.width = S.w + 'px';
+  if (S.drag && S.drag.kind === 'dock' && V === 'A') panel.style.opacity = .5;
+
+  const strip = el('div'); strip.id = 'strip';
+  const stripResizes = (V === 'C' && S.dock === 'bottom');
+  strip.style.cursor = stripResizes ? 'ns-resize' : (V === 'C' ? 'default' : 'grab');
+  if (V === 'C') { const g = el('span', 'grip', '⋮⋮'); g.title = 'Drag to move the panel'; strip.appendChild(g); }
+  const shown = leaves(S.tree);
+  S.terms.forEach(x => {
+    const c = el('span', 'chip' + (x.id === S.active ? ' active' : '') + (shown.includes(x.id) ? ' shown' : ''), x.n);
+    c.dataset.chip = x.id;
+    if (S.drag && S.drag.kind === 'chip' && S.drag.id === x.id) c.classList.add('dragging');
+    strip.appendChild(c);
+  });
+  strip.appendChild(el('div', 'spacer'));
+  strip.appendChild(el('span', 'ico', S.dock === 'bottom' ? '◫' : '⊟'));
+  strip.appendChild(el('span', 'ico', '⋯'));
+  strip.appendChild(el('span', 'ico', '×'));
+  panel.appendChild(strip);
+  const panes = el('div'); panes.id = 'panes';
+  panes.appendChild(renderTree(S.tree, 1));
+  panel.appendChild(panes);
+
+  // Sash: A has one on every Dock; B and C keep today's split (bottom = strip, side = edge sash).
+  const sash = V === 'A' || S.dock !== 'bottom';
+  if (sash) {
+    const s = el('div', 'sash' + (S.drag && S.drag.kind === 'resize' ? ' on' : ''));
+    s.dataset.sash = 1;
+    Object.assign(s.style, S.dock === 'bottom' ? {left: 0, right: 0, top: '-3px', height: '6px', cursor: 'ns-resize'}
+      : {top: 0, bottom: 0, width: '6px', cursor: 'ew-resize', [S.dock === 'left' ? 'right' : 'left']: '-3px'});
+    panel.appendChild(s);
+  }
+  if (S.dock === 'left') { main.appendChild(panel); main.appendChild(page); } else { main.appendChild(page); main.appendChild(panel); }
+  renderOverlay();
+  renderDebug();
+}
+
+/* ---------- overlay ---------- */
+const box = (cls, r, txt) => { const e = el('div', cls, txt); Object.assign(e.style, {left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px'}); return e; };
+const rel = r => { const w = $('#win').getBoundingClientRect(); return {x: r.left - w.left, y: r.top - w.top, w: r.width, h: r.height}; };
+function dockRect(d) {
+  const m = rel($('#main').getBoundingClientRect());
+  if (d === 'bottom') return {x: m.x, y: m.y + m.h - S.h, w: m.w, h: S.h};
+  return {x: d === 'left' ? m.x : m.x + m.w - S.w, y: m.y, w: S.w, h: m.h};
+}
+const ZONE = 56;
+function zoneRects() {
+  const m = rel($('#main').getBoundingClientRect()), p = 10;
+  return {
+    left: {x: m.x + p, y: m.y + p, w: ZONE, h: m.h - 2 * p},
+    right: {x: m.x + m.w - p - ZONE, y: m.y + p, w: ZONE, h: m.h - 2 * p},
+    bottom: {x: m.x + p * 2 + ZONE, y: m.y + m.h - p - ZONE, w: m.w - 4 * p - 2 * ZONE, h: ZONE},
+  };
+}
+function renderOverlay() {
+  const ov = $('#ov'); ov.innerHTML = '';
+  const d = S.drag;
+  if (S.toast) ov.appendChild(el('div', 'toast', S.toast));
+  if (!d) return;
+  if (d.kind === 'dock') {
+    if (V === 'A') {
+      const zs = zoneRects();
+      for (const k in zs) ov.appendChild(box('zone' + (d.target === k ? ' hot' : '') + (k === S.dock ? ' cur' : ''), zs[k], {left: '◧', right: '◨', bottom: '⬓'}[k]));
+      if (d.target && d.target !== S.dock) ov.appendChild(box('prev', dockRect(d.target), 'Dock ' + d.target));
+    } else if (V === 'B') {
+      if (d.target && d.target !== S.dock) ov.appendChild(box('prev outline', dockRect(d.target), 'Dock ' + d.target));
+      else if (d.target) ov.appendChild(box('prev outline', dockRect(d.target), 'Stays ' + d.target));
+    }
+    const g = el('div', 'ghost', 'Terminal panel');
+    Object.assign(g.style, {left: d.x + 12 + 'px', top: d.y + 12 + 'px'});
+    if (V !== 'B') ov.appendChild(g); // B: the outline alone
+  }
+  if (d.kind === 'chip') {
+    const t = d.hit;
+    if (V === 'B' && d.pane) { // compass targets on the hovered Pane
+      const r = d.pane;
+      const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+      for (const [k, dx, dy, s] of [['c', 0, 0, '⇄'], ['l', -36, 0, '←'], ['r', 36, 0, '→'], ['t', 0, -36, '↑'], ['b', 0, 36, '↓']]) {
+        const c = el('div', 'compass' + (t && t.region === k ? ' hot' : '') + (t && t.region === k && t.bad ? ' bad' : ''), s);
+        Object.assign(c.style, {left: cx + dx - 14 + 'px', top: cy + dy - 14 + 'px'});
+        ov.appendChild(c);
+      }
+    }
+    if (t) {
+      const r = t.rect, half = regionRect(r, t.region);
+      if (t.bad) ov.appendChild(box('prev bad', half, t.bad));
+      else if (V === 'C') {
+        if (t.region === 'c') ov.appendChild(box('prev outline', r, '⇄ ' + t.label));
+        else {
+          const L = 3, lr = {l: {x: r.x - 5, y: r.y, w: L, h: r.h}, r: {x: r.x + r.w + 2, y: r.y, w: L, h: r.h}, t: {x: r.x, y: r.y - 5, w: r.w, h: L}, b: {x: r.x, y: r.y + r.h + 2, w: r.w, h: L}}[t.region];
+          ov.appendChild(box('line', lr));
+        }
+      } else ov.appendChild(box('prev', half, t.label));
+    }
+    const g = el('div', 'ghost', name(d.id));
+    Object.assign(g.style, {left: d.x - 20 + 'px', top: d.y - 10 + 'px'});
+    g.id = 'chipghost';
+    ov.appendChild(g);
+  }
+}
+function regionRect(r, k) {
+  if (k === 'c') return r;
+  if (k === 'l') return {x: r.x, y: r.y, w: r.w / 2, h: r.h};
+  if (k === 'r') return {x: r.x + r.w / 2, y: r.y, w: r.w / 2, h: r.h};
+  if (k === 't') return {x: r.x, y: r.y, w: r.w, h: r.h / 2};
+  return {x: r.x, y: r.y + r.h / 2, w: r.w, h: r.h / 2};
+}
+function renderDebug() {
+  const d = S.drag;
+  let ds = '—';
+  if (d) {
+    ds = d.kind + (d.id ? '(' + name(d.id) + ')' : '');
+    if (d.kind === 'dock') ds += ' → ' + (d.target || 'none');
+    if (d.kind === 'chip') ds += ' → ' + (d.hit ? `pane ${name(d.hit.t)} ${d.hit.region}${d.hit.bad ? ' ✗' : ''}` : 'none');
+  }
+  $('#dbg').innerHTML = '';
+  $('#dbg').appendChild(document.createTextNode(
+`PROTOTYPE · JRST-573 · variant ${V}
+dock: ${S.dock}  h:${Math.round(S.h)}  w:${Math.round(S.w)}
+tree: ${treeStr(S.tree)}
+drag: ${ds}
+last: ${S.last}
+Esc cancels a drag.`));
+  const mk = (label, key, min, max) => {
+    const l = el('label'); l.appendChild(document.createTextNode(`${label}: ${S[key]}`));
+    const i = el('input'); Object.assign(i, {type: 'range', min, max, value: S[key]});
+    i.oninput = () => { S[key] = +i.value; renderDebug(); };
+    l.appendChild(i); $('#dbg').appendChild(l);
+  };
+  mk('drag threshold px', 'threshold', 0, 20);
+  if (V !== 'B') mk('pane edge band %', 'band', 10, 45);
+  $('#swl').textContent = `${V} (${VARIANTS[V]})`;
+}
+
+/* ---------- interaction ---------- */
+function toast(msg) { S.toast = msg; renderOverlay(); clearTimeout(toast.t); toast.t = setTimeout(() => { S.toast = null; renderOverlay(); }, 1100); }
+function winXY(e) { const w = $('#win').getBoundingClientRect(); return {x: e.clientX - w.left, y: e.clientY - w.top}; }
+
+$('#win').addEventListener('pointerdown', e => {
+  if (e.button !== 0) return;
+  const p = winXY(e);
+  const chip = e.target.closest('[data-chip]');
+  const sash = e.target.closest('[data-sash]');
+  const emptyStrip = e.target.id === 'strip' || e.target.classList.contains('spacer');
+  const grip = e.target.classList.contains('grip');
+  const base = {x0: p.x, y0: p.y, x: p.x, y: p.y, originDock: S.dock};
+  if (chip) S.drag = {...base, kind: 'pendingChip', id: +chip.dataset.chip};
+  else if (sash) S.drag = {...base, kind: 'resize'};
+  else if (grip) S.drag = {...base, kind: 'pendingDock'};
+  else if (emptyStrip) {
+    if (V === 'A') S.drag = {...base, kind: 'pendingDock'};
+    if (V === 'B') S.drag = {...base, kind: S.dock === 'bottom' ? 'pendingDir' : 'pendingDock'};
+    if (V === 'C' && S.dock === 'bottom') S.drag = {...base, kind: 'resize'};
+  }
+  if (S.drag) { e.preventDefault(); render(); }
+});
+
+window.addEventListener('pointermove', e => {
+  const d = S.drag; if (!d) return;
+  const p = winXY(e); d.x = p.x; d.y = p.y;
+  const dx = p.x - d.x0, dy = p.y - d.y0, far = Math.hypot(dx, dy) >= S.threshold;
+  if (d.kind === 'pendingChip' && far) d.kind = 'chip';
+  if (d.kind === 'pendingDock' && far) d.kind = 'dock';
+  if (d.kind === 'pendingDir' && far) d.kind = Math.abs(dx) > Math.abs(dy) ? 'dock' : 'resize';
+  if (d.kind === 'resize') {
+    const m = $('#main').getBoundingClientRect();
+    if (S.dock === 'bottom') S.h = clamp(m.bottom - e.clientY, 120, m.height - 200);
+    else S.w = clamp(S.dock === 'left' ? e.clientX - m.left : m.right - e.clientX, 320, m.width - 200);
+    render(); return;
+  }
+  if (d.kind === 'dock') {
+    const m = $('#main').getBoundingClientRect();
+    const inside = e.clientX >= m.left && e.clientX <= m.right && e.clientY >= m.top - 28 && e.clientY <= m.bottom;
+    if (V === 'A') {
+      const zs = zoneRects(); d.target = null;
+      for (const k in zs) { const r = zs[k]; if (p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h) d.target = k; }
+    } else {
+      // nearest edge, normalised so the bottom isn't favoured on a wide window
+      const nx = (e.clientX - m.left) / m.width, ny = (e.clientY - m.top) / m.height;
+      const c = {left: nx, right: 1 - nx, bottom: (1 - ny) * 1.2};
+      d.target = inside ? Object.keys(c).reduce((a, b) => c[a] <= c[b] ? a : b) : null;
+      if (V === 'C' && d.target && d.target !== S.dock) { S.dock = d.target; render(); return; }
+    }
+    render(); return;
+  }
+  if (d.kind === 'chip') { d.hit = chipHit(e); render(); }
+});
+
+function chipHit(e) {
+  const d = S.drag;
+  const pe = document.elementsFromPoint(e.clientX, e.clientY).find(x => x.classList && x.classList.contains('pane'));
+  d.pane = null;
+  if (!pe) return null;
+  const r = rel(pe.getBoundingClientRect()); d.pane = r;
+  const t = +pe.dataset.t;
+  const px = (e.clientX - pe.getBoundingClientRect().left) / r.w, py = (e.clientY - pe.getBoundingClientRect().top) / r.h;
+  let region;
+  if (V === 'B') {
+    const cx = r.w / 2, cy = r.h / 2, ox = px * r.w - cx, oy = py * r.h - cy;
+    for (const [k, ax, ay] of [['c', 0, 0], ['l', -36, 0], ['r', 36, 0], ['t', 0, -36], ['b', 0, 36]])
+      if (Math.abs(ox - ax) <= 14 && Math.abs(oy - ay) <= 14) region = k;
+    if (!region) return null;
+  } else {
+    const band = S.band / 100, ds = {l: px, r: 1 - px, t: py, b: 1 - py};
+    const k = Object.keys(ds).reduce((a, b) => ds[a] <= ds[b] ? a : b);
+    region = ds[k] < band ? k : 'c';
+  }
+  const shown = leaves(S.tree), inTree = shown.includes(d.id);
+  let bad = null, label;
+  if (region === 'c') {
+    label = t === d.id ? 'Already here' : inTree ? 'Swap' : 'Show here';
+    if (t === d.id) bad = 'Already here';
+  } else {
+    label = 'Split';
+    if (t === d.id) bad = 'Already here';
+    else if (!inTree && shown.length >= 4) bad = 'Four panes is the most';
+  }
+  return {t, region, rect: r, label, bad};
+}
+
+window.addEventListener('pointerup', e => {
+  const d = S.drag; if (!d) return;
+  if (d.kind === 'pendingChip') { S.active = d.id; S.last = 'click: selected ' + name(d.id); }
+  else if (d.kind === 'pendingDock' || d.kind === 'pendingDir') S.last = 'click on strip (no drag)';
+  else if (d.kind === 'resize') S.last = 'resized';
+  else if (d.kind === 'dock') {
+    if (V === 'C') { if (!d.target) { S.dock = d.originDock; return cancel('dropped outside: reverted'); } S.last = 'docked ' + S.dock; }
+    else if (d.target && d.target !== S.dock) { S.dock = d.target; S.last = 'docked ' + S.dock; }
+    else return cancel(d.target ? 'same Dock: nothing to do' : 'dropped outside a zone');
+  } else if (d.kind === 'chip') {
+    const h = d.hit;
+    if (!h || h.bad) return cancel(h ? h.bad : 'dropped outside a Pane');
+    const inTree = leaves(S.tree).includes(d.id);
+    if (h.region === 'c') { replaceLeaf(S.tree, h.t, d.id); S.last = (inTree ? 'swapped ' : 'showed ') + name(d.id); }
+    else {
+      let tree = clone(S.tree);
+      if (inTree) tree = remove(tree, d.id);
+      const axis = axisFor(h.region);
+      tree = insert(tree, h.t, d.id, axis, h.region === 'l' || h.region === 't');
+      S.tree = normalize(tree);
+      S.last = `split ${name(h.t)} ${h.region} (${axis}) with ${name(d.id)}`;
+    }
+    S.active = d.id;
+  }
+  S.drag = null; render();
+});
+
+function cancel(why) {
+  const d = S.drag; S.last = 'cancelled: ' + why;
+  if (d && d.kind === 'chip' && V === 'A') { // ghost flies home
+    const g = $('#chipghost'), chip = document.querySelector(`[data-chip="${d.id}"]`);
+    if (g && chip) {
+      const c = rel(chip.getBoundingClientRect());
+      g.style.transition = 'left .16s ease-out, top .16s ease-out, opacity .16s';
+      requestAnimationFrame(() => Object.assign(g.style, {left: c.x + 'px', top: c.y + 'px', opacity: .2}));
+      S.drag = null; renderDebug(); setTimeout(render, 170); return;
+    }
+  }
+  if (d && d.kind === 'dock' && V === 'C') S.dock = d.originDock;
+  S.drag = null; render(); toast(why);
+}
+
+window.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && S.drag && !S.drag.kind.startsWith('pending')) return cancel('Esc');
+  if (e.target.tagName === 'INPUT') return;
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    const i = KEYS.indexOf(V);
+    setVariant(KEYS[(i + (e.key === 'ArrowRight' ? 1 : KEYS.length - 1)) % KEYS.length]);
+  }
+});
+function setVariant(v) { V = v; S.drag = null; const u = new URL(location); u.searchParams.set('variant', v); history.replaceState(null, '', u); render(); }
+$('#prev').onclick = () => setVariant(KEYS[(KEYS.indexOf(V) + KEYS.length - 1) % KEYS.length]);
+$('#next').onclick = () => setVariant(KEYS[(KEYS.indexOf(V) + 1) % KEYS.length]);
+window.addEventListener('resize', render);
+render();
+</script>
+</body>
+</html>

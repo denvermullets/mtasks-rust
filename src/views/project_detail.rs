@@ -203,8 +203,6 @@ pub fn view<'a>(
     more_properties: bool,
     // The Terminal panel is on screen: issue rows offer to send their prompt.
     terminal_showing: bool,
-    // The right-docked Terminal panel, placed between the page and Properties.
-    terminal: Option<Element<'a, Message>>,
     // The open date field calendar, if any.
     date_picker_state: Option<&date_picker::DatePickerState>,
 ) -> Element<'a, Message> {
@@ -337,8 +335,7 @@ pub fn view<'a>(
             )
                 .width(Length::Fill)
                 .height(Length::Fill),
-        )
-        .push(terminal);
+        );
     // Properties are hidden until `/` (or the palette) shows them.
     match sidebar_panel {
         Some(panel) => page.push(util::vertical_divider()).push(panel).into(),

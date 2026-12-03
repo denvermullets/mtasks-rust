@@ -145,6 +145,18 @@ _Avoid_: Running, active
 The state of a Terminal that isn't Open: its shell has exited, or it was restored on launch and hasn't started yet. It stays in its tab and keeps its name and working directory. A restored Terminal starts when a pane first shows it, and Restart starts a new shell in an exited one.
 _Avoid_: Closed (closing removes the Terminal), Dead (a Rust-side failure of the Terminal itself), Not started (only one way to be stopped)
 
+**Terminal panel**:
+The area of a tab that holds its Terminals, beside the page. It sits on one Dock, and the page takes the rest of the window.
+_Avoid_: Console, drawer, terminal window
+
+**Dock**:
+The edge the Terminal panel sits on: bottom, left or right. It's an edge of the tab's area, so the sidebar stays between a side Dock and the window edge when they share a side. It's the same for every tab on this device.
+_Avoid_: Position, side, placement
+
+**Pane**:
+One slot of the Terminal panel, showing one Terminal. Panes split the panel between them and can be rearranged; how they're arranged belongs to the tab.
+_Avoid_: Split (that's the act of dividing), window, tile
+
 ### Updates
 
 **Release**:

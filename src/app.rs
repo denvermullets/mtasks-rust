@@ -9125,14 +9125,13 @@ impl App {
         } else {
             None
         };
-        // The Terminal panel: under the page, or down its right side. On the
-        // project page a right-docked panel sits between the page and its
-        // Properties, so the page view takes it.
+        // The Terminal panel: under the page, or down its right side, as a
+        // panel card of its own beside the page.
         let panel_scope = self.panel_scope();
         let dock_right = self.terminals.dock() == crate::terminal::panel::Dock::Right;
         let mut terminal_panel = self.terminals.panel_view(panel_scope.as_ref(), &self.tab_titles());
         let terminal_width = self.terminals.right_width(panel_scope.as_ref());
-        let mut right_panel = if dock_right { terminal_panel.take() } else { None };
+        let right_panel = if dock_right { terminal_panel.take() } else { None };
 
         let main_pane: Element<'_, Message> = match self.view {
             View::MyIssues if my_empty.is_some() => iced::widget::container(
@@ -9258,7 +9257,6 @@ impl App {
                             terminal_width,
                             self.more_properties,
                             self.terminals.panel_showing(panel_scope.as_ref()),
-                            right_panel.take(),
                             self.date_picker.as_ref(),
                         )
                     }
