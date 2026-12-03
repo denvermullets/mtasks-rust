@@ -3,6 +3,7 @@
 //! other Tabs park theirs as a `StoredPanel` (keys, not ids).
 use super::TerminalId;
 use crate::db::panel_states::{StoredGroup, StoredPanel};
+use crate::window_arrangement::{arrange, Arrangement, Dock as ArrangedDock, Inputs};
 
 pub const MIN_HEIGHT: f32 = 120.0;
 /// The main area keeps at least this much.
@@ -536,66 +537,60 @@ pub fn slot_for_new(panes: &Panes, layout: Layout, focused: usize) -> usize {
         .unwrap_or_else(|| focused.min(layout.slots() - 1))
 }
 
-/// Panel height for a window: the requested height, else a third, kept between
-/// the minimum and what leaves the main area its minimum.
-pub fn panel_height(window_h: f32, requested: Option<f32>) -> f32 {
-    let wanted = requested.unwrap_or(window_h / 3.0);
-    let max = (window_h - MAIN_MIN).max(MIN_HEIGHT);
-    wanted.clamp(MIN_HEIGHT, max)
-}
-
-/// Panel height while dragging the strip: it grows as the pointer moves up
-/// (`y` shrinks), kept within both limits.
-pub fn drag_height(window_h: f32, start_height: f32, start_y: f32, y: f32) -> f32 {
-    panel_height(window_h, Some(start_height + (start_y - y)))
-}
 
 /// Narrowest a right-docked panel gets.
 pub const MIN_WIDTH: f32 = 320.0;
 /// Width of the grab handle on a right-docked panel's left edge.
 /// It doubles as the gap between the page's panel and this one.
-pub const HANDLE_WIDTH: f32 = crate::views::panel_card::GUTTER;
+pub const HANDLE_WIDTH: f32 = crate::window_arrangement::SASH_WIDTH;
 
-/// Right-docked panel width for a window: the requested width, else 45% of
-/// what the sidebar leaves, kept between the minimum and what leaves the page
-/// its minimum. `right_inset` is anything right of the panel (the project
-/// page's Properties).
-pub fn panel_width(window_w: f32, sidebar_w: f32, right_inset: f32, requested: Option<f32>) -> f32 {
-    let room = (window_w - sidebar_w - right_inset).max(0.0);
-    let wanted = requested.unwrap_or(room * 0.45);
-    let max = (room - MAIN_MIN).max(MIN_WIDTH);
-    wanted.clamp(MIN_WIDTH, max)
+/// Approximate height of the status bar under the panel. Only clicks within a
+/// few pixels of the panel's bottom edge depend on it being exact.
+pub const STATUS_HEIGHT: f32 = 28.0;
+
+impl From<Dock> for crate::window_arrangement::Dock {
+    fn from(dock: Dock) -> Self {
+        match dock {
+            Dock::Bottom => Self::Bottom,
+            Dock::Right => Self::Right,
+        }
+    }
 }
 
-/// Panel width while dragging its left edge: it grows as the pointer moves
-/// left (`x` shrinks), kept within both limits.
-pub fn drag_width(
-    window_w: f32,
-    sidebar_w: f32,
-    right_inset: f32,
-    start_width: f32,
-    start_x: f32,
-    x: f32,
-) -> f32 {
-    panel_width(window_w, sidebar_w, right_inset, Some(start_width + (start_x - x)))
+/// Bottom height the panel takes while dragging its strip: it grows as the
+/// pointer moves up (`y` shrinks), kept within the arrangement's limits.
+pub fn drag_height(at: &Inputs, start_height: f32, start_y: f32, y: f32) -> f32 {
+    let wanted = Inputs { dock: ArrangedDock::Bottom, panel_shown: true, bottom_height: Some(start_height + (start_y - y)), ..*at };
+    arrange(&wanted).panel.map_or(0.0, |p| p.h)
 }
 
-/// Whether a left press at (`x`, `y`) lands outside a right-docked panel
-/// whose body measured `body_h` high (strip excluded).
-pub fn press_leaves_right_panel(
-    window_w: f32,
-    window_h: f32,
-    right_inset: f32,
-    width: f32,
-    body_h: f32,
-    x: f32,
-    y: f32,
-) -> bool {
-    let right = window_w - right_inset;
-    let left = right - width;
-    let bottom = window_h - STATUS_HEIGHT;
-    let top = bottom - body_h - STRIP_HEIGHT;
-    x < left || x > right || y < top || y > bottom
+/// Side width the panel takes while dragging its sash. It grows as the pointer
+/// moves away from the sidebar-side edge the sash faces (`x` shrinks for a
+/// right-docked panel), kept within the arrangement's limits.
+pub fn drag_width(at: &Inputs, start_width: f32, start_x: f32, x: f32) -> f32 {
+    let wanted = Inputs { panel_shown: true, side_width: Some(start_width + (start_x - x)), ..*at };
+    arrange(&wanted).panel.map_or(0.0, |p| p.w)
+}
+
+/// Whether a left press at window point (`x`, `y`) lands outside the panel,
+/// so keyboard focus belongs to the app. A press inside it is the pane's or
+/// strip's own business.
+pub fn press_leaves_panel(a: &Arrangement, x: f32, y: f32) -> bool {
+    !a.panel.is_some_and(|p| p.contains(x, y))
+}
+
+/// Pixels available to the whole panel body (every pane): the panel less its
+/// strip and, along the page, the sash that leads a side panel or the gutters
+/// around a bottom one (a collapsed sidebar leaves the left one to the panel).
+pub fn pane_pixels(a: &Arrangement) -> (f32, f32) {
+    let Some(panel) = a.panel else { return (0.0, 0.0) };
+    let gutter = crate::views::panel_card::GUTTER;
+    let across = match a.panel_sash {
+        Some(sash) => sash.w,
+        None if a.sidebar.w > 0.0 => gutter,
+        None => 2.0 * gutter,
+    };
+    ((panel.w - across).max(0.0), (panel.h - STRIP_HEIGHT).max(0.0))
 }
 
 /// Pixels (w, h) each pane of `layout` gets from a panel body of `body`, by
@@ -613,36 +608,23 @@ pub fn pane_sizes(body: (f32, f32), layout: Layout, dock: Dock, splits: &Splits)
     })
 }
 
-/// Approximate height of the status bar under the panel. Only clicks within a
-/// few pixels of the panel's bottom edge depend on it being exact.
-pub const STATUS_HEIGHT: f32 = 28.0;
-
-/// Whether a left press at window point (`x`, `y`) lands outside the panel,
-/// so keyboard focus belongs to the app. The panel spans the window right of
-/// the sidebar, from its top edge down to the status bar. A press inside it
-/// is the pane's or strip's own business.
-pub fn press_leaves_panel(window_h: f32, sidebar_w: f32, requested: Option<f32>, x: f32, y: f32) -> bool {
-    let bottom = window_h - STATUS_HEIGHT;
-    let top = bottom - panel_height(window_h, requested);
-    x < sidebar_w || y < top || y > bottom
-}
-
-/// Pixels available to the whole panel body (every pane) for this window:
-/// right of the sidebar (whose resize handle is the gap left of the panels),
-/// less the gutters around the panels.
-pub fn pane_pixels(window_w: f32, sidebar_w: f32, window_h: f32, requested: Option<f32>) -> (f32, f32) {
-    let gutter = crate::views::panel_card::GUTTER;
-    let gutters = if sidebar_w > 0.0 { gutter } else { 2.0 * gutter };
-    let w = (window_w - sidebar_w - gutters).max(0.0);
-    let h = (panel_height(window_h, requested) - STRIP_HEIGHT).max(0.0);
-    (w, h)
-}
 
 /// Pixels available to each pane of `layout` docked at the bottom, panes
 /// split evenly.
 #[cfg(test)]
 fn pane_size(window_w: f32, sidebar_w: f32, window_h: f32, requested: Option<f32>, layout: Layout) -> (f32, f32) {
-    let body = pane_pixels(window_w, sidebar_w, window_h, requested);
+    use crate::window_arrangement::SidebarSide;
+    let body = pane_pixels(&arrange(&Inputs {
+        window: (window_w, window_h),
+        sidebar_side: SidebarSide::Left,
+        sidebar_width: sidebar_w,
+        sidebar_collapsed: sidebar_w == 0.0,
+        dock: ArrangedDock::Bottom,
+        panel_shown: true,
+        side_width: None,
+        bottom_height: requested,
+        properties_column: false,
+    }));
     pane_sizes(body, layout, Dock::Bottom, &Splits::default())[0]
 }
 
@@ -751,40 +733,86 @@ pub fn toggle(on_team: bool, panel_visible: bool, has_terminal: bool, focused: b
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::window_arrangement::SidebarSide;
 
-    #[test]
-    fn height_defaults_to_a_third_and_respects_both_limits() {
-        assert_eq!(panel_height(900.0, None), 300.0);
-        assert_eq!(panel_height(900.0, Some(50.0)), MIN_HEIGHT);
-        assert_eq!(panel_height(900.0, Some(850.0)), 700.0);
-        // 800x500 minimum window: the main area keeps its 200.
-        assert_eq!(panel_height(500.0, Some(450.0)), 300.0);
-        assert_eq!(panel_height(300.0, None), MIN_HEIGHT);
+    /// A window with the sidebar `sidebar_w` wide (collapsed at 0) and the panel showing.
+    fn window(w: f32, h: f32, sidebar_w: f32, dock: ArrangedDock) -> Inputs {
+        Inputs {
+            window: (w, h),
+            sidebar_side: SidebarSide::Left,
+            sidebar_width: sidebar_w,
+            sidebar_collapsed: sidebar_w == 0.0,
+            dock,
+            panel_shown: true,
+            side_width: None,
+            bottom_height: None,
+            properties_column: false,
+        }
     }
 
     #[test]
     fn dragging_up_grows_the_panel_within_both_limits() {
-        assert_eq!(drag_height(900.0, 300.0, 600.0, 500.0), 400.0);
-        assert_eq!(drag_height(900.0, 300.0, 600.0, 650.0), 250.0);
-        assert_eq!(drag_height(900.0, 300.0, 600.0, 900.0), MIN_HEIGHT);
-        assert_eq!(drag_height(900.0, 300.0, 600.0, 0.0), 700.0);
+        let at = |h| window(1100.0, h, SIDEBAR_WIDTH, ArrangedDock::Bottom);
+        // The page keeps 200 between the Tab bar and the panel.
+        assert_eq!(drag_height(&at(900.0), 300.0, 600.0, 500.0), 400.0);
+        assert_eq!(drag_height(&at(900.0), 300.0, 600.0, 650.0), 250.0);
+        assert_eq!(drag_height(&at(900.0), 300.0, 600.0, 900.0), MIN_HEIGHT);
+        assert_eq!(drag_height(&at(900.0), 300.0, 600.0, 0.0), 636.0);
         // 800x500 window.
-        assert_eq!(drag_height(500.0, 166.0, 300.0, 0.0), 300.0);
-        assert_eq!(drag_height(500.0, 166.0, 300.0, 500.0), MIN_HEIGHT);
+        assert_eq!(drag_height(&at(500.0), 166.0, 300.0, 0.0), 236.0);
+        assert_eq!(drag_height(&at(500.0), 166.0, 300.0, 500.0), MIN_HEIGHT);
     }
 
     #[test]
     fn a_press_outside_the_panel_moves_focus_to_the_app() {
         // 1100x900 window: panel is 300 high, above a 28 high status bar.
-        let outside = |x, y| press_leaves_panel(900.0, SIDEBAR_WIDTH, None, x, y);
+        let a = arrange(&window(1100.0, 900.0, SIDEBAR_WIDTH, ArrangedDock::Bottom));
+        let outside = |x, y| press_leaves_panel(&a, x, y);
         assert!(!outside(600.0, 700.0), "on the pane");
         assert!(!outside(600.0, 575.0), "on the strip");
         assert!(outside(600.0, 300.0), "on the board");
         assert!(outside(100.0, 700.0), "on the sidebar");
-        assert!(!press_leaves_panel(900.0, 0.0, None, 100.0, 700.0), "sidebar collapsed");
+        let collapsed = arrange(&window(1100.0, 900.0, 0.0, ArrangedDock::Bottom));
+        assert!(!press_leaves_panel(&collapsed, 100.0, 700.0), "sidebar collapsed");
         assert!(outside(600.0, 895.0), "on the status bar");
         // A dragged height moves the top edge.
-        assert!(!press_leaves_panel(900.0, SIDEBAR_WIDTH, Some(500.0), 600.0, 400.0));
+        let mut tall = window(1100.0, 900.0, SIDEBAR_WIDTH, ArrangedDock::Bottom);
+        tall.bottom_height = Some(500.0);
+        assert!(!press_leaves_panel(&arrange(&tall), 600.0, 400.0));
+        // A hidden panel is never pressed.
+        tall.panel_shown = false;
+        assert!(press_leaves_panel(&arrange(&tall), 600.0, 700.0));
+    }
+
+    #[test]
+    fn dragging_left_widens_the_right_panel() {
+        let at = window(1220.0, 900.0, SIDEBAR_WIDTH, ArrangedDock::Right);
+        assert_eq!(drag_width(&at, 450.0, 770.0, 670.0), 550.0);
+        assert_eq!(drag_width(&at, 450.0, 770.0, 1200.0), MIN_WIDTH);
+        // The page keeps its 200: 1220 - 220 - 200.
+        assert_eq!(drag_width(&at, 450.0, 770.0, 0.0), 800.0);
+    }
+
+    #[test]
+    fn a_press_outside_the_right_panel_moves_focus_to_the_app() {
+        // 1220x900, 450 wide: the panel's own rect says where it is, no measuring.
+        let mut i = window(1220.0, 900.0, SIDEBAR_WIDTH, ArrangedDock::Right);
+        i.side_width = Some(450.0);
+        let a = arrange(&i);
+        let outside = |x, y| press_leaves_panel(&a, x, y);
+        assert!(!outside(1000.0, 400.0), "on a pane");
+        assert!(outside(400.0, 400.0), "on the page");
+        assert!(outside(1000.0, 895.0), "on the status bar");
+        assert!(outside(1000.0, 30.0), "on the tab bar");
+    }
+
+    #[test]
+    fn a_right_panel_on_a_narrow_window_never_squeezes_the_page_below_200() {
+        let mut i = window(800.0, 600.0, SIDEBAR_WIDTH, ArrangedDock::Right);
+        i.side_width = Some(700.0);
+        let a = arrange(&i);
+        assert_eq!(a.page.w, MAIN_MIN);
+        assert_eq!(a.panel.unwrap().w, 380.0);
     }
 
     #[test]
@@ -795,8 +823,15 @@ mod tests {
 
     #[test]
     fn the_pane_leaves_the_sidebar_gutters_and_strip_out() {
-        assert_eq!(pane_pixels(1100.0, SIDEBAR_WIDTH, 900.0, None), (872.0, 272.0));
-        assert_eq!(pane_pixels(1100.0, 0.0, 900.0, None), (1084.0, 272.0));
+        let body = |i: Inputs| pane_pixels(&arrange(&i));
+        assert_eq!(body(window(1100.0, 900.0, SIDEBAR_WIDTH, ArrangedDock::Bottom)), (872.0, 272.0));
+        assert_eq!(body(window(1100.0, 900.0, 0.0, ArrangedDock::Bottom)), (1084.0, 272.0));
+        // Docked right: the sash leads the panel; the strip tops it.
+        let mut right = window(1220.0, 900.0, SIDEBAR_WIDTH, ArrangedDock::Right);
+        right.side_width = Some(450.0);
+        assert_eq!(body(right), (450.0 - HANDLE_WIDTH, 900.0 - 36.0 - STATUS_HEIGHT - STRIP_HEIGHT));
+        right.panel_shown = false;
+        assert_eq!(body(right), (0.0, 0.0));
     }
 
     fn ids() -> (TerminalId, TerminalId, TerminalId) {
@@ -1007,35 +1042,6 @@ mod tests {
         let even = Splits::default();
         assert_eq!(pane_sizes((500.0, 824.0), Layout::Grid, Dock::Right, &even)[3], (500.0, 200.0));
         assert_eq!(pane_sizes((500.0, 808.0), Layout::Columns, Dock::Right, &even)[1], (500.0, 400.0));
-    }
-
-    #[test]
-    fn width_defaults_to_45_percent_and_respects_both_limits() {
-        // 1220 wide: 1000 right of the sidebar.
-        assert_eq!(panel_width(1220.0, SIDEBAR_WIDTH, 0.0, None), 450.0);
-        assert_eq!(panel_width(1220.0, SIDEBAR_WIDTH, 0.0, Some(100.0)), MIN_WIDTH);
-        assert_eq!(panel_width(1220.0, SIDEBAR_WIDTH, 0.0, Some(950.0)), 800.0);
-        // Properties to the right leave less room.
-        assert_eq!(panel_width(1220.0, SIDEBAR_WIDTH, 321.0, Some(950.0)), 479.0);
-        // A window too small for both still gives the panel its minimum.
-        assert_eq!(panel_width(800.0, SIDEBAR_WIDTH, 321.0, None), MIN_WIDTH);
-    }
-
-    #[test]
-    fn dragging_left_widens_the_right_panel() {
-        assert_eq!(drag_width(1220.0, SIDEBAR_WIDTH, 0.0, 450.0, 770.0, 670.0), 550.0);
-        assert_eq!(drag_width(1220.0, SIDEBAR_WIDTH, 0.0, 450.0, 770.0, 1200.0), MIN_WIDTH);
-    }
-
-    #[test]
-    fn a_press_outside_the_right_panel_moves_focus_to_the_app() {
-        // 1220x900, 450 wide, Properties (321) at the right, body 800 high.
-        let outside = |x, y| press_leaves_right_panel(1220.0, 900.0, 321.0, 450.0, 800.0, x, y);
-        assert!(!outside(700.0, 400.0), "on a pane");
-        assert!(outside(400.0, 400.0), "on the page");
-        assert!(outside(1000.0, 400.0), "on Properties");
-        assert!(outside(700.0, 895.0), "on the status bar");
-        assert!(outside(700.0, 30.0), "on the tab bar");
     }
 
     #[test]
