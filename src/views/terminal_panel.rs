@@ -872,7 +872,7 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
         ),
     )
     .width(Length::Fill);
-    let mut strip = row![names].spacing(6).align_y(iced::Alignment::Center);
+    let mut strip = row![grip(), names].spacing(6).align_y(iced::Alignment::Center);
     strip = strip.push(
         button(text("+").size(13))
             .padding([0, 8])
@@ -967,6 +967,37 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
     }
 }
 
+/// The strip's grip, the only handle that moves the panel. Its press is its
+/// own: the strip's resize drag and the Terminal never see it.
+fn grip<'a>() -> Element<'a, Message> {
+    let dots = container(text("\u{22ee}\u{22ee}").size(13).color(t::text_muted()))
+        .padding([2, 4])
+        .style(|_theme: &Theme| container::Style {
+            border: iced::Border { radius: 4.0.into(), ..Default::default() },
+            ..Default::default()
+        });
+    iced::widget::mouse_area(dots)
+        .on_press(Message::Terminal(TerminalMessage::GripPress))
+        .interaction(mouse::Interaction::Grab)
+        .into()
+}
+
+/// The small "Terminal panel" label that follows the pointer during a move.
+pub fn move_ghost<'a>(x: f32, y: f32) -> Element<'a, Message> {
+    let label = container(text("Terminal panel").size(12).color(t::text_primary()))
+        .padding([2, 8])
+        .style(|_theme: &Theme| container::Style {
+            background: Some(iced::Background::Color(t::bg_card_focused())),
+            border: iced::Border { radius: 4.0.into(), width: 1.0, color: t::text_muted() },
+            ..Default::default()
+        });
+    container(label)
+        .padding(iced::Padding { top: y + 12.0, left: x + 12.0, right: 0.0, bottom: 0.0 })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
 const ICON_SPLIT_COLUMNS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2"><rect x="1.6" y="2.6" width="12.8" height="10.8" rx="2"/><path d="M8 2.6v10.8"/></svg>"##;
 const ICON_SPLIT_ROWS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2"><rect x="1.6" y="2.6" width="12.8" height="10.8" rx="2"/><path d="M1.6 8h12.8"/></svg>"##;
 const ICON_CLOSE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>"##;
@@ -1037,14 +1068,15 @@ fn actions_menu<'a>(
     dir_blocked: Option<&'static str>,
     can_clear_dir: bool,
 ) -> Element<'a, Message> {
-    // One row that cycles bottom, right, left until the Dock rows replace it.
-    let next = dock.cycled();
-    let dock_label = match next {
-        Dock::Bottom => "Dock bottom",
-        Dock::Left => "Dock left",
-        Dock::Right => "Dock right",
-    };
-    let mut items = column![menu_row(dock_label, None, Some(Message::SetTerminalDock(next)))].spacing(2);
+    let mut items = column![].spacing(2);
+    for edge in dock.others() {
+        let label = match edge {
+            Dock::Bottom => "Dock bottom",
+            Dock::Left => "Dock left",
+            Dock::Right => "Dock right",
+        };
+        items = items.push(menu_row(label, None, Some(Message::SetTerminalDock(edge))));
+    }
     let folder_detail = match dir_blocked {
         Some(reason) => Some(reason.to_string()),
         None => Some(dir_label.unwrap_or_else(|| "New Terminals start in home".to_string())),

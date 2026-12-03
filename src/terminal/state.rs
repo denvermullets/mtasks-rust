@@ -80,6 +80,19 @@ pub enum TerminalMessage {
     /// out at this size.
     BodySize(Size),
     DragEnd,
+    /// The pointer pressed the strip's grip: a move of the panel starts once
+    /// it travels `GRIP_THRESHOLD`.
+    GripPress,
+    /// The pointer moved (window x, y) while the grip is held.
+    GripMove(f32, f32),
+    /// The pointer left the window while the grip is held.
+    GripLeft,
+    /// The grip was released: inside the window it keeps the Dock, outside
+    /// it reverts.
+    GripEnd,
+    /// Esc (or anything else that abandons the move): back to the Dock the
+    /// move started from.
+    GripCancel,
     /// Hide the panel. Every Terminal keeps running; the keyboard goes to the app.
     Hide,
     /// "New Terminal", from the strip or an empty panel.
@@ -153,8 +166,26 @@ enum DragKind {
     Split { path: SplitPath, after: usize, horizontal: bool, start: PaneTree },
 }
 
+/// Pixels the pointer travels from a grip press before it is a move.
+pub const GRIP_THRESHOLD: f32 = 5.0;
+
+/// A press on the strip's grip. The first pointer move fixes where it
+/// started; past `GRIP_THRESHOLD` from there it is a move of the panel.
+struct Grip {
+    /// The Dock the panel had at the press: Esc goes back to it.
+    origin: Dock,
+    start: Option<(f32, f32)>,
+    moving: bool,
+    pos: (f32, f32),
+    /// The pointer is inside the window (a release outside reverts).
+    inside: bool,
+}
+
 pub struct TerminalState {
     drag: Option<Drag>,
+    grip: Option<Grip>,
+    /// The Dock a finished move left, for the app to store (`take_dock_to_save`).
+    dock_to_save: Option<Dock>,
     pointer: Option<(f32, f32)>,
     terminals: Terminals,
     roster: Roster,
@@ -227,6 +258,8 @@ impl TerminalState {
                 let _ = tx.unbounded_send(());
             }),
             drag: None,
+            grip: None,
+            dock_to_save: None,
             pointer: None,
             roster: Roster::default(),
             renaming: None,
@@ -282,6 +315,7 @@ impl TerminalState {
             PanelState::from_stored(stored, |key| self.roster.id_of_key(key), |id| self.roster.key_of(id));
         self.renaming = None;
         self.drag = None;
+        self.cancel_grip(None);
         self.move_menu = false;
         self.actions_menu = false;
     }
@@ -295,6 +329,49 @@ impl TerminalState {
     /// The strip is being dragged: its height is stored on release.
     pub fn dragging(&self) -> bool {
         self.drag.is_some()
+    }
+
+    /// The panel is being moved by its grip (the press has travelled far enough).
+    pub fn is_moving_panel(&self) -> bool {
+        self.grip.as_ref().is_some_and(|g| g.moving)
+    }
+
+    /// A press on the grip is held, moving yet or not.
+    pub fn grip_held(&self) -> bool {
+        self.grip.is_some()
+    }
+
+    /// While the panel is being moved: where the pointer is (window point),
+    /// for the "Terminal panel" ghost.
+    pub fn panel_ghost(&self) -> Option<(f32, f32)> {
+        self.grip.as_ref().filter(|g| g.moving).map(|g| g.pos)
+    }
+
+    /// The Dock a finished move left, once. The app stores it; nothing else
+    /// about a move is stored.
+    pub fn take_dock_to_save(&mut self) -> Option<Dock> {
+        self.dock_to_save.take()
+    }
+
+    /// Abandon a grip press or move: the Dock the move began at comes back,
+    /// the Terminals get their one resize, nothing is stored. Harmless with
+    /// no press held.
+    pub fn cancel_grip(&mut self, scope: Option<&Scope>) {
+        if let Some(g) = self.grip.take() {
+            if g.moving {
+                self.set_dock(g.origin);
+                self.finish_move(scope);
+            }
+        }
+    }
+
+    /// End the resize hold. Sized for the Dock it ended on first, so a
+    /// Terminal that ended where it started isn't resized at all.
+    fn finish_move(&mut self, scope: Option<&Scope>) {
+        if scope.is_some() {
+            self.sync(scope);
+        }
+        self.terminals.end_drag();
     }
 
     pub fn update(&mut self, message: TerminalMessage, scope: Option<&Scope>) -> Task<Message> {
@@ -402,7 +479,58 @@ impl TerminalState {
             }
             TerminalMessage::BodySize(size) => self.body = Some(size),
             TerminalMessage::DragEnd => self.drag = None,
+            TerminalMessage::GripPress => {
+                self.grip = Some(Grip { origin: self.dock, start: None, moving: false, pos: (0.0, 0.0), inside: true });
+            }
+            TerminalMessage::GripMove(x, y) => {
+                let inside = x >= 0.0 && y >= 0.0 && x <= self.window.width && y <= self.window.height;
+                let window = (self.window.width, self.window.height);
+                let Some(g) = &mut self.grip else {
+                    return Task::none();
+                };
+                g.pos = (x, y);
+                g.inside = inside;
+                let (sx, sy) = *g.start.get_or_insert((x, y));
+                let starts = !g.moving && (x - sx).hypot(y - sy) >= GRIP_THRESHOLD;
+                if starts {
+                    g.moving = true;
+                }
+                let moving = g.moving;
+                if starts {
+                    self.terminals.begin_drag();
+                }
+                // The panel follows the nearest edge, live. Outside the window
+                // it stays where it was: a release there reverts.
+                if moving && inside {
+                    let target = crate::window_arrangement::nearest_edge(window, (x, y));
+                    if target != self.dock {
+                        self.set_dock(target);
+                    }
+                }
+            }
+            TerminalMessage::GripLeft => {
+                if let Some(g) = &mut self.grip {
+                    g.inside = false;
+                }
+            }
+            TerminalMessage::GripEnd => {
+                if let Some(g) = self.grip.take() {
+                    if g.moving {
+                        if g.inside {
+                            if self.dock != g.origin {
+                                self.dock_to_save = Some(self.dock);
+                            }
+                            self.finish_move(scope);
+                        } else {
+                            self.set_dock(g.origin);
+                            self.finish_move(scope);
+                        }
+                    }
+                }
+            }
+            TerminalMessage::GripCancel => self.cancel_grip(scope),
             TerminalMessage::Hide => {
+                self.cancel_grip(scope);
                 // `sync` tells the engine they're hidden (`set_visible`).
                 self.panel.visible = false;
                 self.focused = false;
@@ -521,6 +649,13 @@ impl TerminalState {
             }
             // The app stores it first and then calls `set_dir`.
             TerminalMessage::DirPicked(_) | TerminalMessage::ClearDir => {}
+            // A move in progress takes the keyboard: Esc abandons it, and the
+            // shell sees none of it.
+            TerminalMessage::Key(Physical::Code(code), ..) if self.grip.is_some() => {
+                if code == keyboard::key::Code::Escape {
+                    self.cancel_grip(scope);
+                }
+            }
             TerminalMessage::Key(Physical::Code(code), mods, text) => {
                 match input::route(code, mods, text.as_deref()) {
                     Route::ToggleFocus => return self.update(TerminalMessage::ToggleFocus, scope),
@@ -856,6 +991,20 @@ impl TerminalState {
                 _ => None,
             }));
         }
+        if self.grip.is_some() {
+            subs.push(event::listen_with(|e, _status, _id| match e {
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                    Some(Message::Terminal(TerminalMessage::GripMove(position.x, position.y)))
+                }
+                iced::Event::Mouse(iced::mouse::Event::CursorLeft) => {
+                    Some(Message::Terminal(TerminalMessage::GripLeft))
+                }
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(_)) => {
+                    Some(Message::Terminal(TerminalMessage::GripEnd))
+                }
+                _ => None,
+            }));
+        }
         if self.takes_keys(modal_open) {
             // Needs the cursor position, which a press event doesn't carry.
             subs.push(event::listen_with(|e, _status, _id| match e {
@@ -896,7 +1045,9 @@ impl TerminalState {
             panel_shown,
             side_width: self.width,
             bottom_height: self.panel.height,
-            // Detail pages put Properties inline beside the panel.
+            // A side Dock puts Properties inline, so no column ever sits
+            // beside the panel; a bottom Dock has no side panel to share
+            // the row with.
             properties_column: false,
         }
     }
@@ -1287,6 +1438,9 @@ impl TerminalState {
     /// The app window gained or lost focus.
     pub fn set_window_focused(&mut self, focused: bool) {
         self.window_focused = focused;
+        if !focused {
+            self.cancel_grip(None);
+        }
     }
 
     /// Banners queued since the last call, oldest first.

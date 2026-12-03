@@ -1378,8 +1378,8 @@ impl App {
             PaletteNav::ToggleProjectCardsStacked => {
                 return self.update(Message::ToggleProjectCardsStacked)
             }
-            PaletteNav::ToggleTerminalDock => {
-                return self.update(Message::SetTerminalDock(self.terminals.dock().cycled()))
+            PaletteNav::SetTerminalDock(dock) => {
+                return self.update(Message::SetTerminalDock(dock))
             }
             PaletteNav::FocusTerminal => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::FocusTerminal))
@@ -1395,6 +1395,7 @@ impl App {
             PaletteNav::WhatsNew => return self.update(Message::OpenWhatsNew),
             PaletteNav::RestartToUpdate => return self.update(Message::RestartNowClicked),
             PaletteNav::ToggleSidebar => return self.update(Message::ToggleSidebar),
+            PaletteNav::MoveSidebar(side) => return self.update(Message::SettingsSidebarSideChanged(side)),
             // Status renders only in Settings, so open it to make the check visible.
             PaletteNav::CheckForUpdates => {
                 let open = self.update(Message::OpenSettings);
@@ -1444,6 +1445,7 @@ impl App {
             terminal_panel_showing: self.terminals.panel_showing(self.panel_scope().as_ref()),
             project_cards_stacked: self.config.project_cards_stacked,
             terminal_dock: self.terminals.dock(),
+            sidebar_side: self.config.sidebar_side,
             update_ready: self.updater.view().ready.is_some(),
             tabs: self
                 .tab_labels()
@@ -4412,6 +4414,11 @@ impl App {
         self.terminals.arrangement(self.panel_scope().as_ref()).sidebar.w
     }
 
+    /// The Tab bar's (shared window width, left x): see `tab_bar::tab_span`.
+    pub(crate) fn tab_span(&self) -> (f32, f32) {
+        tab_bar::tab_span(self.config.sidebar_side, self.drawn_sidebar_width(), self.window_width)
+    }
+
     fn save_config_change(&mut self, new_cfg: Config) {
         let saved = config::save(&new_cfg);
         self.config = new_cfg;
@@ -4919,6 +4926,14 @@ impl App {
             Message::FormTabFrom { from, forward } => return self.form_tab_from(from, forward),
             Message::FormPointerPressed => self.form_pointer_pressed(),
             Message::KeyPressed(key, modifiers) => {
+                // Esc abandons a move of the Terminal panel. With a Terminal
+                // focused the panel's own key handler takes it.
+                if key == keyboard::Key::Named(keyboard::key::Named::Escape)
+                    && self.terminals.grip_held()
+                    && !self.terminals.takes_keys(self.modal != Modal::None)
+                {
+                    return self.update(Message::Terminal(crate::terminal::TerminalMessage::GripCancel));
+                }
                 // Esc in the strip's rename field cancels the rename.
                 if key == keyboard::Key::Named(keyboard::key::Named::Escape)
                     && self.modal == Modal::None
@@ -5641,6 +5656,12 @@ impl App {
                     self.teams.iter().map(|t| (t.id.clone(), t.identifier.clone())).collect(),
                 );
                 let task = self.terminals.update(m, scope.as_ref());
+                // A finished move of the panel stores its Dock, and only that.
+                if let Some(dock) = self.terminals.take_dock_to_save() {
+                    let mut new_cfg = self.config.clone();
+                    new_cfg.terminal_dock = dock.name().to_string();
+                    self.save_config_change(new_cfg);
+                }
                 self.post_terminal_alerts();
                 return task;
             }
@@ -7413,10 +7434,14 @@ impl App {
             }
 
             Message::SidebarDragMove(x) => {
-                // The sidebar starts at the window's left edge, so its width
-                // is where the pointer is.
+                // A left sidebar starts at the window's left edge, so its
+                // width is where the pointer is; a right one, what's left of it.
                 if self.sidebar_drag {
-                    self.config.sidebar_width = Some(team_list::sidebar_width(Some(x)));
+                    let width = match self.config.sidebar_side {
+                        crate::window_arrangement::SidebarSide::Left => x,
+                        crate::window_arrangement::SidebarSide::Right => self.window_width - x,
+                    };
+                    self.config.sidebar_width = Some(team_list::sidebar_width(Some(width)));
                     self.terminals.set_sidebar_width(self.sidebar_width());
                 }
             }
@@ -9272,6 +9297,7 @@ impl App {
                             self.config.project_properties_open,
                             self.config.project_cards_stacked,
                             terminal_width,
+                            dock,
                             self.more_properties,
                             self.terminals.panel_showing(panel_scope.as_ref()),
                             self.date_picker.as_ref(),
@@ -9358,7 +9384,7 @@ impl App {
                                 _ => None,
                             },
                             self.config.issue_properties_open,
-                            terminal_width,
+                            dock,
                             self.more_properties,
                         )
                     }
@@ -9461,10 +9487,12 @@ impl App {
             .spacing(GUTTER)
             .width(Length::Fill)
             .height(Length::Fill);
-        // Left of the panels, the sidebar's resize handle is the gap.
-        let left_gap = if self.drawn_sidebar_width() > 0.0 { 0.0 } else { GUTTER };
+        // Beside the sidebar, its resize handle is the gap.
+        let sidebar_right = self.config.sidebar_side == crate::window_arrangement::SidebarSide::Right;
+        let sidebar_gap = if self.drawn_sidebar_width() > 0.0 { 0.0 } else { GUTTER };
+        let (left_gap, right_gap) = if sidebar_right { (GUTTER, sidebar_gap) } else { (sidebar_gap, GUTTER) };
         let panels = container(panels)
-            .padding(iced::Padding { top: 0.0, right: GUTTER, bottom: 0.0, left: left_gap })
+            .padding(iced::Padding { top: 0.0, right: right_gap, bottom: 0.0, left: left_gap })
             .width(Length::Fill)
             .height(Length::Fill);
 
@@ -9475,6 +9503,7 @@ impl App {
                 &self.tab_open_counts(),
                 &self.tab_unread(),
                 self.window_width,
+                self.config.sidebar_side,
                 self.drawn_sidebar_width(),
                 self.notif_unread_count > 0,
                 self.tab_drag.as_ref().filter(|d| d.moved).map(|d| d.index),
@@ -9487,18 +9516,21 @@ impl App {
 
         let sidebar_w = self.drawn_sidebar_width();
         // The sidebar sits straight on the window background, no fill of its own.
-        let layout = row![]
-            .push((sidebar_w > 0.0).then(|| {
-                container(row![
-                    container(sidebar_column).width(Length::Fill).height(Length::Fill),
-                    team_list::resize_handle(),
-                ])
+        let sidebar = (sidebar_w > 0.0).then(|| {
+            // The resize handle sits on the edge facing the page.
+            let body = container(sidebar_column).width(Length::Fill).height(Length::Fill);
+            let handle = team_list::resize_handle();
+            container(if sidebar_right { row![handle, body] } else { row![body, handle] })
                 .width(Length::Fixed(sidebar_w))
                 .height(Length::Fill)
-            }))
-            .push(main_content)
-            .width(Length::Fill)
-            .height(Length::Fill);
+        });
+        let layout = if sidebar_right {
+            row![].push(main_content).push(sidebar)
+        } else {
+            row![].push(sidebar).push(main_content)
+        }
+        .width(Length::Fill)
+        .height(Length::Fill);
 
         let base: Element<'_, Message> = container(layout)
             .width(Length::Fill)
@@ -9510,6 +9542,14 @@ impl App {
                 ..Default::default()
             })
             .into();
+        // The panel being moved by its grip: a ghost follows the pointer.
+        let base: Element<'_, Message> = match self.terminals.panel_ghost() {
+            Some((x, y)) => iced::widget::stack![base, crate::views::terminal_panel::move_ghost(x, y)]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            None => base,
+        };
 
         // Overlay modals
         let content: Element<'_, Message> = match &self.modal {
