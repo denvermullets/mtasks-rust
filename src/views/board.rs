@@ -600,7 +600,7 @@ fn issue_card<'a>(
         });
 
     let card = crate::views::row_hover::row_hover(
-        crate::views::team_list::with_new_tab_menu(
+        crate::views::new_tab_menu::with_new_tab_menu(
             mouse_area(card)
                 .on_press(Message::CardPressed(lane_idx, issue_idx))
                 .interaction(iced::mouse::Interaction::Pointer),

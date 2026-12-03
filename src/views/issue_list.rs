@@ -369,6 +369,6 @@ pub fn issue_row<'a>(
     )
     .on_press(Message::CardPressed(col_idx, issue_idx))
     .interaction(iced::mouse::Interaction::Pointer);
-    let row = crate::views::team_list::with_new_tab_menu(row, crate::app::NewTabTarget::Issue(issue.id.clone()));
+    let row = crate::views::new_tab_menu::with_new_tab_menu(row, crate::app::NewTabTarget::Issue(issue.id.clone()));
     crate::views::row_hover::row_hover(row, issue.id.clone(), Message::CardHover).into()
 }

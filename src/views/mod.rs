@@ -29,6 +29,7 @@ pub mod issue_picker;
 pub mod lane_icon;
 pub mod lightbox;
 pub mod labels;
+pub mod new_tab_menu;
 pub mod placeholder;
 pub mod progress_chart;
 pub mod project_detail;

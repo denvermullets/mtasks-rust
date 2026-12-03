@@ -14,6 +14,7 @@ use crate::fonts;
 use crate::sidebar_layout::{sidebar_layout, SectionKind};
 use crate::theme::{self as t, radius, space, type_scale};
 use crate::views::context_menu::context_menu;
+use crate::views::new_tab_menu::with_new_tab_menu;
 use crate::views::truncated::truncated;
 
 /// Everything the sidebar reads, bundled so `view` takes one argument.
@@ -522,35 +523,11 @@ fn saved_view_row<'a>(
     context_menu(open_btn, menu, SAVED_VIEW_MENU_WIDTH).into()
 }
 
-/// `content` with a right-click menu holding one item, "Open in new Tab"
-/// (ADR 0004: the only way, besides Cmd+T and Cmd+click, to get a new Tab).
-pub fn with_new_tab_menu<'a>(
-    content: impl Into<Element<'a, Message>>,
-    target: crate::app::NewTabTarget,
-) -> Element<'a, Message> {
-    let menu = container(
-        column![context_item("Open in new Tab", false, Some(Message::OpenInNewTab(target)))].spacing(0),
-    )
-    .width(Length::Fill)
-    .padding(space::S1)
-    .style(|_theme: &Theme| container::Style {
-        background: Some(iced::Background::Color(t::bg_secondary())),
-        border: Border { color: t::border(), width: 1.0, radius: radius::MD.into() },
-        shadow: iced::Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.4),
-            offset: iced::Vector::new(0.0, space::S1),
-            blur_radius: space::S3,
-        },
-        ..Default::default()
-    });
-    context_menu(content, menu, SAVED_VIEW_MENU_WIDTH).into()
-}
-
 /// Width of a Saved view's right-click menu.
-const SAVED_VIEW_MENU_WIDTH: f32 = 180.0;
+pub(super) const SAVED_VIEW_MENU_WIDTH: f32 = 180.0;
 
 /// A right-click menu item; `on_press: None` shows it disabled.
-fn context_item<'a>(label: &'static str, danger: bool, on_press: Option<Message>) -> Element<'a, Message> {
+pub(super) fn context_item<'a>(label: &'static str, danger: bool, on_press: Option<Message>) -> Element<'a, Message> {
     let enabled = on_press.is_some();
     button(text(label).size(type_scale::SM))
         .on_press_maybe(on_press)

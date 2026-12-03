@@ -663,7 +663,7 @@ fn project_row<'a>(
             text_color: t::text_primary(),
             ..Default::default()
         });
-    crate::views::team_list::with_new_tab_menu(row, crate::app::NewTabTarget::Project(project.id.clone()))
+    crate::views::new_tab_menu::with_new_tab_menu(row, crate::app::NewTabTarget::Project(project.id.clone()))
 }
 
 /// Accent-filled button: the label color comes from `theme::on_accent`, which
