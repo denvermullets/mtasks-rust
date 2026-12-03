@@ -17,6 +17,7 @@ mod engine;
 mod input;
 pub mod links;
 mod palette;
+pub mod pane_tree;
 pub mod panel;
 pub mod pointer;
 mod roster;
