@@ -2,6 +2,8 @@
 //! `portable-pty` appears here; `engine.rs` converts at the boundary.
 use std::sync::Arc;
 
+use crate::tabs::TabId;
+
 pub type Rgb = [u8; 3];
 
 /// Local id of one Terminal, unique for the life of the process.
@@ -226,22 +228,40 @@ pub struct SpawnConfig {
     pub program: Option<(String, Vec<String>)>,
 }
 
-/// Whose strip a Terminal is in (ADR 0003): a team's own (`project: None`), or
-/// one of its projects'. Ids are local ids. A project's Terminals still belong
-/// to its team: the team's sidebar count includes them.
+/// The panel the active Tab shows (ADR 0004). `tab` owns the Terminals: the
+/// strip is every Terminal started in it, on whatever page it is on now. `team`
+/// and `project` are where the Tab is now, and only decide what a Terminal
+/// started here gets: its starting folder (the project's, else the team's) and
+/// its default name (the team's identifier). A Terminal keeps both when the
+/// Tab moves on. Ids are local ids.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Scope {
+    pub tab: TabId,
     pub team: String,
     pub project: Option<String>,
 }
 
 impl Scope {
-    pub fn team(team: impl Into<String>) -> Self {
-        Scope { team: team.into(), project: None }
+    pub fn new(tab: TabId, team: impl Into<String>, project: Option<String>) -> Self {
+        Scope { tab, team: team.into(), project }
+    }
+}
+
+#[cfg(test)]
+impl Scope {
+    /// The fixed Tab `n`, for tests.
+    pub fn tab_n(n: u128) -> TabId {
+        TabId::parse(&format!("{n:032x}")).unwrap()
     }
 
+    /// Tab 1, on the team's page.
+    pub fn team(team: impl Into<String>) -> Self {
+        Scope::new(Self::tab_n(1), team, None)
+    }
+
+    /// Tab 1, on a project's page.
     pub fn project(team: impl Into<String>, project: impl Into<String>) -> Self {
-        Scope { team: team.into(), project: Some(project.into()) }
+        Scope::new(Self::tab_n(1), team, Some(project.into()))
     }
 }
 

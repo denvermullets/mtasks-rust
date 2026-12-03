@@ -190,26 +190,16 @@ impl ParkedTab {
     }
 }
 
-/// The Terminal strip the Tab `key` shows (ADR 0003). A team Tab shows the
-/// team's own, or a project's while that project's page (`viewed_project`) is
-/// open in it. A cross-team Tab shows none, whatever page it is on: an issue
-/// opened there from another team switches the selected team, and must not
-/// bring that team's panel. JRST-562 replaces this with per-Tab Terminals.
-pub fn panel_scope(key: &TabKey, viewed_project: Option<&str>) -> Option<Scope> {
+/// The panel Tab `tab` shows (ADR 0004): its own Terminals, on every page of
+/// the Tab. `key` says where the Tab is now, which only decides what a new
+/// Terminal started there gets (`Scope::team`, `Scope::project`). A cross-team
+/// Tab shows none, whatever page it is on: an issue opened there from another team switches the selected team,
+/// and must not bring that team's panel (JRST-564 lifts this).
+pub fn panel_scope(tab: TabId, key: &TabKey) -> Option<Scope> {
     match key {
-        TabKey::Team(id) => Some(match viewed_project {
-            Some(p) => Scope::project(id.as_str(), p),
-            None => Scope::team(id.as_str()),
-        }),
+        TabKey::Team(id) => Some(Scope::new(tab, id.as_str(), None)),
         TabKey::MyIssues | TabKey::Inbox | TabKey::Dashboard(_) => None,
     }
-}
-
-/// Whether a Tab whose team was removed stays open: a team Tab does while the
-/// team still has Terminals (`team_has_terminals`), since the sidebar row that
-/// reached them is gone. Any other Tab closes with its subject.
-pub fn keeps_removed_team(key: &TabKey, team_has_terminals: impl Fn(&str) -> bool) -> bool {
-    matches!(key, TabKey::Team(id) if team_has_terminals(id))
 }
 
 /// The panel of every open team or project Tab, for storing. The active Tab's
@@ -336,9 +326,9 @@ pub enum Switch {
     Moved { from: Tab, to: Tab },
 }
 
-/// Focus the first Tab on `to`, opening one if none is. Navigation no longer
-/// does this (it stays in the active Tab, see `follow_key`); only revealing a
-/// Terminal's Tab still does, until JRST-562 gives Terminals a Tab.
+/// Focus the first Tab on `to`, opening one if none is (test helper: navigation no longer
+/// does this, it stays in the active Tab, see `follow_key`).
+#[cfg(test)]
 pub fn focus_key(set: &mut TabSet, to: TabKey) -> Switch {
     let from = set.active().clone();
     if from.key == to {
@@ -349,6 +339,7 @@ pub fn focus_key(set: &mut TabSet, to: TabKey) -> Switch {
 }
 
 /// Focus the team's Tab, opening it if needed.
+#[cfg(test)]
 pub fn focus_team(set: &mut TabSet, team_id: &str) -> Switch {
     focus_key(set, TabKey::Team(team_id.to_string()))
 }
@@ -652,26 +643,20 @@ mod tests {
     }
 
     #[test]
-    fn only_team_and_project_tabs_show_a_panel() {
-        assert_eq!(panel_scope(&team("a"), None), Some(Scope::team("a")));
+    fn only_team_tabs_show_a_panel() {
+        let tab = Scope::tab_n(3);
+        assert_eq!(panel_scope(tab, &team("a")), Some(Scope::new(tab, "a", None)));
         // Even with another team's issue open in the Tab.
         for key in [TabKey::MyIssues, TabKey::Inbox, TabKey::Dashboard("d".into())] {
-            assert_eq!(panel_scope(&key, None), None);
+            assert_eq!(panel_scope(tab, &key), None);
         }
     }
 
     #[test]
-    fn a_team_tab_shows_a_projects_strip_while_that_project_is_open() {
-        assert_eq!(panel_scope(&team("a"), Some("p")), Some(Scope::project("a", "p")));
-    }
-
-    #[test]
-    fn only_a_team_tab_with_terminals_survives_its_teams_removal() {
-        let has = |id: &str| id == "a";
-        assert!(keeps_removed_team(&team("a"), has));
-        assert!(!keeps_removed_team(&team("b"), has));
-
-        assert!(!keeps_removed_team(&TabKey::Dashboard("a".into()), has));
+    fn the_panel_belongs_to_the_tab_not_the_page() {
+        let (one, two) = (Scope::tab_n(1), Scope::tab_n(2));
+        assert_ne!(panel_scope(one, &team("a")), panel_scope(two, &team("a")));
+        assert_eq!(panel_scope(one, &team("a")).unwrap().tab, one);
     }
 
     #[test]
@@ -843,7 +828,7 @@ mod tests {
     #[test]
     fn other_views_park_as_their_tabs_page() {
         let project = team("p");
-        assert_eq!(parked_view(&team("a"), View::ProjectDetail("p".into())), View::Board);
+        assert_eq!(parked_view(&team("a"), View::ProjectDetail("p".into())), View::ProjectDetail("p".into()));
         // Team-level pages and a project Tab's own page park as they are.
         assert_eq!(parked_view(&team("a"), View::RecurringIssues), View::RecurringIssues);
         assert_eq!(

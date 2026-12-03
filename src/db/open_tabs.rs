@@ -237,7 +237,7 @@ mod tests {
         let conn = mem();
         conn.execute_batch(
             "PRAGMA foreign_keys = OFF;
-             INSERT INTO projects (id, name, team_id) VALUES ('p1', 'P', 't1');
+             INSERT INTO projects (id, name, team_id, created_at, updated_at) VALUES ('p1', 'P', 't1', '', '');
              INSERT INTO open_tabs (position, kind, ref_id, is_active) VALUES
                (0, 'project', 'p1', 1), (1, 'project', 'gone', 0);",
         )

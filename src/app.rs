@@ -4648,7 +4648,6 @@ impl App {
         self.save_panel();
         self.save_panel_width();
         let panel_scope = self.panel_scope();
-        self.terminals.set_pinned(self.removed_team_tab());
         self.terminals.sync(panel_scope.as_ref());
         // A Terminal taking the keyboard takes it from the app's text fields
         // too: an editor left focused (a comment composer, say) would
@@ -4696,27 +4695,15 @@ impl App {
         );
     }
 
-    /// Open the Tab whose strip has Terminal `id`, then show it and give it
-    /// the keyboard. A team Tab on a project's page goes back to the Board,
-    /// whose strip is the team's own.
+    /// Focus the Tab Terminal `id` belongs to, then show it and give it the
+    /// keyboard. The Tab keeps whatever page it is on.
     fn reveal_terminal(&mut self, id: crate::terminal::TerminalId) -> Task<Message> {
-        let Some(scope) = self.terminals.scope_of(id) else {
+        let Some(tab) = self.terminals.tab_of(id) else {
             return Task::none();
         };
-        let task = match &scope.project {
-            Some(project) => {
-                // Until Terminals belong to a Tab (JRST-562): the team's Tab, on the project.
-                let focus = self.focus_team_tab(&scope.team);
-                Task::batch([focus, self.update(Message::OpenProjectDetail(project.clone()))])
-            }
-            None => {
-                let task = self.focus_team_tab(&scope.team);
-                if self.panel_scope().as_ref() == Some(&scope) {
-                    task
-                } else {
-                    Task::batch([task, self.update(Message::SelectTeamView(scope.team.clone(), View::Board))])
-                }
-            }
+        let task = match self.tab_set.as_ref().and_then(|set| set.index_of(tab)) {
+            Some(index) => self.update_tab(TabMessage::Focus(index)),
+            None => Task::none(),
         };
         let now = self.panel_scope();
         self.terminals.reveal(id, now.as_ref());
@@ -4771,11 +4758,6 @@ impl App {
                 Message::MoveIssueNextLane | Message::MoveIssuePrevLane
             ) || (matches!(message, Message::CreateIssue) && self.view != View::MyIssues))
         {
-            return Task::none();
-        }
-        // A removed team's Tab holds only its Terminals: no board or issue
-        // action may act on the team that is gone.
-        if tab_update::blocked_on_removed_team(&message) && self.removed_team_tab() {
             return Task::none();
         }
         // Cmd+click is "Open in new Tab" for whatever the click would open
@@ -4955,7 +4937,9 @@ impl App {
                 };
                 // Open Terminals are why a click may need to show the panel:
                 // this row is the way back to shells with no Tab open.
-                self.terminals.reveal_for_click(&team_id);
+                if let Some(tab) = self.active_tab_id() {
+                    self.terminals.reveal_for_click(tab);
+                }
                 return task;
             }
 
@@ -5537,22 +5521,12 @@ impl App {
                     self.modal = Modal::None;
                 }
                 let scope = self.panel_scope();
-                // Closing a removed team's last Terminal closes its Tab.
-                let closes = matches!(
-                    m,
-                    crate::terminal::TerminalMessage::Close(_)
-                        | crate::terminal::TerminalMessage::CloseConfirmed(_)
-                );
                 self.terminals.set_team_labels(
                     self.teams.iter().map(|t| (t.id.clone(), t.identifier.clone())).collect(),
                 );
                 let task = self.terminals.update(m, scope.as_ref());
                 self.post_terminal_alerts();
-                return if closes {
-                    Task::batch([task, self.close_removed_tabs()])
-                } else {
-                    task
-                };
+                return task;
             }
 
             Message::SelectTeamView(team_id, view) => {
@@ -9396,21 +9370,6 @@ impl App {
             None => (header, main_pane),
         };
 
-        let main_pane = if self.removed_team_tab() {
-            iced::widget::container(
-                crate::views::text(
-                    "This team is no longer available. Its Terminals keep running below until you close them.",
-                )
-                .size(14)
-                .color(t::text_muted()),
-            )
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .into()
-        } else {
-            main_pane
-        };
-
         // The main pane is one of the window's base layers (see `theme::base`);
         // the sidebar, bars, Terminal panel and status bar are the others.
         let main_pane: Element<'_, Message> = iced::widget::container(main_pane)
@@ -9438,7 +9397,7 @@ impl App {
                 self.tab_drag.as_ref().filter(|d| d.moved).map(|d| d.index),
                 !self.closed_tabs.is_empty(),
             ))
-            .push((!self.removed_team_tab()).then_some(header))
+            .push(header)
             .push(main_pane)
             .push(terminal_panel)
             .push(status)
@@ -9550,10 +9509,7 @@ impl App {
                 iced::widget::stack![base, confirm].into()
             }
             Modal::TabCloseConfirm(key) => {
-                let names = self
-                    .tab_terminal_scope_of(*key)
-                    .map(|s| self.terminals.busy_names(&s))
-                    .unwrap_or_default();
+                let names = self.terminals.busy_names(*key);
                 let body = match names.as_slice() {
                     [one] => format!("A program is still running in \"{one}\". Closing this Tab will stop it."),
                     many => format!(

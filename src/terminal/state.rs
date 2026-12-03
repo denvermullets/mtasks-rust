@@ -6,8 +6,8 @@
 //! panel state is per Tab: `panel` is the active Tab's, and the app parks and
 //! restores it on a switch with `stored_panel` and `restore_panel`.
 //!
-//! Which strip the panel shows is a `Scope`: the team's own Terminals, or a
-//! project's (ADR 0003). The app passes it in with every call.
+//! Which Terminals the panel shows is a `Scope`: the active Tab's (ADR 0004),
+//! whatever page it is on. The app passes it in with every call.
 //!
 //! The app calls `sync` after every message. It reconciles what the engine is
 //! told (visible, size, theme) with what is on screen, sending only changes.
@@ -26,6 +26,7 @@ use super::links::Link;
 use super::panel::{self, Axis, Dock, Layout, PanelState, Splits, Toggle, MAX_PANES};
 use super::roster::Roster;
 use crate::db::panel_states::StoredPanel;
+use crate::tabs::TabId;
 use super::{
     active_term_theme, Closing, MouseAction, MouseInput, Scope, SpawnConfig, TerminalId, Terminals,
     WheelInput,
@@ -160,9 +161,6 @@ pub struct TerminalState {
     sidebar: f32,
     /// Docked right: the panel body's laid-out size, once measured.
     body: Option<Size>,
-    /// The page is a removed team's: its panel stays shown (the Terminals have
-    /// no other way in) and can't be hidden or add Terminals.
-    pinned: bool,
     focused: bool,
     window: Size,
     cell: Option<(f32, f32)>,
@@ -220,7 +218,6 @@ impl TerminalState {
             right_inset: 0.0,
             sidebar: panel::SIDEBAR_WIDTH,
             body: None,
-            pinned: false,
             focused: false,
             window: Size::new(1100.0, 700.0),
             cell: None,
@@ -370,8 +367,6 @@ impl TerminalState {
             }
             TerminalMessage::BodySize(size) => self.body = Some(size),
             TerminalMessage::DragEnd => self.drag = None,
-            TerminalMessage::Hide if self.pinned => {}
-            TerminalMessage::New | TerminalMessage::NewIn(_) if self.pinned => {}
             TerminalMessage::Hide => {
                 // `sync` tells the engine they're hidden (`set_visible`).
                 self.panel.visible = false;
@@ -492,6 +487,9 @@ impl TerminalState {
                     Route::CloseTab => {
                         return Task::done(Message::Tab(crate::app::TabMessage::CloseActive))
                     }
+                    Route::NewTab => {
+                        return Task::done(Message::Tab(crate::app::TabMessage::New))
+                    }
                     Route::ReopenTab => {
                         return Task::done(Message::Tab(crate::app::TabMessage::ReopenClosed))
                     }
@@ -528,9 +526,6 @@ impl TerminalState {
     /// Reconcile the engine and the canvas with the current strip and layout.
     /// Cheap when nothing changed: it sends only differences.
     pub fn sync(&mut self, scope: Option<&Scope>) {
-        if self.pinned && scope.is_some() {
-            self.panel.visible = true;
-        }
         if scope.is_none() || !self.panel.visible {
             self.focused = false;
         }
@@ -865,29 +860,23 @@ impl TerminalState {
         }
     }
 
-    /// The records the strip of `scope` lists. A removed team's pinned panel
-    /// lists all of the team's, its projects' included: their project Tabs
-    /// closed with the team, so it is the only way left to reach them.
+    /// The Terminals the panel lists for `scope`: its Tab's.
     fn strip<'a>(&'a self, scope: &'a Scope) -> Vec<&'a super::roster::Record> {
-        if self.pinned && scope.project.is_none() {
-            self.roster.of_team(&scope.team).collect()
-        } else {
-            self.roster.of_scope(scope).collect()
-        }
+        self.roster.of_tab(scope.tab).collect()
     }
 
     fn owned_by(&self, scope: &Scope) -> Vec<TerminalId> {
         self.strip(scope).into_iter().map(|r| r.id).collect()
     }
 
-    /// Where new shells in the strip of `scope` start: the project's folder,
-    /// else the team's, else none (home).
+    /// Where new shells started at `scope` start: the project's folder, else
+    /// the team's, else none (home).
     fn dir_for(&self, scope: &Scope) -> Option<&std::path::PathBuf> {
-        scope
-            .project
-            .as_ref()
-            .and_then(|p| self.project_dirs.get(p))
-            .or_else(|| self.team_dirs.get(&scope.team))
+        self.dir_at(&scope.team, scope.project.as_deref())
+    }
+
+    fn dir_at(&self, team: &str, project: Option<&str>) -> Option<&std::path::PathBuf> {
+        project.and_then(|p| self.project_dirs.get(p)).or_else(|| self.team_dirs.get(team))
     }
 
     /// Strip changes since the last call, for the app to store.
@@ -913,15 +902,16 @@ impl TerminalState {
         self.team_labels = labels;
     }
 
-    /// New shells in the strip of `scope` start in `dir`; running shells
-    /// don't move. A project's folder is its own: clearing it falls back to
-    /// the team's, and setting the team's leaves it alone. Records that were
-    /// started in a strip's old folder follow it, so their next shell
-    /// (Restart, or the next launch) starts in the new one: that includes the
-    /// team's projects that use the team's folder.
+    /// New shells started at `scope` start in `dir`; running shells don't
+    /// move. A project's folder is its own: clearing it falls back to the
+    /// team's, and setting the team's leaves it alone. Records that were
+    /// started in an old folder follow it, so their next shell (Restart, or
+    /// the next launch) starts in the new one, in whichever Tab they are:
+    /// that includes the team's projects that use the team's folder.
     pub fn set_dir(&mut self, scope: &Scope, dir: Option<std::path::PathBuf>) {
-        let scopes = self.roster.scopes_of_team(&scope.team);
-        let before: Vec<Option<std::path::PathBuf>> = scopes.iter().map(|s| self.dir_for(s).cloned()).collect();
+        let starts = self.roster.starts_of_team(&scope.team);
+        let before: Vec<Option<std::path::PathBuf>> =
+            starts.iter().map(|p| self.dir_at(&scope.team, p.as_deref()).cloned()).collect();
         let (dirs, key) = match &scope.project {
             Some(p) => (&mut self.project_dirs, p),
             None => (&mut self.team_dirs, &scope.team),
@@ -930,10 +920,10 @@ impl TerminalState {
             Some(d) => dirs.insert(key.clone(), d),
             None => dirs.remove(key),
         };
-        for (s, old) in scopes.iter().zip(before) {
-            let new = self.dir_for(s).cloned();
+        for (p, old) in starts.iter().zip(before) {
+            let new = self.dir_at(&scope.team, p.as_deref()).cloned();
             if new != old {
-                self.roster.retarget(s, old.as_deref(), new.as_deref());
+                self.roster.retarget(&scope.team, p.as_deref(), old.as_deref(), new.as_deref());
             }
         }
     }
@@ -983,19 +973,19 @@ impl TerminalState {
         self.roster.get(id).map(|r| r.name.clone())
     }
 
-    /// The names of the busy Terminals in one strip, for the Tab-close ask.
-    pub fn busy_names(&self, scope: &Scope) -> Vec<String> {
+    /// The names of the busy Terminals in one Tab, for the Tab-close ask.
+    pub fn busy_names(&self, tab: TabId) -> Vec<String> {
         self.roster
-            .of_scope(scope)
+            .of_tab(tab)
             .filter(|r| self.terminals.is_busy(r.id))
             .map(|r| r.name.clone())
             .collect()
     }
 
-    /// Stop every Terminal in one strip at once, busy ones included: the
-    /// Tab that showed them is closing.
-    pub fn close_scope(&mut self, scope: &Scope) {
-        for id in self.roster.ids_of_scope(scope) {
+    /// Stop every Terminal of one Tab at once, busy ones included: the Tab
+    /// is closing.
+    pub fn close_tab(&mut self, tab: TabId) {
+        for id in self.roster.ids_of_tab(tab) {
             self.close(id);
         }
     }
@@ -1023,31 +1013,18 @@ impl TerminalState {
         self.shown = self.panel.panes;
     }
 
-    /// A click on `team`'s sidebar row has just focused its Tab: show that
-    /// Tab's panel if the team's own strip has an open Terminal (a project's
-    /// don't show there). The keyboard stays with the app.
-    pub fn reveal_for_click(&mut self, team: &str) {
-        let scope = Scope::team(team);
+    /// A click on a sidebar row has just focused `tab`: show its panel if it
+    /// has an open Terminal. The keyboard stays with the app.
+    pub fn reveal_for_click(&mut self, tab: TabId) {
         let open = self
             .roster
-            .of_scope(&scope)
+            .of_tab(tab)
             .filter(|r| r.shell && !self.terminals.is_exited(r.id))
             .count();
         self.panel.visible = panel::visible_after_click(open, self.panel.visible);
     }
 
-    /// The page is a removed team's, whose panel can't be hidden.
-    pub fn set_pinned(&mut self, pinned: bool) {
-        self.pinned = pinned;
-    }
-
-    /// Whether the team has any Terminal, in its own strip or a project's,
-    /// running or stopped.
-    pub fn has_terminals(&self, team: &str) -> bool {
-        self.roster.of_team(team).next().is_some()
-    }
-
-    /// How many of the team's Terminals, its projects' included, have a live shell.
+    /// How many of the team's Terminals, in any Tab, have a live shell.
     pub fn open_count(&self, team: &str) -> usize {
         self.terminals.open_count(team)
     }
@@ -1095,9 +1072,9 @@ impl TerminalState {
         std::mem::take(&mut self.alerts)
     }
 
-    /// The most pressing need among the Terminals of the strip of `scope`.
-    pub fn scope_need(&self, scope: &Scope) -> Option<Need> {
-        attention::strongest(self.roster.of_scope(scope).filter_map(|r| self.attention.get(&r.id).copied()))
+    /// The most pressing need among one Tab's Terminals.
+    pub fn tab_need(&self, tab: TabId) -> Option<Need> {
+        attention::strongest(self.roster.of_tab(tab).filter_map(|r| self.attention.get(&r.id).copied()))
     }
 
     /// The most pressing need among all of a team's Terminals, its projects' included.
@@ -1105,16 +1082,15 @@ impl TerminalState {
         attention::strongest(self.roster.of_team(team).filter_map(|r| self.attention.get(&r.id).copied()))
     }
 
-    /// The strip `id` is in, for the app to open its Tab.
-    pub fn scope_of(&self, id: TerminalId) -> Option<Scope> {
-        let r = self.roster.get(id)?;
-        Some(Scope { team: r.team.clone(), project: r.project.clone() })
+    /// The Tab `id` belongs to, for the app to focus it.
+    pub fn tab_of(&self, id: TerminalId) -> Option<TabId> {
+        self.roster.get(id).map(|r| r.tab)
     }
 
     /// Bring `id` to the person: show the panel, focus the pane showing it
     /// (or put it in the focused pane) and give it the keyboard. A banner
     /// click calls this once its Tab is open. Nothing happens unless the
-    /// strip of `scope` has it.
+    /// Tab of `scope` has it.
     pub fn reveal(&mut self, id: TerminalId, scope: Option<&Scope>) {
         if !scope.is_some_and(|s| self.owned_by(s).contains(&id)) {
             return;
@@ -1239,7 +1215,7 @@ impl TerminalState {
         }
     }
 
-    /// Start a Terminal in the strip of `scope`, in pane `slot`.
+    /// Start a Terminal in the Tab of `scope`, in pane `slot`.
     fn create(&mut self, scope: &Scope, slot: usize) {
         let cwd = self.dir_for(scope).cloned();
         if let Some(id) = self.spawn(&scope.team, cwd.clone(), slot) {
@@ -1267,19 +1243,6 @@ impl TerminalState {
     }
 }
 
-/// The strip the current page shows, before the Tab set exists: a project
-/// page shows the project's, any other team page the team's own. Cross-team
-/// pages have no panel (their Terminals keep running).
-pub fn panel_scope(view: &crate::app::View, selected_team_id: Option<&str>) -> Option<Scope> {
-    use crate::app::View;
-    let team = selected_team_id?;
-    match view {
-        View::MyIssues | View::Inbox | View::Dashboard(_) => None,
-        View::ProjectDetail(project) => Some(Scope::project(team, project.clone())),
-        _ => Some(Scope::team(team)),
-    }
-}
-
 /// The notice for a shell whose folder can't be used: the engine starts it in
 /// home instead (`engine::spawn`). `None` when the folder is fine. A folder in
 /// Documents, Desktop or Downloads can look missing when macOS has not let
@@ -1301,7 +1264,14 @@ mod tests {
     use crate::db::terminal_records::Stored;
 
     fn record(key: &str, team: &str) -> Stored {
-        Stored { key: key.into(), team_id: team.into(), project_id: None, name: key.into(), cwd: None }
+        Stored {
+            key: key.into(),
+            tab_id: Scope::tab_n(1),
+            team_id: team.into(),
+            project_id: None,
+            name: key.into(),
+            cwd: None,
+        }
     }
 
     fn project_record(key: &str, team: &str, project: &str) -> Stored {
@@ -1474,38 +1444,33 @@ mod tests {
     }
 
     #[test]
-    fn a_team_and_each_of_its_projects_list_their_own_terminals() {
+    fn a_tab_lists_its_own_terminals_whatever_team_or_project_it_is_on() {
         let mut t = TerminalState::new();
         t.restore_records(vec![
             record("k1", "a"),
             project_record("k2", "a", "p"),
-            project_record("k3", "a", "q"),
-            record("k4", "b"),
+            record("k3", "b"),
+            Stored { tab_id: Scope::tab_n(2), ..record("k4", "a") },
         ]);
         let keys = |s: &Scope| -> Vec<String> {
             t.owned_by(s).into_iter().filter_map(|id| t.roster.key_of(id)).collect()
         };
-        assert_eq!(keys(&a()), ["k1"]);
-        assert_eq!(keys(&Scope::project("a", "p")), ["k2"]);
-        assert_eq!(keys(&Scope::project("a", "q")), ["k3"]);
-        assert!(t.has_terminals("a"));
+        // The Tab goes from the team's Board to a project, an issue, another team.
+        assert_eq!(keys(&a()), ["k1", "k2", "k3"]);
+        assert_eq!(keys(&Scope::project("a", "q")), ["k1", "k2", "k3"]);
+        assert_eq!(keys(&Scope::team("z")), ["k1", "k2", "k3"]);
+        assert_eq!(keys(&Scope::new(Scope::tab_n(2), "a", None)), ["k4"]);
     }
 
     #[test]
-    fn a_new_terminal_on_a_project_strip_belongs_to_the_project() {
+    fn a_new_terminal_belongs_to_the_tab_and_keeps_where_it_started() {
         let mut t = TerminalState::new();
         let p = Scope::project("a", "p");
         t.roster.add(TerminalId(1), &p, None);
-        assert_eq!(t.owned_by(&p), [TerminalId(1)]);
-        assert!(t.owned_by(&a()).is_empty());
-    }
-
-    #[test]
-    fn a_removed_teams_pinned_panel_lists_its_projects_terminals_too() {
-        let mut t = TerminalState::new();
-        t.restore_records(vec![record("k1", "gone"), project_record("k2", "gone", "p")]);
-        t.set_pinned(true);
-        assert_eq!(t.owned_by(&Scope::team("gone")).len(), 2);
+        assert_eq!(t.owned_by(&a()), [TerminalId(1)], "still the Tab's on the team's own page");
+        let r = t.roster.get(TerminalId(1)).unwrap();
+        assert_eq!((r.team.as_str(), r.project.as_deref()), ("a", Some("p")));
+        assert!(t.owned_by(&Scope::new(Scope::tab_n(2), "a", Some("p".into()))).is_empty());
     }
 
     #[test]
@@ -1513,7 +1478,7 @@ mod tests {
         let mut t = TerminalState::new();
         // Restored and not started: in the strip, but not open.
         t.restore_records(vec![record("k1", "a")]);
-        t.reveal_for_click("a");
+        t.reveal_for_click(Scope::tab_n(1));
         assert!(!t.stored_panel().visible);
     }
 
@@ -1530,8 +1495,8 @@ mod tests {
         // The panel is hidden: the person can't see the prompt.
         t.take_signal(id, &status(ProgramState::Blocked(BlockKind::Permission)));
         let blocked = Some(Need::Blocked(BlockKind::Permission));
-        assert_eq!((t.scope_need(&a()), t.team_need("a")), (blocked, blocked));
-        assert!(t.scope_need(&Scope::project("a", "p")).is_none(), "a project's Tab is not flagged");
+        assert_eq!((t.tab_need(Scope::tab_n(1)), t.team_need("a")), (blocked, blocked));
+        assert!(t.tab_need(Scope::tab_n(2)).is_none(), "another Tab is not flagged");
         let alerts = t.take_alerts();
         assert_eq!(alerts.len(), 1);
         assert_eq!((alerts[0].id, alerts[0].body.as_str()), (id, "Needs your permission"));
@@ -1540,7 +1505,7 @@ mod tests {
         t.sync(Some(&a()));
         assert!(t.stored_panel().visible && t.focused);
         assert_eq!(t.focused_terminal(), Some(id));
-        assert!(t.scope_need(&a()).is_none());
+        assert!(t.tab_need(Scope::tab_n(1)).is_none());
     }
 
     #[test]
@@ -1552,16 +1517,16 @@ mod tests {
         t.reveal(id, Some(&a()));
         t.sync(Some(&a()));
         t.take_signal(id, &status(ProgramState::Done));
-        assert!(t.scope_need(&a()).is_none(), "the person is looking at it");
+        assert!(t.tab_need(Scope::tab_n(1)).is_none(), "the person is looking at it");
         assert!(t.take_alerts().is_empty());
         t.set_window_focused(false);
         t.take_signal(id, &status(ProgramState::Done));
-        assert_eq!(t.scope_need(&a()), Some(Need::Done));
+        assert_eq!(t.tab_need(Scope::tab_n(1)), Some(Need::Done));
         assert_eq!(t.take_alerts().len(), 1);
         // Back to the window: on screen, so seen.
         t.set_window_focused(true);
         t.sync(Some(&a()));
-        assert!(t.scope_need(&a()).is_none());
+        assert!(t.tab_need(Scope::tab_n(1)).is_none());
     }
 
     #[test]
@@ -1576,25 +1541,11 @@ mod tests {
     }
 
     #[test]
-    fn revealing_a_terminal_from_another_strip_does_nothing() {
+    fn revealing_a_terminal_from_another_tab_does_nothing() {
         let mut t = TerminalState::new();
         let id = TerminalId(1);
-        t.roster.add(id, &Scope::team("b"), None);
+        t.roster.add(id, &Scope::new(Scope::tab_n(2), "a", None), None);
         t.reveal(id, Some(&a()));
         assert!(!t.stored_panel().visible);
-    }
-
-    #[test]
-    fn a_pinned_panel_shows_and_cannot_be_hidden_or_grown() {
-        let mut t = TerminalState::new();
-        t.restore_records(vec![record("k1", "gone")]);
-        assert!(t.has_terminals("gone") && !t.has_terminals("other"));
-        t.set_pinned(true);
-        t.sync(Some(&Scope::team("gone")));
-        assert!(t.stored_panel().visible, "shown although it was hidden");
-        let _ = t.update(TerminalMessage::Hide, Some(&Scope::team("gone")));
-        let _ = t.update(TerminalMessage::New, Some(&Scope::team("gone")));
-        assert!(t.stored_panel().visible);
-        assert_eq!(t.roster.ids_of_team("gone").len(), 1, "no new Terminal for a removed team");
     }
 }

@@ -30,6 +30,8 @@ pub enum TabMessage {
     DragMove(f32),
     /// The pointer was released: a click focuses, a drag drops.
     DragEnd,
+    /// Cmd+T: a new Tab on the active Tab's page, right after it.
+    New,
     /// Cmd+Shift+T or the menu: bring back the most recently closed Tab.
     ReopenClosed,
     /// Cmd+Option+Right (1) / Left (-1): focus the next or previous Tab,
@@ -127,6 +129,7 @@ impl App {
                     }
                 }
             }
+            TabMessage::New => return self.open_new_tab(),
             TabMessage::ReopenClosed => return self.reopen_closed_tab(),
             TabMessage::Cycle(delta) => {
                 self.ensure_tab_set();
@@ -166,25 +169,15 @@ impl App {
     /// Close the Tab at `index`. Closing the active Tab (or the last Tab,
     /// which becomes the Home page) restores the Tab that takes over;
     /// closing a background Tab only forgets its parked state, comment draft
-    /// included (ADR 0001). The Tab's own Terminal strip (a team Tab's team
-    /// Terminals, a project Tab's project Terminals) is killed with it; while
-    /// one of them is busy, the Tab asks first unless `confirmed`.
+    /// included (ADR 0001). The Tab's Terminals are killed with it; while one
+    /// of them is busy, the Tab asks first unless `confirmed`.
     fn close_tab(&mut self, index: usize, confirmed: bool) -> Task<Message> {
         self.ensure_tab_set();
         let home = self.home_tab_key();
         let Some(tab) = self.tab_set.as_ref().and_then(|s| s.tabs().get(index)).cloned() else {
             return Task::none();
         };
-        // Terminals are still shared by everyone on the same team or project
-        // strip, so another Tab on this page keeps them alive.
-        let scope = self.tab_set.as_ref().and_then(|s| {
-            let pages = self.tab_pages(s);
-            let scope_of = |i: usize| self.tab_terminal_scope(&s.tabs()[i].key, &pages[i]);
-            let own = scope_of(index)?;
-            let shared = (0..s.tabs().len()).any(|i| i != index && scope_of(i).as_ref() == Some(&own));
-            (!shared).then_some(own)
-        });
-        if !confirmed && scope.as_ref().is_some_and(|s| !self.terminals.busy_names(s).is_empty()) {
+        if !confirmed && !self.terminals.busy_names(tab.id).is_empty() {
             self.modal = super::Modal::TabCloseConfirm(tab.id);
             return Task::none();
         }
@@ -208,9 +201,7 @@ impl App {
         if let Some(draft) = self.parked_tabs.forget(closed.closed.id).and_then(|p| p.comment_draft) {
             self.drop_drafts(&draft.owner_ids());
         }
-        if let Some(scope) = scope {
-            self.terminals.close_scope(&scope);
-        }
+        self.terminals.close_tab(closed.closed.id);
         if closed.closed.id == from.id {
             self.discard_live_composers();
         }
@@ -232,6 +223,24 @@ impl App {
     /// from, on the page it was on. Its parked state went with it, so it
     /// opens fresh there. Tabs since opened again, or whose team, project or
     /// Dashboard is gone, are skipped.
+    /// Cmd+T: open a Tab on the active Tab's current page, next to it. It has
+    /// no parked state, so it starts with no panes and a hidden panel.
+    pub(super) fn open_new_tab(&mut self) -> Task<Message> {
+        self.ensure_tab_set();
+        let Some(key) = self.active_tab_key().cloned() else {
+            return Task::none();
+        };
+        let page = tab_state::stored_page(&key, &self.view, self.open_view.as_ref());
+        let Some(set) = self.tab_set.as_mut() else {
+            return Task::none();
+        };
+        let from = set.active().clone();
+        set.open_new_after_active(key);
+        let to = set.active().clone();
+        self.restored_pages.insert(to.id, page);
+        self.apply_switch(Switch::Moved { from, to })
+    }
+
     fn reopen_closed_tab(&mut self) -> Task<Message> {
         self.ensure_tab_set();
         while let Some(closed) = self.closed_tabs.pop() {
@@ -254,24 +263,6 @@ impl App {
         Task::none()
     }
 
-    /// `tab_terminal_scope` for the open Tab `id`.
-    pub(super) fn tab_terminal_scope_of(&self, id: TabId) -> Option<crate::terminal::Scope> {
-        let set = self.tab_set.as_ref()?;
-        let index = set.index_of(id)?;
-        self.tab_terminal_scope(&set.tabs()[index].key, &self.tab_pages(set)[index])
-    }
-
-    /// The Terminal strip that belongs to a Tab on `key` and `page`, the one
-    /// closing it kills: a team's strip, or the project's while the Tab is on
-    /// a project. Cross-team Tabs have none. (JRST-562 gives Tabs their own.)
-    pub(super) fn tab_terminal_scope(&self, key: &TabKey, page: &Page) -> Option<crate::terminal::Scope> {
-        let project = match page {
-            Page::Project(id) => Some(id.as_str()),
-            _ => None,
-        };
-        tab_state::panel_scope(key, project)
-    }
-
     /// Leave the open issue for `view`, the page it was opened from, on
     /// `team` (the Tab may have moved to the issue's team since). One level:
     /// opening issue B from issue A comes back here, not to A.
@@ -291,59 +282,45 @@ impl App {
         self.restore_scroll()
     }
 
-    /// Close the Tabs whose team, project or Dashboard a pull removed. An
-    /// archived team still exists, so it keeps its Tab. Run after the mirror
-    /// is reloaded. When the active Tab goes, a neighbour (or the Home page)
-    /// takes over and its parked state is restored.
+    /// Handle the Tabs whose team, project or Dashboard a pull removed. A
+    /// team's Tab goes to the Home page and keeps its Terminals (ADR 0004); a
+    /// project's or Dashboard's closes, Terminals included. An archived team
+    /// still exists, so it keeps its Tab. Run after the mirror is reloaded.
+    /// When the active Tab goes, a neighbour (or the Home page) takes over
+    /// and its parked state is restored.
     pub(super) fn close_removed_tabs(&mut self) -> Task<Message> {
         let home = self.home_tab_key();
         let Some(set) = self.tab_set.as_mut() else {
             return Task::none();
         };
-        let (teams, dashboards, terminals) = (&self.teams, &self.dashboards, &self.terminals);
-        let pruned = set.prune(
-            |key| tab_subject_exists(teams, dashboards, key),
-            // A removed team with Terminals keeps its Tab (JRST-421).
-            |key| tab_state::keeps_removed_team(key, |team| terminals.has_terminals(team)),
-            &home,
-        );
+        let (teams, dashboards) = (&self.teams, &self.dashboards);
+        let exists = |key: &TabKey| tab_subject_exists(teams, dashboards, key);
+        let active_before = set.active_id();
+        let rehomed = set.send_removed_teams_home(exists, &home);
+        let pruned = set.prune(exists, &home);
         let active = set.active().clone();
+        for id in &rehomed {
+            // The Tab is on the Home page now: what it parked for the removed
+            // team's page isn't its own any more. Its panel stays.
+            self.restored_pages.remove(id);
+            if let Some(draft) = self.parked_tabs.forget(*id).and_then(|p| p.comment_draft) {
+                self.drop_drafts(&draft.owner_ids());
+            }
+        }
         for tab in &pruned.closed {
+            self.terminals.close_tab(tab.id);
             if let Some(draft) = self.parked_tabs.forget(tab.id).and_then(|p| p.comment_draft) {
                 self.drop_drafts(&draft.owner_ids());
             }
         }
         let mut task = Task::none();
-        if pruned.active_changed {
+        if pruned.active_changed || rehomed.contains(&active_before) {
             // The removed Tab's live state goes with it; edits can't commit to a
             // row that no longer exists.
             self.discard_live_composers();
             task = self.restore_tab(&active);
         }
-        self.hold_removed_team_tab();
         task
-    }
-
-    /// Whether the active Tab is a team's that is no longer in the local
-    /// mirror, kept for its Terminals. It shows a notice and the panel only.
-    pub(super) fn removed_team_tab(&self) -> bool {
-        matches!(self.active_tab_key(), Some(TabKey::Team(id)) if !self.teams.iter().any(|t| t.id == *id))
-    }
-
-    /// A kept removed team's Tab stays on that team: `leave_deleted_teams`
-    /// and `reload_data` pick another team when the selected one goes, which
-    /// would put that team's data under this Tab.
-    fn hold_removed_team_tab(&mut self) {
-        let Some(TabKey::Team(id)) = self.active_tab_key().cloned() else {
-            return;
-        };
-        if self.removed_team_tab() {
-            self.selected_team_id = Some(id);
-            self.view = View::Board;
-            self.open_view = None;
-            self.issue_detail = None;
-            self.reload_data();
-        }
     }
 
     /// The Tab the Home page opens, or `None` when it doesn't resolve.
@@ -452,18 +429,6 @@ impl App {
         }
     }
 
-    /// Focus (or open) a team's Tab. Not navigation (that stays in the active
-    /// Tab): only revealing a Terminal's Tab uses it, until JRST-562 gives
-    /// Terminals a Tab. The task scrolls the restored Tab's views into place.
-    pub(super) fn focus_team_tab(&mut self, team_id: &str) -> Task<Message> {
-        self.ensure_tab_set();
-        if let Some(set) = self.tab_set.as_mut() {
-            let switch = tab_state::focus_team(set, team_id);
-            return self.apply_switch(switch);
-        }
-        Task::none()
-    }
-
     /// Navigation stays in the active Tab (ADR 0004), and the Tab follows
     /// where it went: after any message, a Tab that ended up on another team
     /// or a cross-team page takes that page as its key (same id, position,
@@ -487,25 +452,6 @@ impl App {
         if let Some(set) = self.tab_set.as_mut() {
             set.set_key(id, key);
         }
-    }
-
-    /// Open a new Tab on the selected team's Board and make it active: the
-    /// explicit entry ("Open in new Tab", Cmd+click). The caller navigates
-    /// the new Tab to wherever it was asked to go.
-    pub(super) fn open_new_tab(&mut self) -> Task<Message> {
-        self.ensure_tab_set();
-        let team = self
-            .selected_team_id
-            .clone()
-            .filter(|id| self.teams.iter().any(|t| t.id == *id))
-            .or_else(|| super::default_team_id(&self.teams));
-        let (Some(team), Some(set)) = (team, self.tab_set.as_mut()) else {
-            return Task::none();
-        };
-        let from = set.active().clone();
-        set.open_new(TabKey::Team(team));
-        let to = set.active().clone();
-        self.apply_switch(Switch::Moved { from, to })
     }
 
     /// What a click on `message` would open, when Cmd is held: the
@@ -564,22 +510,21 @@ impl App {
         }
     }
 
-    /// The Terminal strip the active Tab shows (ADR 0003): a team Tab's
-    /// team's own, or a project's while its page is open there. A cross-team
-    /// Tab shows none, whatever page it is on (an issue opened there from
-    /// another team included). Before the Tab set exists, the page decides.
-    /// JRST-562 replaces this with the Tab's own Terminals.
+    /// The panel the active Tab shows (ADR 0004): its own Terminals, on every
+    /// page of the Tab, so moving between pages never changes them. The page
+    /// only decides what a new Terminal gets: where it starts and its name.
+    /// A cross-team Tab shows none for now, whatever page it is on (an issue
+    /// opened there from another team included). `None` too before the Tab
+    /// set exists.
     pub(super) fn panel_scope(&self) -> Option<crate::terminal::Scope> {
-        match self.active_tab_key() {
-            Some(key) => {
-                let viewed_project = match &self.view {
-                    View::ProjectDetail(id) => Some(id.as_str()),
-                    _ => None,
-                };
-                tab_state::panel_scope(key, viewed_project)
-            }
-            None => crate::terminal::panel_scope(&self.view, self.selected_team_id.as_deref()),
+        let set = self.tab_set.as_ref()?;
+        let key = set.active_key();
+        let mut scope = tab_state::panel_scope(set.active_id(), key)?;
+        // A Tab on a project's page starts its Terminals in the project's folder.
+        if let View::ProjectDetail(project) = &self.view {
+            scope.project.get_or_insert_with(|| project.clone());
         }
+        Some(scope)
     }
 
     /// The active Tab's key, once the set exists.
@@ -588,7 +533,6 @@ impl App {
     }
 
     /// The active Tab's id, once the set exists.
-    #[allow(dead_code)] // for JRST-560..562
     pub(super) fn active_tab_id(&self) -> Option<TabId> {
         self.tab_set.as_ref().map(|set| set.active_id())
     }
@@ -975,20 +919,16 @@ impl App {
             .map_or((0, 0), |s| (s.active_index(), s.tabs().len()))
     }
 
-    /// Per Tab in bar order, what the Terminals of its own strip wait on
+    /// Per Tab in bar order, what its Terminals wait on
     /// the person for. The active Tab shows none for the Terminals on screen
     /// (they lose theirs at `sync`).
     pub(super) fn tab_needs(&self) -> Vec<Option<crate::terminal::Need>> {
         let Some(set) = &self.tab_set else {
             return Vec::new();
         };
-        let pages = self.tab_pages(set);
         set.tabs()
             .iter()
-            .zip(&pages)
-            .map(|(tab, page)| {
-                self.tab_terminal_scope(&tab.key, page).and_then(|s| self.terminals.scope_need(&s))
-            })
+            .map(|tab| self.terminals.tab_need(tab.id))
             .collect()
     }
 
@@ -1058,77 +998,6 @@ impl App {
                     self.tab_projects.insert(id, (p.name, p.team_id));
                 }
             }
-        }
-    }
-}
-
-/// Whether a removed team's Tab refuses this message. That Tab keeps only the
-/// team's Terminals; its board is gone, so anything that creates, edits or
-/// moves an issue or project, or steps through the board, would act on a team
-/// that no longer exists (and could enqueue a write for it). Panel keys,
-/// Terminal messages, Tab switching and a plain sync are untouched.
-pub(super) fn blocked_on_removed_team(message: &Message) -> bool {
-    matches!(
-        message,
-        Message::CreateIssue
-            | Message::CreateSubIssue(_)
-            | Message::EditFocusedIssue
-            | Message::ConfirmDeleteFocusedIssue
-            | Message::MoveIssueNextLane
-            | Message::MoveIssuePrevLane
-            | Message::MoveFocusedIssueToTeam
-            | Message::SetFocusedPriority(_)
-            | Message::FocusNextIssue
-            | Message::FocusPrevIssue
-            | Message::FocusNextLane
-            | Message::FocusPrevLane
-            | Message::ToggleViewMode
-            | Message::ToggleFocusedSection
-            | Message::CreateProject
-            | Message::NewRecurringIssue
-            | Message::OpenLabels
-            | Message::OpenPropertyPicker(_)
-            | Message::PropertyPickerChoose(_)
-            | Message::PropertyPickerSubmit
-    )
-}
-
-#[cfg(test)]
-mod removed_team_guard {
-    use super::*;
-    use crate::terminal::TerminalMessage;
-
-    #[test]
-    fn board_and_issue_actions_are_blocked_on_a_removed_teams_tab() {
-        for m in [
-            Message::CreateIssue,
-            Message::EditFocusedIssue,
-            Message::ConfirmDeleteFocusedIssue,
-            Message::MoveIssueNextLane,
-            Message::MoveIssuePrevLane,
-            Message::MoveFocusedIssueToTeam,
-            Message::SetFocusedPriority(2),
-            Message::FocusNextIssue,
-            Message::FocusPrevLane,
-            Message::CreateProject,
-        ] {
-            assert!(blocked_on_removed_team(&m), "{m:?}");
-        }
-    }
-
-    #[test]
-    fn terminal_actions_tab_switching_and_sync_still_work() {
-        for m in [
-            Message::Terminal(TerminalMessage::New),
-            Message::Terminal(TerminalMessage::ToggleFocus),
-            Message::Terminal(TerminalMessage::Close(crate::terminal::TerminalId(1))),
-            Message::Tab(TabMessage::Focus(0)),
-            Message::Tab(TabMessage::Close(0)),
-            Message::SyncNow,
-            Message::OpenCommandPalette,
-            Message::CloseModal,
-        ] {
-            assert!(!blocked_on_removed_team(&m), "{m:?}");
         }
     }
 }
