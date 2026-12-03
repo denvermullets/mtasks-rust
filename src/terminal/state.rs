@@ -641,12 +641,8 @@ impl TerminalState {
                 if let Some(scope) = scope {
                     self.panel.visible = true;
                     self.focused = true;
-                    // A new Terminal is a group of its own (VS Code), unless
-                    // the group showing has an empty pane for it.
-                    if self.panel.is_full() {
-                        self.panel.show_new_group();
-                        self.reshow_panes();
-                    }
+                    // It takes the first empty Pane, else the focused one (the
+                    // Terminal there goes back to the strip on its own).
                     let slot = self.panel.slot_for_new();
                     self.create(scope, slot);
                 }
@@ -1493,7 +1489,7 @@ impl TerminalState {
     /// Move `id` from another Tab into the Tab of `scope` (JRST-565). The
     /// Terminal stays Open: only its owner changes, so its name, folder,
     /// scrollback and program stay. It opens in the first empty pane, else
-    /// the focused one. The Tab it left removes its Pane (siblings grow) the next
+    /// the focused one, its Terminal going back to the strip on its own. The Tab it left removes its Pane (siblings grow) the next
     /// time that panel is shown (`reconcile` collapses it). Returns whether it
     /// moved.
     pub fn move_into(&mut self, id: TerminalId, scope: &Scope) -> bool {
@@ -1501,15 +1497,12 @@ impl TerminalState {
             return false;
         }
         self.renaming = None;
-        if self.panel.is_full() {
-            // No empty pane: it shows as a group of its own.
-            self.panel.show_new_group();
-            self.reshow_panes();
-        }
-        let slot = self.panel.slot_for_new();
         self.panel.visible = true;
-        self.focus_slot(slot);
-        self.place(slot, id);
+        // The first empty Pane, else the focused one; the Terminal there goes
+        // back to the strip on its own.
+        let placed = self.panel.place_new(id);
+        self.shown = self.panel.slots();
+        self.panes[placed.pane].reset();
         self.focused = true;
         self.attention.remove(&id);
         true
@@ -2361,6 +2354,40 @@ mod tests {
         assert_eq!(t.panel.slots()[..2], [Some(k3), Some(k2)]);
         assert!(!t.panel.slots().contains(&Some(k1)));
         assert_eq!(t.owned_by(&a()).len(), 3, "k1 stays open");
+    }
+
+    #[test]
+    fn a_new_terminal_with_every_pane_filled_takes_the_focused_pane() {
+        let mut t = grid_of_four();
+        let _ = t.update(TerminalMessage::CyclePane(1), Some(&a()));
+        let displaced = t.focused_terminal().unwrap();
+        let _ = t.update(TerminalMessage::New, Some(&a()));
+        let new = t.focused_terminal().unwrap();
+        assert_ne!(new, displaced);
+        assert_eq!((t.panel.pane_count(), t.panel.focused_pane), (4, 1), "same split, same focus");
+        assert!(t.panel.groups.is_empty(), "the split is not parked");
+        assert!(!t.panel.slots().contains(&Some(displaced)));
+        assert!(t.owned_by(&a()).contains(&displaced), "the displaced one is back in the strip on its own");
+        assert_eq!(t.owned_by(&a()).len(), 5);
+    }
+
+    #[test]
+    fn a_moved_in_terminal_with_every_pane_filled_takes_the_focused_pane() {
+        let mut t = grid_of_four();
+        t.restore_records(vec![record("k1", "a"), record("k2", "a"), record("k3", "a"), record("k4", "a"),
+            Stored { tab_id: Scope::tab_n(2), ..record("k5", "a") }]);
+        t.restore_panel(&panel("grid", [Some("k1"), Some("k2"), Some("k3"), Some("k4")]));
+        t.sync(Some(&a()));
+        let _ = t.update(TerminalMessage::CyclePane(1), Some(&a()));
+        let _ = t.update(TerminalMessage::CyclePane(1), Some(&a()));
+        let displaced = t.focused_terminal().unwrap();
+        let k5 = t.roster.id_of_key("k5").unwrap();
+        assert!(t.move_into(k5, &a()));
+        assert_eq!((t.panel.pane_count(), t.panel.focused_pane), (4, 2));
+        assert_eq!(t.panel.focused_terminal(), Some(k5));
+        assert!(t.panel.groups.is_empty());
+        assert!(!t.panel.slots().contains(&Some(displaced)));
+        assert!(t.owned_by(&a()).contains(&displaced));
     }
 
     #[test]

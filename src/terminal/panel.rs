@@ -344,6 +344,7 @@ impl PanelState {
 
     /// One pane showing `id` (or nothing, for a new Terminal to fill). The
     /// split showing is parked first.
+    #[cfg(test)]
     pub fn show_new_group(&mut self) {
         self.park_shown();
         self.show_alone(None);
@@ -440,6 +441,14 @@ impl PanelState {
             .iter()
             .position(Option::is_none)
             .unwrap_or_else(|| self.focused_pane.min(self.pane_count() - 1))
+    }
+
+    /// Show `id` in the first empty Pane, else the focused one, and focus that
+    /// Pane. The Terminal it displaces is in no Pane afterwards.
+    pub fn place_new(&mut self, id: TerminalId) -> super::pane_tree::Placement {
+        let placed = self.tree.place_new(id, self.focused_pane);
+        self.focused_pane = placed.pane;
+        placed
     }
 
     /// Whether every pane holds a Terminal (a new one would displace one).
