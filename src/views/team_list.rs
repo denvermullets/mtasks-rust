@@ -162,17 +162,26 @@ pub fn view<'a>(state: SidebarState<'a>) -> Element<'a, Message> {
         read_only,
     };
     let layout = sidebar_layout(teams, sidebar, show_archived);
+    let mut prev_collapsed_group = false;
     for section in &layout.sections {
         let toggle = std::mem::take(&mut archived_toggle)
             .then(|| archived_toggle_button(show_archived));
         // Breathing room between sections, like the web's `p-2 mt-1` blocks.
-        col = col.push(iced::widget::space::vertical().height(SECTION_GAP));
+        // A run of collapsed groups stacks tight: their headers' own padding
+        // is enough to separate them.
+        let is_group = matches!(section.kind, SectionKind::Group { .. });
+        if !(prev_collapsed_group && is_group) {
+            col = col.push(iced::widget::space::vertical().height(SECTION_GAP));
+        }
         let collapsed = match &section.kind {
             SectionKind::Group { id, name, collapsed } => {
-                col = col.push(group_header(id, name, *collapsed, toggle));
+                let tight = prev_collapsed_group;
+                col = col.push(group_header(id, name, *collapsed, tight, toggle));
+                prev_collapsed_group = *collapsed;
                 *collapsed
             }
             kind => {
+                prev_collapsed_group = false;
                 let label = match kind {
                     SectionKind::Owned => "Teams you own",
                     SectionKind::Joined => "Teams you've joined",
@@ -580,11 +589,14 @@ fn bare_button_style(_theme: &Theme, _status: button::Status) -> button::Style {
 }
 
 /// A group's header: muted chevron and name; clicking toggles its collapsed
-/// state locally. The archived toggle rides on the first header.
+/// state locally. The archived toggle rides on the first header. `tight`
+/// (the group above is collapsed) trims the top padding so a run of
+/// collapsed groups stacks like team rows.
 fn group_header<'a>(
     id: &str,
     name: &str,
     collapsed: bool,
+    tight: bool,
     toggle: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let label = row![
@@ -601,7 +613,12 @@ fn group_header<'a>(
         .push(
             button(label)
                 .on_press(Message::ToggleSidebarGroup(id.to_string()))
-                .padding([10, 14])
+                .padding(iced::Padding {
+                    top: if tight { 2.0 } else { 10.0 },
+                    right: 14.0,
+                    bottom: 10.0,
+                    left: 14.0,
+                })
                 .style(plain_row_style),
         )
         .push(toggle.is_some().then(iced::widget::space::horizontal))
