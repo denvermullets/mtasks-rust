@@ -1079,6 +1079,97 @@ mod tests {
         assert_eq!((p.pane_count(), p.slots()), (1, [Some(a), None, None, None]));
     }
 
+    /// An L: `a` on one side (weight 3), `b` over `c` on the other (weight 1).
+    fn l_tree(a: TerminalId, b: TerminalId, c: TerminalId) -> PaneTree {
+        use super::super::pane_tree::Child;
+        let pane = |id| Child { weight: 1.0, node: PaneNode::filled(id) };
+        PaneTree {
+            root: PaneNode::Split {
+                axis: SplitAxis::Along,
+                children: vec![
+                    Child { weight: 3.0, node: PaneNode::filled(a) },
+                    Child {
+                        weight: 1.0,
+                        node: PaneNode::Split { axis: SplitAxis::Across, children: vec![pane(b), pane(c)] },
+                    },
+                ],
+            },
+        }
+    }
+
+    #[test]
+    fn a_parked_l_comes_back_with_its_weights_and_focus() {
+        let (a, b, c) = ids();
+        let (d, e) = (TerminalId(4), TerminalId(5));
+        let mut p = PanelState { tree: l_tree(a, b, c), focused_pane: 2, ..PanelState::default() };
+        let before = p.tree.clone();
+        p.show(d); // parks the L
+        p.tree = split(d, e).tree;
+        p.focused_pane = 1;
+        p.show(a); // parks d|e, brings the L back focused on a
+        assert_eq!(p.tree, before, "same arrangement and weights");
+        assert_eq!(p.focused_pane, 0);
+        p.show(c);
+        assert_eq!(p.focused_pane, 2);
+        assert_eq!(p.groups.len(), 1);
+    }
+
+    #[test]
+    fn a_parked_group_collapses_as_members_leave_then_dissolves() {
+        let (a, b, c) = ids();
+        let d = TerminalId(4);
+        let mut p = PanelState { tree: l_tree(a, b, c), ..PanelState::default() };
+        p.show(d);
+        p.tidy_groups(|id| id != b);
+        assert_eq!(p.groups.len(), 1);
+        assert_eq!(p.groups[0].tree.panes(), vec![Some(a), Some(c)], "b's Pane collapsed away");
+        assert_eq!(p.groups[0].tree.pane_count(), 2);
+        p.tidy_groups(|id| id != a);
+        assert!(p.groups.is_empty(), "one member left: a chip");
+        let strip = p.strip_groups(&[a, c, d]);
+        assert_eq!(strip.iter().map(|g| g.members.len()).collect::<Vec<_>>(), vec![1, 1, 1]);
+    }
+
+    #[test]
+    fn old_format_groups_load_converted_and_save_as_trees() {
+        let (a, b, c) = ids();
+        let old = StoredGroup {
+            layout: "columns".into(),
+            panes: [Some("key2".into()), Some("key3".into()), None, None],
+            focused_pane: 1,
+            ..StoredGroup::default()
+        };
+        let stored = StoredPanel {
+            visible: true,
+            layout: "single".into(),
+            panes: [Some("key1".into()), None, None, None],
+            groups: vec![old],
+            ..StoredPanel::default()
+        };
+        let p = load(&stored);
+        assert_eq!(p.groups.len(), 1);
+        assert_eq!((p.groups[0].tree.panes(), p.groups[0].focused), (vec![Some(b), Some(c)], 1));
+        let saved = p.to_stored(key_of);
+        assert!(saved.groups[0].tree.is_some() && saved.groups[0].focused == Some(1));
+        assert_eq!(load(&saved), p);
+        let _ = a;
+    }
+
+    #[test]
+    fn group_trees_round_trip_through_the_database_without_syncing() {
+        let (a, b, c) = ids();
+        let d = TerminalId(4);
+        let mut p = PanelState { tree: l_tree(a, b, c), focused_pane: 1, ..PanelState::default() };
+        p.show(d);
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        crate::db::panel_states::save(&conn, &[(None, p.to_stored(key_of))]).unwrap();
+        let rows = crate::db::panel_states::load(&conn).unwrap();
+        assert_eq!(load(&rows[0].1), p);
+        let queued: i64 = conn.query_row("SELECT COUNT(*) FROM sync_queue", [], |r| r.get(0)).unwrap();
+        assert_eq!(queued, 0);
+    }
+
     #[test]
     fn a_split_is_one_strip_entry_and_lone_terminals_are_one_each() {
         let (a, b, c) = ids();

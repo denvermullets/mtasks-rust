@@ -44,6 +44,15 @@ pub enum PaletteNav {
     /// Switch the project page between always-stacked cards and side by side
     /// when roomy (`Message::ToggleProjectCardsStacked`).
     ToggleProjectCardsStacked,
+    /// Split the focused Pane (`TerminalMessage::Split`), as the strip's
+    /// split button does.
+    SplitTerminal,
+    /// Back to one Pane (`TerminalMessage::Unsplit`), as the strip menu's
+    /// "Unsplit" does.
+    UnsplitTerminal,
+    /// A centre drop of this Terminal on the focused Pane
+    /// (`TerminalMessage::ShowOnFocusedPane`).
+    ShowTerminalHere(crate::terminal::TerminalId),
     /// Dock the Terminal panel on this edge (`Message::SetTerminalDock`).
     SetTerminalDock(crate::window_arrangement::Dock),
     /// Focus the open Tab at this position (`TabMessage::Focus`).
@@ -96,6 +105,9 @@ impl PaletteNav {
             | PaletteNav::ToggleProperties
             | PaletteNav::ToggleProjectCardsStacked
             | PaletteNav::SetTerminalDock(_)
+            | PaletteNav::SplitTerminal
+            | PaletteNav::UnsplitTerminal
+            | PaletteNav::ShowTerminalHere(_)
             | PaletteNav::Settings
             | PaletteNav::WhatsNew
             | PaletteNav::ToggleSidebar
@@ -170,6 +182,11 @@ pub struct PaletteData {
     pub terminal_focus: TerminalFocus,
     /// The Terminal panel is on screen, so it can be hidden.
     pub terminal_panel_showing: bool,
+    /// Panes in the showing panel, empty ones included (0 while it is hidden).
+    pub terminal_pane_count: usize,
+    /// This Tab's Terminals (name, in strip order) the focused Pane isn't
+    /// showing; empty while the panel is hidden.
+    pub other_terminals: Vec<(crate::terminal::TerminalId, String)>,
     /// The project page stacks its cards at every width.
     pub project_cards_stacked: bool,
     /// Where the Terminal panel is docked.
@@ -348,6 +365,37 @@ fn push_commands(needle: &str, data: &PaletteData, rows: &mut Vec<PaletteRow>) {
                     primary: name.to_string(),
                     secondary: "Every Tab's panel moves".to_string(),
                     nav: PaletteNav::SetTerminalDock(edge),
+                });
+            }
+        }
+    }
+    if data.terminal_panel_showing
+        && data.terminal_pane_count < crate::terminal::pane_tree::MAX_PANES
+        && name_matches(needle, "Split Terminal")
+    {
+        rows.push(PaletteRow {
+            primary: "Split Terminal".to_string(),
+            secondary: "Split the focused pane along its longer side".to_string(),
+            nav: PaletteNav::SplitTerminal,
+        });
+    }
+    if data.terminal_panel_showing && data.terminal_pane_count > 1 && name_matches(needle, "Unsplit") {
+        rows.push(PaletteRow {
+            primary: "Unsplit".to_string(),
+            secondary: "One pane; the other Terminals stay open".to_string(),
+            nav: PaletteNav::UnsplitTerminal,
+        });
+    }
+    // Typed for, not listed by default, so the empty palette doesn't fill
+    // up with Terminal names.
+    if data.terminal_panel_showing && !needle.is_empty() {
+        for (id, terminal) in &data.other_terminals {
+            let name = format!("Show {terminal} here");
+            if name_matches(needle, &name) {
+                rows.push(PaletteRow {
+                    primary: name,
+                    secondary: "Swap, or replace the focused pane's Terminal".to_string(),
+                    nav: PaletteNav::ShowTerminalHere(*id),
                 });
             }
         }
@@ -1009,6 +1057,59 @@ mod tests {
         // Unfiltered, the commands are listed too.
         let all = palette_results("", &with(TerminalFocus::App));
         assert!(all.iter().any(|r| r.nav == PaletteNav::FocusTerminal));
+    }
+
+    #[test]
+    fn split_terminal_is_offered_only_while_showing_with_room() {
+        let split = |terminal_panel_showing, terminal_pane_count| {
+            let d = PaletteData { terminal_panel_showing, terminal_pane_count, ..PaletteData::default() };
+            palette_results("split", &d).into_iter().any(|r| r.nav == PaletteNav::SplitTerminal)
+        };
+        assert!(split(true, 1));
+        assert!(split(true, 3));
+        assert!(!split(true, 4));
+        assert!(!split(false, 1));
+        // Listed in the empty palette too.
+        let d = PaletteData { terminal_panel_showing: true, terminal_pane_count: 1, ..PaletteData::default() };
+        assert!(palette_results("", &d).iter().any(|r| r.nav == PaletteNav::SplitTerminal));
+    }
+
+    #[test]
+    fn unsplit_is_offered_only_while_showing_more_than_one_pane() {
+        let unsplit = |terminal_panel_showing, terminal_pane_count| {
+            let d = PaletteData { terminal_panel_showing, terminal_pane_count, ..PaletteData::default() };
+            palette_results("unsplit", &d).into_iter().find(|r| r.nav == PaletteNav::UnsplitTerminal)
+        };
+        assert!(unsplit(true, 1).is_none());
+        assert!(unsplit(false, 2).is_none());
+        let row = unsplit(true, 2).expect("offered with two panes");
+        assert_eq!(row.secondary, "One pane; the other Terminals stay open");
+        assert!(unsplit(true, 4).is_some());
+    }
+
+    #[test]
+    fn show_here_rows_are_typed_only_and_skip_the_focused_panes_terminal() {
+        use crate::terminal::TerminalId;
+        let d = PaletteData {
+            terminal_panel_showing: true,
+            // The caller has already left the focused Pane's Terminal out.
+            other_terminals: vec![(TerminalId(2), "build".into()), (TerminalId(3), "server".into())],
+            ..PaletteData::default()
+        };
+        let shows = |q: &str, d: &PaletteData| -> Vec<PaletteNav> {
+            palette_results(q, d)
+                .into_iter()
+                .map(|r| r.nav)
+                .filter(|n| matches!(n, PaletteNav::ShowTerminalHere(_)))
+                .collect()
+        };
+        assert!(shows("", &d).is_empty(), "absent from the empty query");
+        assert_eq!(shows("show", &d).len(), 2);
+        assert_eq!(shows("serv", &d), vec![PaletteNav::ShowTerminalHere(TerminalId(3))]);
+        let row = &palette_results("build", &d)[0];
+        assert_eq!(row.primary, "Show build here");
+        let hidden = PaletteData { terminal_panel_showing: false, ..d };
+        assert!(shows("show", &hidden).is_empty());
     }
 
     #[test]

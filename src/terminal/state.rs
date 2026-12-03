@@ -125,6 +125,10 @@ pub enum TerminalMessage {
     /// The strip's split button: one more pane (one becomes two, two become
     /// four) with a new Terminal in it, as VS Code's split does.
     Split,
+    /// The palette's "Show ‹Terminal› here": a centre drop of this Terminal
+    /// on the focused pane (JRST-600). Unify with the chip-drop path
+    /// (`apply_drop`) once both are on one branch.
+    ShowOnFocusedPane(TerminalId),
     /// The strip menu's "Unsplit": back to one pane showing the focused
     /// Terminal. The others stay open in the strip.
     Unsplit,
@@ -671,6 +675,11 @@ impl TerminalState {
                     self.focused = true;
                 }
             }
+            TerminalMessage::ShowOnFocusedPane(id) => {
+                if scope.is_some_and(|s| self.owned_by(s).contains(&id)) {
+                    self.drop_on_focused_centre(id);
+                }
+            }
             TerminalMessage::ToggleMoveMenu => self.move_menu = !self.move_menu,
             TerminalMessage::MoveHere(id) => {
                 self.move_menu = false;
@@ -966,6 +975,37 @@ impl TerminalState {
     /// The panel is on screen for this page.
     pub fn panel_showing(&self, scope: Option<&Scope>) -> bool {
         scope.is_some() && self.panel.visible
+    }
+
+    /// This Tab's Terminals (name, in strip order) that the focused pane
+    /// isn't showing, for the palette's "Show ‹Terminal› here". Empty when
+    /// the panel isn't showing.
+    pub fn palette_terminals(&self, scope: Option<&Scope>) -> Vec<(TerminalId, String)> {
+        let Some(scope) = scope.filter(|s| self.panel_showing(Some(s))) else { return Vec::new() };
+        let focused = self.panel.focused_terminal();
+        self.strip(scope).into_iter().filter(|r| Some(r.id) != focused).map(|r| (r.id, r.name.clone())).collect()
+    }
+
+    /// Centre drop of `x` on the focused pane: a swap when `x` shows in
+    /// another pane, else it replaces the focused pane's Terminal (or fills
+    /// an empty pane). The displaced Terminal goes on its own; `x` leaves any
+    /// parked group.
+    fn drop_on_focused_centre(&mut self, x: TerminalId) {
+        let target = self.panel.focused_pane;
+        if self.panel.tree.drop_on_centre(x, target).is_err() {
+            return;
+        }
+        self.panel.leave_groups(x);
+        self.renaming = None;
+        self.reshow_panes();
+        self.sent_size.clear();
+        self.focused = true;
+    }
+
+    /// Panes in the showing panel for this page, empty ones included; 0 when
+    /// the panel isn't showing.
+    pub fn palette_pane_count(&self, scope: Option<&Scope>) -> usize {
+        if self.panel_showing(scope) { self.panel.pane_count() } else { 0 }
     }
 
     /// The panel for the current strip, if it is showing.
@@ -2293,6 +2333,53 @@ mod tests {
         assert_eq!(t.panel.pane_count(), 1);
         assert_eq!(t.roster.key_of(t.focused_terminal().unwrap()).as_deref(), Some("k3"));
         assert_eq!(t.owned_by(&a()).len(), 4);
+    }
+
+    /// k1, k2 in two columns, k3 on its own; the focus on k1.
+    fn two_columns_and_a_spare() -> TerminalState {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a"), record("k2", "a"), record("k3", "a")]);
+        t.restore_panel(&panel("columns", [Some("k1"), Some("k2"), None, None]));
+        t.sync(Some(&a()));
+        t
+    }
+
+    #[test]
+    fn show_here_replaces_the_focused_pane_and_leaves_the_displaced_on_its_own() {
+        let mut t = two_columns_and_a_spare();
+        let id = |t: &TerminalState, k: &str| t.roster.id_of_key(k).unwrap();
+        let (k1, k2, k3) = (id(&t, "k1"), id(&t, "k2"), id(&t, "k3"));
+        let names: Vec<_> = t.palette_terminals(Some(&a())).into_iter().map(|(i, _)| i).collect();
+        assert_eq!(names, vec![k2, k3], "everything but the focused pane's Terminal");
+        let _ = t.update(TerminalMessage::ShowOnFocusedPane(k3), Some(&a()));
+        assert_eq!(t.panel.slots()[..2], [Some(k3), Some(k2)]);
+        assert!(!t.panel.slots().contains(&Some(k1)));
+        assert_eq!(t.owned_by(&a()).len(), 3, "k1 stays open");
+    }
+
+    #[test]
+    fn show_here_swaps_a_terminal_showing_in_another_pane() {
+        let mut t = two_columns_and_a_spare();
+        let id = |t: &TerminalState, k: &str| t.roster.id_of_key(k).unwrap();
+        let (k1, k2) = (id(&t, "k1"), id(&t, "k2"));
+        let _ = t.update(TerminalMessage::ShowOnFocusedPane(k2), Some(&a()));
+        assert_eq!(t.panel.slots()[..2], [Some(k2), Some(k1)]);
+        assert_eq!(t.panel.focused_terminal(), Some(k2));
+    }
+
+    #[test]
+    fn show_here_pulls_the_terminal_out_of_a_parked_group() {
+        let mut t = two_columns_and_a_spare();
+        let id = |t: &TerminalState, k: &str| t.roster.id_of_key(k).unwrap();
+        let (k1, k2, k3) = (id(&t, "k1"), id(&t, "k2"), id(&t, "k3"));
+        // k1|k2 parked as a group, k3 showing alone.
+        t.panel.show_new_group();
+        t.panel.assign(0, k3);
+        assert_eq!(t.panel.groups.len(), 1);
+        let _ = t.update(TerminalMessage::ShowOnFocusedPane(k1), Some(&a()));
+        assert_eq!(t.panel.slots()[0], Some(k1));
+        assert!(t.panel.groups.is_empty(), "the group left with one Terminal dissolves");
+        assert!(!t.panel.slots().contains(&Some(k2)) && !t.panel.slots().contains(&Some(k3)));
     }
 
     #[test]
