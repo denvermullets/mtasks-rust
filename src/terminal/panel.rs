@@ -169,6 +169,7 @@ impl Group {
             panes: std::array::from_fn(|i| self.panes[i].and_then(key_of)),
             focused_pane: self.focused_pane,
             splits: self.splits.to_stored(),
+            ..StoredGroup::default()
         }
     }
 
@@ -283,6 +284,7 @@ impl PanelState {
             focused_pane: self.focused_pane,
             splits: self.splits.to_stored(),
             groups: self.groups.iter().map(|g| g.to_stored(&key_of)).collect(),
+            tree: None,
         }
     }
 

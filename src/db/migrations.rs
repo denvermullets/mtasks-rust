@@ -1066,6 +1066,16 @@ const MIGRATIONS: &[Migration] = &[
             ALTER TABLE panel_states ADD COLUMN groups TEXT;
         ",
     },
+    Migration {
+        version: 49,
+        name: "panel_states_tree",
+        up: "
+            -- The showing panel's Pane tree as JSON text (`PaneTree::to_json`).
+            -- NULL is a row from before the Pane tree: it is built from the
+            -- old layout/panes/splits columns, which stay as they are.
+            ALTER TABLE panel_states ADD COLUMN tree TEXT;
+        ",
+    },
 ];
 
 /// Migrations that rebuild a table other tables reference. They must run with
@@ -1758,6 +1768,33 @@ mod tests {
         assert_eq!(layout_of("").as_deref(), Some("columns"));
         let rows: i64 = conn.query_row("SELECT COUNT(*) FROM panel_states", [], |r| r.get(0)).unwrap();
         assert_eq!(rows, 2, "the panel of a Tab that isn't open is dropped");
+    }
+
+    #[test]
+    fn upgrade_from_v48_adds_the_nullable_tree_column_and_keeps_rows() {
+        let conn = open_mem();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
+        )
+        .unwrap();
+        for m in MIGRATIONS.iter().filter(|m| m.version <= 48) {
+            conn.execute_batch(m.up).unwrap();
+            conn.execute("INSERT INTO schema_migrations VALUES (?1, 'x')", rusqlite::params![m.version]).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO panel_states (tab_id, visible, layout, panes, focused_pane)
+             VALUES ('', 1, 'grid', '[]', 0)",
+            [],
+        )
+        .unwrap();
+
+        run(&conn).unwrap();
+
+        let tree: Option<String> =
+            conn.query_row("SELECT tree FROM panel_states WHERE tab_id = ''", [], |r| r.get(0)).unwrap();
+        assert_eq!(tree, None);
+        let layout: String = conn.query_row("SELECT layout FROM panel_states", [], |r| r.get(0)).unwrap();
+        assert_eq!(layout, "grid");
     }
 
     #[test]

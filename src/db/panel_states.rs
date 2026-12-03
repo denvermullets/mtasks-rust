@@ -34,16 +34,29 @@ pub struct StoredPanel {
     /// The Tab's split groups other than the one showing (VS Code's
     /// terminal groups). A Terminal not in any group, or showing, is alone.
     pub groups: Vec<StoredGroup>,
+    /// The showing panel's Pane tree as JSON text (`PaneTree::to_json`). `None`
+    /// is a row saved before the Pane tree: it is built from the old columns.
+    pub tree: Option<String>,
 }
 
 /// A split group parked while another shows: the same fields as the panel's
 /// own layout, panes, focused pane and splits.
+///
+/// A group saved from the Pane tree is `{"tree": …, "focused": n}` and leaves
+/// the old fields at their defaults; an old record has no `tree`/`focused`.
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct StoredGroup {
     pub layout: String,
     pub panes: [Option<String>; PANES],
     pub focused_pane: usize,
     pub splits: [[f32; PANES]; 2],
+    /// The group's Pane tree as a JSON value (`PaneTree::to_json` parsed).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tree: Option<serde_json::Value>,
+    /// Tree-order index of the focused Pane, with `tree`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focused: Option<usize>,
 }
 
 /// Replace every stored panel with `rows`. One transaction, so a crash leaves
@@ -58,8 +71,8 @@ pub fn save(conn: &Connection, rows: &[(Option<TabId>, StoredPanel)]) -> Result<
         let groups = serde_json::to_string(&p.groups).unwrap_or_else(|_| "[]".into());
         tx.execute(
             "INSERT OR IGNORE INTO panel_states
-                 (tab_id, visible, height, layout, panes, focused_pane, splits, groups)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                 (tab_id, visible, height, layout, panes, focused_pane, splits, groups, tree)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 tab_id,
                 p.visible as i64,
@@ -68,7 +81,8 @@ pub fn save(conn: &Connection, rows: &[(Option<TabId>, StoredPanel)]) -> Result<
                 panes,
                 p.focused_pane as i64,
                 splits,
-                groups
+                groups,
+                p.tree
             ],
         )?;
     }
@@ -79,7 +93,7 @@ pub fn save(conn: &Connection, rows: &[(Option<TabId>, StoredPanel)]) -> Result<
 /// and a damaged `panes` value reads as empty panes.
 pub fn load(conn: &Connection) -> Result<Vec<(Option<TabId>, StoredPanel)>> {
     let mut stmt = conn.prepare(
-        "SELECT tab_id, visible, height, layout, panes, focused_pane, splits, groups FROM panel_states",
+        "SELECT tab_id, visible, height, layout, panes, focused_pane, splits, groups, tree FROM panel_states",
     )?;
     let rows = stmt.query_map([], |r| {
         let tab_id: String = r.get(0)?;
@@ -108,6 +122,7 @@ pub fn load(conn: &Connection) -> Result<Vec<(Option<TabId>, StoredPanel)>> {
                 focused_pane: r.get::<_, i64>(5)?.max(0) as usize,
                 splits,
                 groups,
+                tree: r.get::<_, Option<String>>(8)?,
             },
         ))
     })?;
@@ -143,6 +158,7 @@ mod tests {
             focused_pane: 1,
             splits: [[1.5, 0.5, 1.0, 1.0], [0.75, 1.25, 1.0, 1.0]],
             groups: Vec::new(),
+            tree: None,
         }
     }
 
@@ -154,6 +170,7 @@ mod tests {
             panes: [Some("k3".into()), Some("k4".into()), None, None],
             focused_pane: 1,
             splits: [[1.5, 0.5, 1.0, 1.0], [1.0; PANES]],
+            ..StoredGroup::default()
         };
         let p = StoredPanel { groups: vec![group], ..panel("single", [Some("k1"), None, None, None]) };
         save(&conn, &[(None, p.clone())]).unwrap();
@@ -170,6 +187,50 @@ mod tests {
         )
         .unwrap();
         assert_eq!(load(&conn).unwrap()[0].1.splits, [[0.0; PANES]; 2]);
+    }
+
+    #[test]
+    fn a_row_with_a_tree_round_trips_and_one_without_loads_none() {
+        let conn = mem();
+        let tree = r#"{"pane":"k1"}"#.to_string();
+        let with = StoredPanel { tree: Some(tree), ..panel("single", [Some("k1"), None, None, None]) };
+        let without = panel("grid", [None, None, None, None]);
+        let (a, b) = (TabId::new(), TabId::new());
+        save(&conn, &[(Some(a), with.clone()), (Some(b), without.clone())]).unwrap();
+        let loaded = load(&conn).unwrap();
+        assert_eq!(loaded.iter().find(|(k, _)| *k == Some(a)).unwrap().1, with);
+        assert_eq!(loaded.iter().find(|(k, _)| *k == Some(b)).unwrap().1.tree, None);
+    }
+
+    #[test]
+    fn a_parked_group_can_carry_a_tree_and_focus() {
+        let conn = mem();
+        let group = StoredGroup {
+            tree: Some(serde_json::json!({"pane": "k3"})),
+            focused: Some(2),
+            ..StoredGroup::default()
+        };
+        let p = StoredPanel { groups: vec![group], ..panel("single", [None, None, None, None]) };
+        save(&conn, &[(None, p.clone())]).unwrap();
+        assert_eq!(load(&conn).unwrap(), vec![(None, p)]);
+        let raw: String = conn.query_row("SELECT groups FROM panel_states", [], |r| r.get(0)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v[0]["tree"], serde_json::json!({"pane": "k3"}));
+        assert_eq!(v[0]["focused"], 2);
+    }
+
+    #[test]
+    fn an_old_group_record_without_tree_fields_still_loads() {
+        let conn = mem();
+        conn.execute(
+            "INSERT INTO panel_states (tab_id, visible, layout, panes, focused_pane, groups)
+             VALUES ('', 1, 'single', '[]', 0,
+               '[{\"layout\":\"columns\",\"panes\":[\"k3\",null,null,null],\"focused_pane\":1,\"splits\":[[1,1,1,1],[1,1,1,1]]}]')",
+            [],
+        )
+        .unwrap();
+        let g = &load(&conn).unwrap()[0].1.groups[0];
+        assert_eq!((g.layout.as_str(), g.tree.clone(), g.focused), ("columns", None, None));
     }
 
     #[test]

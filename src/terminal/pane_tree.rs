@@ -784,6 +784,68 @@ fn reset_bad_weights(node: &mut PaneNode) {
     }
 }
 
+// --- focus cycling and new-Terminal placement ---
+
+/// Where `PaneTree::place_new` put a Terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placement {
+    /// Tree-order index of the Pane that now holds the new Terminal.
+    pub pane: usize,
+    /// The Terminal that was in that Pane and got pushed out (it should be
+    /// shown on its own by the caller). `None` when an empty Pane was used.
+    pub displaced: Option<TerminalId>,
+}
+
+fn pane_slot_mut<'a>(
+    node: &'a mut PaneNode,
+    target: usize,
+    seen: &mut usize,
+) -> Option<&'a mut Option<TerminalId>> {
+    match node {
+        PaneNode::Pane(t) => {
+            let here = *seen;
+            *seen += 1;
+            (here == target).then_some(t)
+        }
+        PaneNode::Split { children, .. } => {
+            for c in children {
+                if let Some(slot) = pane_slot_mut(&mut c.node, target, seen) {
+                    return Some(slot);
+                }
+            }
+            None
+        }
+    }
+}
+
+impl PaneTree {
+    /// The Pane (tree-order index) focus moves to from `focused`, going
+    /// `forward` or back in reading order, skipping empty Panes and wrapping.
+    /// `None` when no Pane is filled (nothing to cycle to). If `focused` is the
+    /// only filled Pane, it returns `focused`. `focused` may itself be empty or
+    /// out of range; the move then starts from that position.
+    pub fn cycle_focus(&self, focused: usize, forward: bool) -> Option<usize> {
+        let panes = self.panes();
+        let n = panes.len();
+        (1..=n)
+            .map(|step| if forward { (focused + step) % n } else { (focused % n + n - step % n) % n })
+            .find(|&i| panes[i].is_some())
+    }
+
+    /// Put `id` in the first empty Pane in tree order; with none, in the Pane
+    /// at `focused` (clamped to the last Pane), reporting what it displaced.
+    pub fn place_new(&mut self, id: TerminalId, focused: usize) -> Placement {
+        let panes = self.panes();
+        let pane = match panes.iter().position(|p| p.is_none()) {
+            Some(i) => i,
+            None => focused.min(panes.len() - 1),
+        };
+        let slot = pane_slot_mut(&mut self.root, pane, &mut 0).expect("index is in range");
+        let displaced = slot.replace(id);
+        Placement { pane, displaced }
+    }
+}
+
 #[cfg(test)]
 mod json_tests {
     use super::*;
@@ -1600,5 +1662,105 @@ mod normalize_tests {
         // was on a removed Pane, so weights stay as they were.
         assert_eq!(weights(&n.showing.tree.root), vec![1.0, 1.0, 1.0, 1.0]);
         assert_idempotent(&n);
+    }
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+
+    fn t(n: u64) -> TerminalId {
+        TerminalId(n)
+    }
+    fn tree(slots: &[Option<u64>]) -> PaneTree {
+        let children = slots
+            .iter()
+            .map(|s| Child { weight: 1.0, node: PaneNode::Pane(s.map(t)) })
+            .collect();
+        PaneTree { root: PaneNode::Split { axis: SplitAxis::Along, children } }
+    }
+
+    #[test]
+    fn forward_and_back_follow_tree_order_and_wrap() {
+        let tr = tree(&[Some(1), Some(2), Some(3)]);
+        assert_eq!(tr.cycle_focus(0, true), Some(1));
+        assert_eq!(tr.cycle_focus(2, true), Some(0));
+        assert_eq!(tr.cycle_focus(1, false), Some(0));
+        assert_eq!(tr.cycle_focus(0, false), Some(2));
+    }
+
+    #[test]
+    fn empty_panes_are_skipped() {
+        let tr = tree(&[Some(1), None, None, Some(2)]);
+        assert_eq!(tr.cycle_focus(0, true), Some(3));
+        assert_eq!(tr.cycle_focus(3, false), Some(0));
+        assert_eq!(tr.cycle_focus(3, true), Some(0));
+    }
+
+    #[test]
+    fn nested_trees_cycle_in_reading_order() {
+        let tr = PaneTree {
+            root: PaneNode::Split {
+                axis: SplitAxis::Along,
+                children: vec![
+                    Child { weight: 1.0, node: PaneNode::filled(t(1)) },
+                    Child {
+                        weight: 1.0,
+                        node: PaneNode::Split {
+                            axis: SplitAxis::Across,
+                            children: vec![
+                                Child { weight: 1.0, node: PaneNode::filled(t(2)) },
+                                Child { weight: 1.0, node: PaneNode::filled(t(3)) },
+                            ],
+                        },
+                    },
+                ],
+            },
+        };
+        assert_eq!(tr.cycle_focus(1, true), Some(2));
+        assert_eq!(tr.cycle_focus(0, false), Some(2));
+    }
+
+    #[test]
+    fn cycling_is_a_no_op_with_no_filled_pane() {
+        assert_eq!(PaneTree::single_empty().cycle_focus(0, true), None);
+        assert_eq!(tree(&[None, None]).cycle_focus(1, false), None);
+    }
+
+    #[test]
+    fn a_lone_filled_pane_cycles_to_itself() {
+        let tr = tree(&[None, Some(1)]);
+        assert_eq!(tr.cycle_focus(1, true), Some(1));
+        assert_eq!(tr.cycle_focus(1, false), Some(1));
+    }
+
+    #[test]
+    fn cycling_from_an_empty_focused_pane_lands_on_a_filled_one() {
+        let tr = tree(&[Some(1), None, Some(2)]);
+        assert_eq!(tr.cycle_focus(1, true), Some(2));
+        assert_eq!(tr.cycle_focus(1, false), Some(0));
+    }
+
+    #[test]
+    fn a_new_terminal_takes_the_first_empty_pane() {
+        let mut tr = tree(&[Some(1), None, None]);
+        let p = tr.place_new(t(9), 0);
+        assert_eq!(p, Placement { pane: 1, displaced: None });
+        assert_eq!(tr.panes(), vec![Some(t(1)), Some(t(9)), None]);
+    }
+
+    #[test]
+    fn with_no_empty_pane_it_replaces_the_focused_one_and_reports_it() {
+        let mut tr = tree(&[Some(1), Some(2)]);
+        let p = tr.place_new(t(9), 1);
+        assert_eq!(p, Placement { pane: 1, displaced: Some(t(2)) });
+        assert_eq!(tr.panes(), vec![Some(t(1)), Some(t(9))]);
+    }
+
+    #[test]
+    fn a_single_empty_pane_is_filled() {
+        let mut tr = PaneTree::single_empty();
+        assert_eq!(tr.place_new(t(5), 0), Placement { pane: 0, displaced: None });
+        assert_eq!(tr.panes(), vec![Some(t(5))]);
     }
 }
