@@ -43,6 +43,7 @@ mod undo_input;
 mod updater;
 mod wake;
 mod views;
+mod window_arrangement;
 mod window_effects;
 
 use iced::{window, Size};

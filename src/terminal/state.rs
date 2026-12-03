@@ -27,6 +27,7 @@ use super::panel::{self, Axis, Dock, Layout, PanelState, Splits, Toggle, MAX_PAN
 use super::roster::Roster;
 use crate::db::panel_states::StoredPanel;
 use crate::tabs::TabId;
+use crate::window_arrangement::{arrange, Arrangement, Inputs, SidebarSide};
 use super::{
     active_term_theme, Closing, MouseAction, MouseInput, Scope, SpawnConfig, TerminalId, Terminals,
     WheelInput,
@@ -167,10 +168,7 @@ pub struct TerminalState {
     dock: Dock,
     /// Docked right: the requested width (`None` is the default). Device-wide.
     width: Option<f32>,
-    /// Docked right: room taken right of the panel. Nothing sits there now
-    /// (detail pages move Properties inline beside the panel), so it stays 0.
-    right_inset: f32,
-    /// Width the app's left sidebar takes now (0 while collapsed).
+    /// The app sidebar's stored width (0 while collapsed). The window may draw it narrower.
     sidebar: f32,
     /// Docked right: the panel body's laid-out size, once measured.
     body: Option<Size>,
@@ -232,7 +230,6 @@ impl TerminalState {
             panel: PanelState::default(),
             dock: Dock::Bottom,
             width: None,
-            right_inset: 0.0,
             sidebar: panel::SIDEBAR_WIDTH,
             body: None,
             focused: false,
@@ -368,18 +365,18 @@ impl TerminalState {
                 self.drag = Some(Drag { start: None, kind: DragKind::Split { axis, index, start } });
             }
             TerminalMessage::DragMove(x, y) => {
-                let (window, inset, sidebar) = (self.window, self.right_inset, self.sidebar);
+                let at = self.inputs(true);
                 let body = self.body();
                 let (cols, rows) = self.panel.layout.grid(self.dock);
                 if let Some(drag) = &mut self.drag {
                     match (&drag.kind, self.dock) {
                         (DragKind::Panel { start_size }, Dock::Bottom) => {
                             let start = *drag.start.get_or_insert(y);
-                            self.panel.height = Some(panel::drag_height(window.height, *start_size, start, y));
+                            self.panel.height = Some(panel::drag_height(&at, *start_size, start, y));
                         }
                         (DragKind::Panel { start_size }, Dock::Right) => {
                             let start = *drag.start.get_or_insert(x);
-                            self.width = Some(panel::drag_width(window.width, sidebar, inset, *start_size, start, x));
+                            self.width = Some(panel::drag_width(&at, *start_size, start, x));
                         }
                         (DragKind::Split { axis, index, start: splits }, _) => {
                             let (at, n, total) = match axis {
@@ -825,7 +822,7 @@ impl TerminalState {
             dir_blocked: scope.folder_unavailable(),
             note,
             dock: self.dock,
-            height: panel::panel_height(self.window.height, self.panel.height),
+            height: self.height(),
             width: self.panel_width(),
         }))
     }
@@ -889,41 +886,54 @@ impl TerminalState {
         Subscription::batch(subs)
     }
 
-    fn height(&self) -> f32 {
-        panel::panel_height(self.window.height, self.panel.height)
+    /// What the window arrangement needs from here. `panel_shown` is whether
+    /// the panel takes room (the caller knows the scope).
+    fn inputs(&self, panel_shown: bool) -> Inputs {
+        Inputs {
+            window: (self.window.width, self.window.height),
+            sidebar_side: SidebarSide::Left,
+            sidebar_width: self.sidebar,
+            sidebar_collapsed: self.sidebar <= 0.0,
+            dock: self.dock.into(),
+            panel_shown,
+            side_width: self.width,
+            bottom_height: self.panel.height,
+            // Detail pages put Properties inline beside the panel.
+            properties_column: false,
+        }
     }
 
-    /// Width of the panel docked right.
+    /// The window's regions for the panel's Dock and size, for a Tab whose
+    /// panel is showing or not (`panel_showing`).
+    pub fn arrangement(&self, scope: Option<&Scope>) -> Arrangement {
+        arrange(&self.inputs(self.panel_showing(scope)))
+    }
+
+    /// The window's regions with the panel showing, whichever Tab is current.
+    fn shown_arrangement(&self) -> Arrangement {
+        arrange(&self.inputs(true))
+    }
+
+    fn height(&self) -> f32 {
+        self.shown_arrangement().panel.map_or(0.0, |p| p.h)
+    }
+
+    /// Width of the panel docked at a side.
     fn panel_width(&self) -> f32 {
-        panel::panel_width(self.window.width, self.sidebar, self.right_inset, self.width)
+        self.shown_arrangement().panel.map_or(0.0, |p| p.w)
     }
 
     /// Whether a left press at window point (`x`, `y`) is outside the panel.
     fn press_leaves(&self, x: f32, y: f32) -> bool {
-        match self.dock {
-            Dock::Bottom => panel::press_leaves_panel(self.window.height, self.sidebar, self.panel.height, x, y),
-            Dock::Right => panel::press_leaves_right_panel(
-                self.window.width,
-                self.window.height,
-                self.right_inset,
-                self.panel_width(),
-                self.body_size().1,
-                x,
-                y,
-            ),
-        }
+        panel::press_leaves_panel(&self.shown_arrangement(), x, y)
     }
 
     /// Docked right: the panel body (w, h), measured once laid out. Before
-    /// that, a guess: the panel's width less its handle, and the window less
-    /// the title, tab and header bars, the strip and the status bar.
+    /// that, what the arrangement gives the panel less its strip.
     fn body_size(&self) -> (f32, f32) {
         match self.body {
             Some(b) => (b.width, b.height),
-            None => (
-                self.panel_width() - panel::HANDLE_WIDTH,
-                (self.window.height - 110.0 - panel::STRIP_HEIGHT - panel::STATUS_HEIGHT).max(0.0),
-            ),
+            None => panel::pane_pixels(&self.shown_arrangement()),
         }
     }
 
@@ -1337,7 +1347,7 @@ impl TerminalState {
     /// The panel body (every pane, strip excluded) in pixels.
     fn body(&self) -> (f32, f32) {
         match self.dock {
-            Dock::Bottom => panel::pane_pixels(self.window.width, self.sidebar, self.window.height, self.panel.height),
+            Dock::Bottom => panel::pane_pixels(&self.shown_arrangement()),
             Dock::Right => self.body_size(),
         }
     }
