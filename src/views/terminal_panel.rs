@@ -746,6 +746,109 @@ fn fade(c: Color, by: f32) -> Color {
     Color { a: c.a * by, ..c }
 }
 
+/// What to draw over the Pane a dragged chip is over: `rect` is the Pane in
+/// window pixels.
+pub struct DropPreview {
+    pub rect: crate::terminal::pane_tree::Rect,
+    pub zone: crate::terminal::pane_tree::DropZone,
+    pub verdict: Result<crate::terminal::pane_tree::DropKind, crate::terminal::pane_tree::DropRefusal>,
+}
+
+/// The dashed accent outline of a centre drop.
+struct DashedOutline;
+
+impl canvas::Program<Message> for DashedOutline {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let outline = canvas::Path::rounded_rectangle(
+            Point::new(1.0, 1.0),
+            Size::new(bounds.width - 2.0, bounds.height - 2.0),
+            8.0.into(),
+        );
+        let mut stroke = canvas::Stroke::default().with_color(t::accent()).with_width(2.0);
+        stroke.line_dash = canvas::LineDash { segments: &[6.0, 4.0], offset: 0 };
+        frame.stroke(&outline, stroke);
+        vec![frame.into_geometry()]
+    }
+}
+
+/// The preview over the Pane under a dragged chip: a dashed outline with
+/// "Swap" / "Show here" for a centre drop, a 3px glowing accent line outside
+/// the edge for a split, and a red tint with the reason when it is refused.
+pub fn drop_preview<'a>(p: DropPreview) -> Element<'a, Message> {
+    use crate::terminal::pane_tree::{DropZone, Edge};
+    let r = p.rect;
+    let placed = |x: f32, y: f32, w: f32, h: f32, inner: Element<'a, Message>| -> Element<'a, Message> {
+        container(container(inner).width(Length::Fixed(w)).height(Length::Fixed(h)))
+            .padding(iced::Padding { top: y, left: x, right: 0.0, bottom: 0.0 })
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    };
+    let label = |s: String, color: Color| -> Element<'a, Message> {
+        container(text(s).size(12).color(color)).center_x(Length::Fill).center_y(Length::Fill).into()
+    };
+    // The half of the Pane an edge drop would take.
+    let half = |edge: Edge| match edge {
+        Edge::Left => (r.x, r.y, r.w / 2.0, r.h),
+        Edge::Right => (r.x + r.w / 2.0, r.y, r.w / 2.0, r.h),
+        Edge::Top => (r.x, r.y, r.w, r.h / 2.0),
+        Edge::Bottom => (r.x, r.y + r.h / 2.0, r.w, r.h / 2.0),
+    };
+    match (p.verdict, p.zone) {
+        (Err(why), zone) => {
+            let (x, y, w, h) = match zone {
+                DropZone::Centre => (r.x, r.y, r.w, r.h),
+                DropZone::Edge(e) => half(e),
+            };
+            let tint = container(label(why.reason().to_string(), t::text_primary()))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_theme: &Theme| container::Style {
+                    background: Some(iced::Background::Color(fade(t::danger(), 0.25))),
+                    border: iced::Border { radius: 8.0.into(), width: 1.0, color: t::danger() },
+                    ..Default::default()
+                });
+            placed(x, y, w, h, tint.into())
+        }
+        (Ok(kind), DropZone::Centre) => {
+            let outline = Canvas::new(DashedOutline).width(Length::Fill).height(Length::Fill);
+            let body = iced::widget::stack![outline, label(kind.label().to_string(), t::accent())];
+            placed(r.x, r.y, r.w, r.h, body.into())
+        }
+        (Ok(_), DropZone::Edge(edge)) => {
+            const LINE: f32 = 3.0;
+            let (x, y, w, h) = match edge {
+                Edge::Left => (r.x - LINE, r.y, LINE, r.h),
+                Edge::Right => (r.x + r.w, r.y, LINE, r.h),
+                Edge::Top => (r.x, r.y - LINE, r.w, LINE),
+                Edge::Bottom => (r.x, r.y + r.h, r.w, LINE),
+            };
+            let line = container(iced::widget::Space::new()).width(Length::Fill).height(Length::Fill).style(
+                |_theme: &Theme| container::Style {
+                    background: Some(iced::Background::Color(t::accent())),
+                    shadow: iced::Shadow {
+                        color: fade(t::accent(), 0.8),
+                        offset: iced::Vector::new(0.0, 0.0),
+                        blur_radius: 8.0,
+                    },
+                    ..Default::default()
+                },
+            );
+            placed(x, y, w, h, line.into())
+        }
+    }
+}
+
 /// The chip ghost that follows the pointer during a chip drag.
 pub fn chip_ghost<'a>(name: String, x: f32, y: f32) -> Element<'a, Message> {
     let label = container(text(name).size(12).color(t::text_primary()))

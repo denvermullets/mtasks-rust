@@ -24,7 +24,9 @@ use super::attention::{self, Alert, Need};
 use super::chip_drag::ChipDrag;
 use super::input::{self, Route};
 use super::links::Link;
-use super::pane_tree::{PaneTree, SplitPath};
+use super::pane_tree::{
+    screen_axis, DropKind, DropRefusal, DropTarget, DropZone, EdgeDrop, PaneTree, ScreenAxis, SplitAxis, SplitPath,
+};
 use super::panel::{self, Dock, PanelState, Toggle, MAX_PANES};
 use super::roster::Roster;
 use crate::db::panel_states::StoredPanel;
@@ -608,6 +610,18 @@ impl TerminalState {
                         if c.active { TerminalMessage::RenameStart(c.id) } else { TerminalMessage::Select(c.id) },
                         scope,
                     );
+                }
+                // Released on a Pane where the drop works: do it. Anywhere
+                // else (outside the window, a gap, a refusal) nothing changes.
+                if c.inside {
+                    self.chip = Some(c);
+                    let target = self.chip_target();
+                    let c = self.chip.take().expect("just set");
+                    if let Some(DropTarget { pane, zone, verdict: Ok(_) }) = target {
+                        if self.apply_drop(c.id, pane, zone).is_ok() {
+                            self.focused = true;
+                        }
+                    }
                 }
                 self.finish_move(scope);
             }
@@ -1726,6 +1740,84 @@ fn unusable_dir_notice(dir: &std::path::Path) -> Option<String> {
          allow JAIT under System Settings > Privacy & Security > Files and Folders.",
         crate::terminal::display_path(dir)
     ))
+}
+
+// --- chip drops ---
+impl TerminalState {
+    /// Window point of the panel body's top-left corner (the origin of the
+    /// Pane rects): the strip sits above it, and the panel's gaps beside it.
+    fn body_origin(&self) -> (f32, f32) {
+        let a = self.shown_arrangement();
+        let Some(p) = a.panel else { return (0.0, 0.0) };
+        let gutter = crate::views::panel_card::GUTTER;
+        let right_sidebar = self.sidebar_side == SidebarSide::Right;
+        let left_gap = if right_sidebar || a.sidebar.w <= 0.0 { gutter } else { 0.0 };
+        let right_gap = if right_sidebar && a.sidebar.w > 0.0 { 0.0 } else { gutter };
+        let (w, h) = self.body();
+        match self.dock {
+            Dock::Bottom => (p.x + left_gap, p.bottom() - h),
+            Dock::Left => (p.x + left_gap, p.y + panel::STRIP_HEIGHT),
+            Dock::Right => (p.right() - right_gap - w, p.y + panel::STRIP_HEIGHT),
+        }
+    }
+
+    /// What releasing the dragged chip here would do: the Pane under the
+    /// pointer, the zone and whether the drop works. `None` while no chip is
+    /// dragged, outside the window, or outside every Pane.
+    fn chip_target(&self) -> Option<DropTarget> {
+        let c = self.chip.as_ref().filter(|c| c.moving && c.inside)?;
+        let (ox, oy) = self.body_origin();
+        let mut target =
+            self.panel.tree.hit_test(self.body(), self.dock, (c.pos.0 - ox, c.pos.1 - oy), c.id)?;
+        // JRST-595: edges count as the centre until edge drops (JRST-596).
+        if matches!(target.zone, DropZone::Edge(_)) {
+            target.zone = DropZone::Centre;
+            target.verdict = self.panel.tree.drop_verdict(c.id, target.pane, DropZone::Centre, self.dock);
+        }
+        Some(target)
+    }
+
+    /// The preview to draw over the Pane the dragged chip is over, in window
+    /// pixels (`None` when it is over none).
+    pub fn chip_preview(&self) -> Option<terminal_panel::DropPreview> {
+        let target = self.chip_target()?;
+        let layout = self.panel.tree.layout(self.body(), self.dock);
+        let r = layout.panes.get(target.pane)?.rect;
+        let (ox, oy) = self.body_origin();
+        Some(terminal_panel::DropPreview {
+            rect: super::pane_tree::Rect { x: r.x + ox, y: r.y + oy, w: r.w, h: r.h },
+            zone: target.zone,
+            verdict: target.verdict,
+        })
+    }
+
+    /// Drop Terminal `id` on the Pane at tree position `target`, as releasing
+    /// a dragged chip there does (and as "Show here" from the palette can).
+    /// A refused drop changes nothing and says why. A centre drop swaps with
+    /// the Terminal showing there or shows `id` in its place (the displaced
+    /// Terminal goes back to the strip on its own); the dropped Terminal
+    /// leaves any parked group, takes the Pane's focus, and the Terminals the
+    /// new arrangement resizes get one resize at the next `sync`.
+    pub fn apply_drop(&mut self, id: TerminalId, target: usize, zone: DropZone) -> Result<DropKind, DropRefusal> {
+        let kind = self.panel.tree.drop_verdict(id, target, zone, self.dock)?;
+        let focus = match zone {
+            DropZone::Centre => self.panel.tree.drop_on_centre(id, target).map(|_| Some(target))?,
+            DropZone::Edge(edge) => {
+                let along_horizontal =
+                    screen_axis(SplitAxis::Along, self.dock) == ScreenAxis::Horizontal;
+                match self.panel.tree.drop_on_edge(id, target, edge, along_horizontal)? {
+                    EdgeDrop::Applied { focused } => Some(focused),
+                    EdgeDrop::Unchanged => None,
+                }
+            }
+        };
+        if let Some(focus) = focus {
+            self.panel.leave_groups(id);
+            self.panel.focused_pane = focus;
+            self.reshow_panes();
+        }
+        Ok(kind)
+    }
 }
 
 // --- what the gesture tests in `terminal/tests` read ---

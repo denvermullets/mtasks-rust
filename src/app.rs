@@ -9557,6 +9557,14 @@ impl App {
                 .into(),
             None => base,
         };
+        // A chip over a Pane: where releasing would drop it.
+        let base: Element<'_, Message> = match self.terminals.chip_preview() {
+            Some(p) => iced::widget::stack![base, crate::views::terminal_panel::drop_preview(p)]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            None => base,
+        };
         // A chip being dragged: its ghost follows the pointer.
         let base: Element<'_, Message> = match self.terminals.chip_ghost() {
             Some((name, x, y)) => iced::widget::stack![base, crate::views::terminal_panel::chip_ghost(name, x, y)]

@@ -132,6 +132,163 @@ fn a_chip_press_is_not_a_grip_press() {
     assert!(!t.grip_held() && !t.is_moving_panel());
 }
 
+// --- dropping on a Pane's centre (JRST-595) ---
+
+/// Where each Pane is, window pixels, found by sweeping the pointer over the
+/// window with chip `key` held and reading the preview's rect. Sorted by row,
+/// then column.
+pub(super) fn pane_rects(t: &mut TerminalState, key: &str) -> Vec<(f32, f32, f32, f32)> {
+    let mut found: Vec<(f32, f32, f32, f32)> = Vec::new();
+    press(t, key, (0.0, 0.0));
+    send(t, M::ChipMove(10.0, 0.0));
+    let mut y = 0.0;
+    while y < 700.0 {
+        let mut x = 0.0;
+        while x < 1100.0 {
+            send(t, M::ChipMove(x, y));
+            if let Some(p) = t.chip_preview() {
+                let r = (p.rect.x, p.rect.y, p.rect.w, p.rect.h);
+                if !found.contains(&r) {
+                    found.push(r);
+                }
+            }
+            x += 15.0;
+        }
+        y += 15.0;
+    }
+    esc(t);
+    found.sort_by(|a, b| (a.1.round(), a.0).partial_cmp(&(b.1.round(), b.0)).unwrap());
+    found
+}
+
+pub(super) fn centre(r: (f32, f32, f32, f32)) -> (f32, f32) {
+    (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+}
+
+/// Drag chip `key` from the strip to `at` and release.
+pub(super) fn drag_chip_to(t: &mut TerminalState, key: &str, at: (f32, f32)) {
+    press(t, key, (500.0, 690.0));
+    send(t, M::ChipMove(600.0, 650.0));
+    send(t, M::ChipMove(at.0, at.1));
+    send(t, M::ChipEnd);
+}
+
+fn drag_chip_to_centre(t: &mut TerminalState, key: &str, pane: usize) {
+    let at = centre(pane_rects(t, key)[pane]);
+    drag_chip_to(t, key, at);
+}
+
+fn two_columns() -> TerminalState {
+    state_with("columns", [Some("k1"), Some("k2"), None, None])
+}
+
+pub(super) fn names(keys: &[&str]) -> Vec<Option<String>> {
+    keys.iter().map(|k| Some(k.to_string())).collect()
+}
+
+#[test]
+fn dropping_a_showing_chip_on_another_panes_centre_swaps_them() {
+    let mut t = two_columns();
+    drag_chip_to_centre(&mut t, "k1", 1);
+    assert_eq!(keys(&t), names(&["k2", "k1"]));
+    assert_eq!(t.focused_key().as_deref(), Some("k1"), "the dropped Terminal's Pane has focus");
+    assert!(!t.chip_held() && !t.is_dragging());
+}
+
+#[test]
+fn dropping_a_hidden_chip_shows_it_and_the_displaced_terminal_goes_on_its_own() {
+    let mut t = two_columns();
+    drag_chip_to_centre(&mut t, "k3", 0);
+    assert_eq!(keys(&t), names(&["k3", "k2"]));
+    let tree = t.stored_panel().tree.unwrap();
+    assert!(!tree.contains("k1"), "k1 is back in the strip on its own: {tree}");
+}
+
+#[test]
+fn dropping_a_chip_on_an_empty_pane_fills_it() {
+    let mut t = state_with("columns", [Some("k1"), None, None, None]);
+    drag_chip_to_centre(&mut t, "k2", 1);
+    assert_eq!(keys(&t), names(&["k1", "k2"]));
+}
+
+#[test]
+fn dropping_a_chip_on_its_own_pane_changes_nothing() {
+    let mut t = two_columns();
+    let before = t.stored_panel();
+    drag_chip_to_centre(&mut t, "k2", 1);
+    assert_eq!(t.stored_panel(), before);
+}
+
+#[test]
+fn a_drop_result_is_stored_and_comes_back_after_a_restart() {
+    let mut t = two_columns();
+    drag_chip_to_centre(&mut t, "k3", 1);
+    let stored = t.stored_panel();
+    let mut again = TerminalState::new();
+    again.restore_records(["k1", "k2", "k3", "k4"].map(record).to_vec());
+    again.restore_panel(&stored);
+    assert_eq!(keys(&again), names(&["k1", "k3"]));
+}
+
+#[test]
+fn a_dropped_terminal_leaves_its_parked_group() {
+    use crate::db::panel_states::StoredGroup;
+    let mut t = TerminalState::new();
+    t.restore_records(["k1", "k2", "k3", "k4"].map(record).to_vec());
+    let group = serde_json::json!({"split": "along", "children": [
+        {"weight": 1.0, "node": {"pane": "k3"}}, {"weight": 1.0, "node": {"pane": "k4"}}]});
+    t.restore_panel(&StoredPanel {
+        visible: true,
+        height: Some(300.0),
+        layout: "columns".into(),
+        panes: [Some("k1".into()), Some("k2".into()), None, None],
+        groups: vec![StoredGroup { tree: Some(group), focused: Some(0), ..StoredGroup::default() }],
+        ..StoredPanel::default()
+    });
+    t.sync(Some(&scope()));
+    assert_eq!(t.stored_panel().groups.len(), 1);
+    drag_chip_to_centre(&mut t, "k3", 0);
+    assert_eq!(keys(&t), names(&["k3", "k2"]));
+    assert!(t.stored_panel().groups.is_empty(), "k4 was left alone, so the group dissolved");
+}
+
+#[test]
+fn pty_grids_hold_during_the_drag_and_update_once_on_the_drop() {
+    // k1 | k2 with unequal shares, so a swap changes both grids.
+    let mut t = TerminalState::new();
+    t.restore_records(["k1", "k2", "k3", "k4"].map(record).to_vec());
+    t.restore_panel(&StoredPanel {
+        visible: true,
+        height: Some(300.0),
+        layout: "columns".into(),
+        panes: [Some("k1".into()), Some("k2".into()), None, None],
+        splits: [[0.25, 0.75, 0.0, 0.0], [0.0; 4]],
+        ..StoredPanel::default()
+    });
+    t.sync(Some(&scope()));
+    let (a, b) = (id(&t, "k1"), id(&t, "k2"));
+    let before = (t.grid_of(a), t.grid_of(b));
+    assert_ne!(before.0, before.1, "the Panes differ in size");
+    let at = centre(pane_rects(&mut t, "k1")[1]);
+    press(&mut t, "k1", (500.0, 690.0));
+    send(&mut t, M::ChipMove(at.0, at.1));
+    t.sync(Some(&scope()));
+    assert_eq!((t.grid_of(a), t.grid_of(b)), before, "nothing resizes mid-drag");
+    send(&mut t, M::ChipEnd);
+    assert_eq!((t.grid_of(a), t.grid_of(b)), (before.1, before.0), "each took the other's Pane size");
+    assert!(!t.is_dragging());
+}
+
+#[test]
+fn apply_drop_is_the_whole_drop_for_other_callers() {
+    use crate::terminal::pane_tree::{DropKind, DropRefusal, DropZone};
+    let mut t = two_columns();
+    let k3 = id(&t, "k3");
+    assert_eq!(t.apply_drop(k3, 0, DropZone::Centre), Ok(DropKind::ShowHere));
+    assert_eq!(keys(&t), names(&["k3", "k2"]));
+    assert_eq!(t.apply_drop(k3, 0, DropZone::Centre), Err(DropRefusal::AlreadyHere));
+}
+
 #[test]
 fn a_dragged_chip_over_a_pane_is_not_the_programs_mouse_input() {
     use crate::terminal::{KeyMods, MouseAction, MouseButton, MouseInput};
