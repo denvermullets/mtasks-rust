@@ -445,12 +445,17 @@ pub fn root_view(key: &TabKey) -> View {
 
 /// The page to store for a Tab so a relaunch can return to it: a team-level
 /// page, the project the Tab is on, or the Tab's open Saved view on its
-/// board. An open issue is the Board, and every page of a cross-team Tab is
-/// the root (the page itself).
-pub fn stored_page(key: &TabKey, view: &View, open_view: Option<&OpenView>) -> Page {
+/// board. An open issue is the page it was opened from (`from_page`, the
+/// Board when it has none), and every page of a cross-team Tab is the root
+/// (the page itself).
+pub fn stored_page(key: &TabKey, view: &View, open_view: Option<&OpenView>, from_page: Option<&View>) -> Page {
     if !matches!(key, TabKey::Team(_)) {
         return Page::Root;
     }
+    let view = match (view, from_page) {
+        (View::IssueDetail(_), Some(from)) => from,
+        _ => view,
+    };
     match view {
         View::ProjectDetail(id) | View::ProjectDependencyMap { project_id: id, .. } => {
             Page::Project(id.clone())
@@ -1167,7 +1172,7 @@ mod tests {
             (View::Roadmap, Page::Roadmap),
             (View::RecurringIssues, Page::Recurring),
         ] {
-            assert_eq!(stored_page(&team("a"), &view, None), page);
+            assert_eq!(stored_page(&team("a"), &view, None, None), page);
             assert_eq!(page_view(&team("a"), &page), view);
         }
     }
@@ -1175,7 +1180,7 @@ mod tests {
     #[test]
     fn an_open_saved_view_is_stored_and_comes_back_on_the_board() {
         let open = saved_view("v1");
-        let page = stored_page(&team("a"), &View::Board, Some(&open));
+        let page = stored_page(&team("a"), &View::Board, Some(&open), None);
         assert_eq!(page, Page::SavedView("v1".into()));
         assert_eq!(page_view(&team("a"), &page), View::Board);
     }
@@ -1183,22 +1188,28 @@ mod tests {
     #[test]
     fn a_project_page_is_stored_and_an_open_issue_reopens_as_the_board() {
         for view in [View::ProjectDetail("p".into()), project_map(false)] {
-            let page = stored_page(&team("a"), &view, None);
+            let page = stored_page(&team("a"), &view, None, None);
             assert_eq!(page, Page::Project("p".into()));
             assert_eq!(page_view(&team("a"), &page), View::ProjectDetail("p".into()));
         }
-        assert_eq!(stored_page(&team("a"), &View::IssueDetail("i".into()), None), Page::Board);
+        assert_eq!(stored_page(&team("a"), &View::IssueDetail("i".into()), None, None), Page::Board);
         let open = saved_view("v1");
         assert_eq!(
-            stored_page(&team("a"), &View::IssueDetail("i".into()), Some(&open)),
+            stored_page(&team("a"), &View::IssueDetail("i".into()), Some(&open), None),
             Page::Board
+        );
+        // An issue opened from a project page relaunches on the project.
+        let from = View::ProjectDetail("p".into());
+        assert_eq!(
+            stored_page(&team("a"), &View::IssueDetail("i".into()), None, Some(&from)),
+            Page::Project("p".into())
         );
     }
 
     #[test]
     fn cross_team_tabs_always_return_to_their_root() {
         for key in [TabKey::MyIssues, TabKey::Inbox, TabKey::Dashboard("d".into())] {
-            assert_eq!(stored_page(&key, &View::Board, None), Page::Root);
+            assert_eq!(stored_page(&key, &View::Board, None, None), Page::Root);
             assert_eq!(page_view(&key, &Page::Board), root_view(&key));
         }
     }

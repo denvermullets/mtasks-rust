@@ -244,7 +244,7 @@ impl App {
         let Some(key) = self.active_tab_key().cloned() else {
             return Task::none();
         };
-        let page = tab_state::stored_page(&key, &self.view, self.open_view.as_ref());
+        let page = tab_state::stored_page(&key, &self.view, self.open_view.as_ref(), self.detail_from_page.as_ref());
         let Some(set) = self.tab_set.as_mut() else {
             return Task::none();
         };
@@ -404,9 +404,9 @@ impl App {
             .enumerate()
             .map(|(i, tab)| {
                 if i == set.active_index() {
-                    tab_state::stored_page(&tab.key, &self.view, self.open_view.as_ref())
+                    tab_state::stored_page(&tab.key, &self.view, self.open_view.as_ref(), self.detail_from_page.as_ref())
                 } else if let Some(p) = self.parked_tabs.get(tab.id) {
-                    tab_state::stored_page(&tab.key, &p.view, p.open_view.as_ref())
+                    tab_state::stored_page(&tab.key, &p.view, p.open_view.as_ref(), p.detail_from.page.as_ref())
                 } else {
                     self.restored_pages.get(&tab.id).cloned().unwrap_or(Page::Root)
                 }
