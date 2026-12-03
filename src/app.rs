@@ -4108,7 +4108,10 @@ impl App {
                 if let Ok(dirs) = connection::open().and_then(|c| crate::db::terminal_dirs::all_projects(&c)) {
                     terminals.set_project_dirs(dirs);
                 }
-                match connection::open().and_then(|c| crate::db::terminal_records::all(&c)) {
+                match connection::open().and_then(|c| {
+                    crate::db::terminal_records::purge_closed_tabs(&c)?;
+                    crate::db::terminal_records::all(&c)
+                }) {
                     Ok(stored) => terminals.restore_records(stored),
                     Err(e) => eprintln!("could not load Terminal records: {e}"),
                 }
