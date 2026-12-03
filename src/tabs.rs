@@ -393,7 +393,7 @@ impl TabSet {
 
     /// The set a launch starts with. `stored` is what the last run left
     /// (`None` on a first run); Tabs whose subject is gone (`exists` false)
-    /// don't come back. `home` is the Home page's Tab when it resolves: it is
+    /// go to the Home page, keeping their id. `home` is the Home page's Tab when it resolves: it is
     /// focused, opened if absent. With no resolvable Home page the stored
     /// set's last active Tab stays focused. `fallback` stands in when nothing
     /// is left to show, and for `home` on a first run.
@@ -405,7 +405,9 @@ impl TabSet {
     ) -> Self {
         let landing = home.clone().unwrap_or_else(|| fallback.clone());
         let mut set = stored.unwrap_or_else(|| Self::new(landing.clone()));
-        set.prune(exists, &landing);
+        // A removed team or Dashboard sends its Tab Home, keeping its id so
+        // its Terminal records still have a Tab (ADR 0004).
+        set.send_removed_home(exists, &landing);
         if let Some(home) = home {
             set.open(home);
         }
@@ -434,6 +436,7 @@ impl TabSet {
     /// archived team still exists, so it keeps its Tab. Closing follows
     /// `close`: a neighbour takes over from the active Tab, and the Home
     /// page's Tab replaces the last one.
+    #[cfg(test)]
     pub fn prune(&mut self, exists: impl Fn(&TabKey) -> bool, home: &TabKey) -> Pruned {
         let before = self.active_id();
         let gone: Vec<Tab> = self
@@ -453,6 +456,7 @@ impl TabSet {
 
 /// What `TabSet::prune` closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(test)]
 pub struct Pruned {
     /// The Tabs that closed, in bar order.
     pub closed: Vec<Tab>,
@@ -894,10 +898,12 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_tab_of_a_removed_team_does_not_come_back_at_launch() {
+    fn a_stored_tab_of_a_removed_team_goes_home_at_launch_keeping_its_id() {
         let stored = set(&[team("a"), team("gone")], 1);
+        let ids: Vec<TabId> = stored.tabs().iter().map(|t| t.id).collect();
         let launched = TabSet::for_launch(Some(stored), None, &home(), exists_except(&[team("gone")]));
-        assert_eq!(launched.keys(), &[team("a")]);
+        assert_eq!(launched.keys(), &[team("a"), home()]);
+        assert_eq!(launched.tabs().iter().map(|t| t.id).collect::<Vec<_>>(), ids);
     }
 
     #[test]
@@ -943,11 +949,13 @@ mod tests {
     }
 
     #[test]
-    fn launch_drops_tabs_removed_while_the_app_was_closed() {
+    fn launch_sends_tabs_removed_while_the_app_was_closed_home_keeping_their_ids() {
         let stored = set(&[team("a"), project("p"), team("b")], 1);
+        let id = stored.tabs()[1].id;
         let tabs = TabSet::for_launch(Some(stored), None, &home(), exists_except(&[project("p")]));
-        assert_eq!(tabs.keys(), [team("a"), team("b")]);
-        assert_eq!(tabs.active_key(), &team("b"));
+        assert_eq!(tabs.keys(), [team("a"), home(), team("b")]);
+        assert_eq!(tabs.tabs()[1].id, id);
+        assert_eq!(tabs.active_id(), id);
     }
 
     #[test]

@@ -412,10 +412,21 @@ impl App {
             Some(s) => (Some(s.tabs), s.pages),
             None => (None, Default::default()),
         };
+        let stored_keys: std::collections::HashMap<_, _> = stored_set
+            .iter()
+            .flat_map(|s| s.tabs().iter().map(|t| (t.id, t.key.clone())))
+            .collect();
         let (teams, dashboards) = (&self.teams, &self.dashboards);
         let set = TabSet::for_launch(stored_set, self.resolved_home_key(), &fallback, |key| {
             tab_subject_exists(teams, dashboards, key)
         });
+        // A Tab sent Home no longer has the stored page of the removed one.
+        let mut pages = pages;
+        for tab in set.tabs() {
+            if stored_keys.get(&tab.id).is_some_and(|k| *k != tab.key) {
+                pages.remove(&tab.id);
+            }
+        }
         let active = set.active().clone();
         let panels = crate::db::panel_states::load(&conn).unwrap_or_default();
         self.restored_panels = tab_state::launch_panels(panels, set.tabs(), &active);
