@@ -745,7 +745,6 @@ impl TerminalState {
                 PaneView {
                     slot,
                     pane: id.map(|_| &self.panes[slot]),
-                    focused: slot == self.panel.focused_pane,
                     too_small,
                     offer: if id.is_none() { offer.clone() } else { Vec::new() },
                     notice: id.and_then(|id| {
@@ -1329,7 +1328,7 @@ impl TerminalState {
     /// Size in cells of the pane in `slot`.
     fn grid(&self, cell: (f32, f32), slot: usize) -> (u16, u16) {
         let sizes = panel::pane_sizes(self.body(), self.panel.layout, self.dock, &self.panel.splits);
-        let (w, h) = sizes[slot.min(MAX_PANES - 1)];
+        let (w, h) = panel::pane_content(sizes[slot.min(MAX_PANES - 1)]);
         panel::grid_for(w, h, cell.0, cell.1)
     }
 

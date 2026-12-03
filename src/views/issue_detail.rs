@@ -1,4 +1,4 @@
-use iced::widget::{button, column, container, pick_list, row, scrollable, text_editor};
+use iced::widget::{button, column, container, pick_list, row, text_editor};
 use crate::views::text;
 use iced::{Alignment, Border, Color, Element, Length, Theme};
 
@@ -328,13 +328,14 @@ pub fn view<'a>(
         ));
     let left = column![]
         .spacing(space::S6)
-        .padding(space::S8)
+        // Less above the title: the header's rule already sets it apart.
+        .padding(iced::Padding { top: space::S4, ..iced::Padding::new(space::S8) })
         .width(Length::Fill)
         .push(head)
         .push(sections);
 
     let page = row![].width(Length::Fill).height(Length::Fill).push(
-        container(track(scrollable(left), ScrollKey::IssueDetail))
+        container(track(crate::views::scrollbar::scrollable(left), ScrollKey::IssueDetail))
             .width(Length::Fill)
             .height(Length::Fill),
     );

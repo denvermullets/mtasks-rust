@@ -364,6 +364,9 @@ pub enum Message {
     /// The title strip was double-clicked: zoom or minimize per the macOS
     /// setting (JRST-536).
     TitlebarDoubleClick,
+    /// The window's title bar measured this tall once its toolbar was set
+    /// (see `window_effects::native_titlebar`).
+    TitlebarHeight(f32),
     /// `/` or the palette command on the issue or project page: show or hide
     /// that page's Properties.
     ToggleProperties,
@@ -1127,6 +1130,8 @@ pub struct App {
     /// Whether the sidebar's right edge is being dragged (its live width is
     /// `config.sidebar_width`, saved on release).
     sidebar_drag: bool,
+    /// Height of the macOS title bar, which the title strip matches.
+    titlebar_height: f32,
     /// Recently closed Tabs, most recent last: each key with the position it
     /// was closed from and the page it was on, for Cmd+Shift+T.
     closed_tabs: Vec<tab_update::ClosedTab>,
@@ -4212,6 +4217,7 @@ impl App {
             tab_drag: None,
             modifiers: keyboard::Modifiers::default(),
             sidebar_drag: false,
+            titlebar_height: crate::window_effects::DEFAULT_TITLEBAR_HEIGHT,
             closed_tabs: Vec::new(),
             tab_projects: HashMap::new(),
             text_undo: Default::default(),
@@ -7412,6 +7418,9 @@ impl App {
             Message::TitlebarDoubleClick => {
                 return crate::titlebar::double_click();
             }
+            Message::TitlebarHeight(height) => {
+                self.titlebar_height = height;
+            }
             Message::SidebarWidthReset => {
                 self.sidebar_drag = false;
                 let mut new_cfg = self.config.clone();
@@ -7575,7 +7584,12 @@ impl App {
                 }
             }
 
-            Message::WindowOpened => return self.apply_window_blur(),
+            Message::WindowOpened => {
+                return Task::batch([
+                    self.apply_window_blur(),
+                    crate::window_effects::native_titlebar().map(Message::TitlebarHeight),
+                ]);
+            }
 
             Message::SettingsNativeNotificationsToggled(on) => {
                 let mut new_cfg = self.config.clone();
@@ -9061,7 +9075,7 @@ impl App {
             },
         });
         let sidebar_column = column![
-            iced::widget::scrollable(team_sidebar).height(Length::Fill),
+            crate::views::scrollbar::scrollable(team_sidebar).height(Length::Fill),
             team_list::footer(self.selected_team_id.is_some(), self.updater.view().needs_attention()),
         ];
 
@@ -9415,10 +9429,28 @@ impl App {
             })
             .into();
 
-        let main_pane: Element<'_, Message> = match right_panel {
-            Some(panel) => row![main_pane, panel].width(Length::Fill).height(Length::Fill).into(),
-            None => main_pane,
+        // The page (header + main pane) floats as a rounded panel on the
+        // window background, macOS style; a docked Terminal panel is a panel
+        // of its own beside or under it (see `panel_card`).
+        use crate::views::panel_card::{self, GUTTER};
+        let page_card = panel_card::card(column![header, main_pane], Length::Fill, Length::Fill);
+
+        let panels: Element<'_, Message> = match right_panel {
+            // The Terminal panel leads with its drag handle, which spans the gap.
+            Some(panel) => row![page_card, panel].width(Length::Fill).height(Length::Fill).into(),
+            None => page_card,
         };
+        let panels = column![panels]
+            .push(terminal_panel)
+            .spacing(GUTTER)
+            .width(Length::Fill)
+            .height(Length::Fill);
+        // Left of the panels, the sidebar's resize handle is the gap.
+        let left_gap = if self.sidebar_width() > 0.0 { 0.0 } else { GUTTER };
+        let panels = container(panels)
+            .padding(iced::Padding { top: 0.0, right: GUTTER, bottom: 0.0, left: left_gap })
+            .width(Length::Fill)
+            .height(Length::Fill);
 
         let main_content = column![]
             .push(tab_bar::view(
@@ -9432,31 +9464,21 @@ impl App {
                 self.tab_drag.as_ref().filter(|d| d.moved).map(|d| d.index),
                 !self.closed_tabs.is_empty(),
             ))
-            .push(header)
-            .push(main_pane)
-            .push(terminal_panel)
+            .push(panels)
             .push(status)
             .width(Length::Fill)
             .height(Length::Fill);
 
         let sidebar_w = self.sidebar_width();
+        // The sidebar sits straight on the window background, no fill of its own.
         let layout = row![]
             .push((sidebar_w > 0.0).then(|| {
                 container(row![
                     container(sidebar_column).width(Length::Fill).height(Length::Fill),
                     team_list::resize_handle(),
                 ])
-                    .width(Length::Fixed(sidebar_w))
-                    .height(Length::Fill)
-                    .style(|_theme: &Theme| iced::widget::container::Style {
-                        background: Some(iced::Background::Color(t::base(t::bg_menu()))),
-                        border: iced::Border {
-                            color: t::border(),
-                            width: 0.0,
-                            radius: 0.0.into(),
-                        },
-                        ..Default::default()
-                    })
+                .width(Length::Fixed(sidebar_w))
+                .height(Length::Fill)
             }))
             .push(main_content)
             .width(Length::Fill)
@@ -9466,8 +9488,9 @@ impl App {
             .width(Length::Fill)
             .height(Length::Fill)
             .style(|_theme: &Theme| iced::widget::container::Style {
-                // Under the base layers while opaque; dropped while translucent.
-                background: t::repaint(t::bg_primary()),
+                // The window background: the sidebar, bars and the gaps
+                // between panels all show it.
+                background: Some(iced::Background::Color(panel_card::window_color())),
                 ..Default::default()
             })
             .into();
@@ -9836,7 +9859,7 @@ impl App {
         // The title strip goes outside the modals so they don't cover it, but
         // inside the stacks below: the hover card is placed in window coordinates.
         let content: Element<'_, Message> = if cfg!(target_os = "macos") {
-            column![header::titlebar(self.title()), content].into()
+            column![header::titlebar(self.title(), self.titlebar_height), content].into()
         } else {
             content
         };

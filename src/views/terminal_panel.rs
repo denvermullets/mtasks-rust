@@ -574,8 +574,6 @@ pub struct PaneView<'a> {
     pub slot: usize,
     /// The canvas to draw, or `None` for an empty pane.
     pub pane: Option<&'a Pane>,
-    /// The pane that takes keys.
-    pub focused: bool,
     /// Under 20x4 cells: say so instead of drawing.
     pub too_small: bool,
     /// For an empty pane: the team's Terminals no pane shows.
@@ -620,7 +618,7 @@ fn move_menu<'a>(groups: Vec<MoveGroup>) -> Element<'a, Message> {
             );
         }
     }
-    container(scrollable::Scrollable::new(list).width(Length::Fill))
+    container(crate::views::scrollbar::scrollable(list).width(Length::Fill))
         .max_height(160)
         .width(Length::Fill)
         .style(|_theme: &Theme| container::Style {
@@ -797,7 +795,7 @@ fn exited_bar<'a>(id: TerminalId, kind: PaneNotice) -> Element<'a, Message> {
 }
 
 /// One pane: its canvas (with the exited bar over it), or the picker for an
-/// empty pane. A focused pane in a multi-pane layout has an accent outline.
+/// empty pane, as a rounded panel of its own.
 fn pane_body<'a>(pv: PaneView<'a>) -> Element<'a, Message> {
     let slot = pv.slot;
     let inner: Element<'a, Message> = match pv.pane {
@@ -830,19 +828,20 @@ fn pane_body<'a>(pv: PaneView<'a>) -> Element<'a, Message> {
             container(picks).center_x(Length::Fill).center_y(Length::Fill).into()
         }
     };
-    let focused = pv.focused;
-    container(inner)
-        .width(Length::FillPortion(1))
+    // Each pane is a rounded panel of its own, the Terminal inset so its text
+    // clears the corners (the grid size allows for it: `pane_content`). Its
+    // base layer sits under the Terminal, which skips its own background
+    // while the window is translucent. The strip's pill marks the focused
+    // pane's Terminal, so the panel itself has no focus outline.
+    let inner = container(inner)
+        .padding(crate::terminal::panel::PANE_PADDING)
+        .width(Length::Fill)
         .height(Length::Fill)
-        .style(move |_theme: &Theme| container::Style {
-            border: iced::Border {
-                color: if focused { t::accent() } else { iced::Color::TRANSPARENT },
-                width: if focused { 1.0 } else { 0.0 },
-                radius: 0.0.into(),
-            },
+        .style(|_theme: &Theme| container::Style {
+            background: Some(iced::Background::Color(t::base(t::bg_primary()))),
             ..Default::default()
-        })
-        .into()
+        });
+    crate::views::panel_card::card(inner, Length::Fill, Length::Fill)
 }
 
 pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
@@ -866,7 +865,7 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
     if let Some(note) = p.note {
         names = names.push(text(note).size(12).color(t::text_muted()));
     }
-    let names = scrollable::Scrollable::with_direction(
+    let names = crate::views::scrollbar::with_direction(
         names,
         scrollable::Direction::Horizontal(
             scrollable::Scrollbar::new().width(3).scroller_width(3).margin(0),
@@ -926,11 +925,8 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
         .height(STRIP_HEIGHT)
         .center_y(STRIP_HEIGHT)
         .width(Length::Fill)
-        .style(|_theme: &Theme| container::Style {
-            background: Some(iced::Background::Color(t::base(t::bg_menu()))),
-            border: iced::Border { color: t::border(), width: 1.0, radius: 0.0.into() },
-            ..Default::default()
-        });
+        // On the window background, above the panes' panels.
+        ;
 
     // Docked at the bottom, dragging the strip resizes the panel (JRST-397).
     // Docked right, the left edge does.
@@ -962,12 +958,6 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
         grid = grid.push(line);
     }
     let grid = column![].width(Length::Fill).height(Length::Fill).push(menu).push(grid);
-    // While translucent, one base layer behind every pane (the panes skip
-    // their own backgrounds); opaque, the panes paint as before.
-    let grid = container(grid).width(Length::Fill).height(Length::Fill).style(|_theme: &Theme| container::Style {
-        background: t::translucent().then(|| iced::Background::Color(t::base(t::bg_primary()))),
-        ..Default::default()
-    });
     match p.dock {
         Dock::Bottom => column![strip, grid].width(Length::Fill).height(Length::Fixed(p.height)).into(),
         Dock::Right => {
@@ -976,17 +966,13 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
             let body = crate::views::measure::measure(grid, |size| {
                 Message::Terminal(TerminalMessage::BodySize(size))
             });
-            let handle = iced::widget::mouse_area(
-                container(iced::widget::Space::new().width(Length::Fixed(HANDLE_WIDTH)).height(Length::Fill))
-                    .width(Length::Fixed(HANDLE_WIDTH))
-                    .height(Length::Fill)
-                    .style(|_theme: &Theme| container::Style {
-                        background: Some(iced::Background::Color(t::border())),
-                        ..Default::default()
-                    }),
-            )
-            .on_press(Message::Terminal(TerminalMessage::DragStart))
-            .interaction(mouse::Interaction::ResizingHorizontally);
+            // The handle is the gap left of the panel.
+            let handle = crate::views::panel_card::sash(
+                crate::views::panel_card::SashAxis::Vertical,
+                HANDLE_WIDTH,
+                Message::Terminal(TerminalMessage::DragStart),
+                None,
+            );
             row![handle, column![strip, body].width(Length::Fill).height(Length::Fill)]
                 .width(Length::Fixed(p.width))
                 .height(Length::Fill)
@@ -1127,32 +1113,13 @@ fn portions(weights: &[f32; MAX_PANES], n: usize) -> Vec<u16> {
 /// The gap after column or row `index` of the panes: a thin line in the
 /// middle of a strip wide enough to grab, which a drag moves.
 fn divider<'a>(axis: Axis, index: usize) -> Element<'a, Message> {
-    let line = |w: Length, h: Length| {
-        container(iced::widget::Space::new().width(w).height(h)).style(|_theme: &Theme| container::Style {
-            background: Some(iced::Background::Color(t::border())),
-            ..Default::default()
-        })
+    use crate::views::panel_card::{sash, SashAxis};
+    // Cols sit side by side, so the gap between them runs vertically.
+    let gap_axis = match axis {
+        Axis::Cols => SashAxis::Vertical,
+        Axis::Rows => SashAxis::Horizontal,
     };
-    let (strip, cursor) = match axis {
-        Axis::Cols => (
-            container(line(Length::Fixed(1.0), Length::Fill))
-                .width(Length::Fixed(PANE_GAP))
-                .height(Length::Fill)
-                .align_x(Horizontal::Center),
-            mouse::Interaction::ResizingHorizontally,
-        ),
-        Axis::Rows => (
-            container(line(Length::Fill, Length::Fixed(1.0)))
-                .width(Length::Fill)
-                .height(Length::Fixed(PANE_GAP))
-                .align_y(Vertical::Center),
-            mouse::Interaction::ResizingVertically,
-        ),
-    };
-    iced::widget::mouse_area(strip)
-        .on_press(Message::Terminal(TerminalMessage::SplitDragStart(axis, index)))
-        .interaction(cursor)
-        .into()
+    sash(gap_axis, PANE_GAP, Message::Terminal(TerminalMessage::SplitDragStart(axis, index)), None)
 }
 
 #[cfg(test)]

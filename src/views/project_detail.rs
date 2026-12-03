@@ -1,4 +1,4 @@
-use iced::widget::{button, column, container, mouse_area, pick_list, row, scrollable, text_editor, text_input};
+use iced::widget::{button, column, container, mouse_area, pick_list, row, text_editor, text_input};
 use crate::views::text;
 use iced::{Alignment, Border, Element, Length, Theme};
 
@@ -361,7 +361,7 @@ pub fn view<'a>(
         .height(Length::Fill)
         .push(
             container(
-                track(scrollable(left), ScrollKey::ProjectDetail),
+                track(crate::views::scrollbar::scrollable(left), ScrollKey::ProjectDetail),
             )
                 .width(Length::Fill)
                 .height(Length::Fill),

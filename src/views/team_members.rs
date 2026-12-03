@@ -1,4 +1,4 @@
-use iced::widget::{button, column, container, row, scrollable};
+use iced::widget::{button, column, container, row};
 use crate::views::text;
 use iced::{Border, Element, Length, Theme};
 
@@ -34,7 +34,7 @@ pub fn modal_view<'a>(team: &'a Team, members: &'a [Member]) -> Element<'a, Mess
                     .push(text(&member.email).size(12).color(t::text_muted())),
             );
         }
-        scrollable(col).height(Length::Shrink).into()
+        crate::views::scrollbar::scrollable(col).height(Length::Shrink).into()
     };
 
     let mut footer = row![].spacing(8).push(

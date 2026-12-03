@@ -2,7 +2,7 @@
 //! are bold with a dot; the selected row is highlighted. Selection and the
 //! filter live in `crate::inbox::InboxState`.
 
-use iced::widget::{button, column, container, mouse_area, row, scrollable, Column};
+use iced::widget::{button, column, container, mouse_area, row, Column};
 use crate::views::text;
 use iced::widget::text::LineHeight;
 use iced::{Alignment, Border, Element, Length, Theme};
@@ -68,7 +68,7 @@ fn list<'a>(state: &'a InboxState) -> Element<'a, Message> {
         .map(|(i, n)| notification_row(i, n, i == state.selected))
         .collect();
     track(
-        scrollable(Column::with_children(rows).width(Length::Fill)),
+        crate::views::scrollbar::scrollable(Column::with_children(rows).width(Length::Fill)),
         ScrollKey::Inbox,
     )
     .height(Length::Fill)

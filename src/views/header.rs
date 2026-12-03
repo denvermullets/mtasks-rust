@@ -125,28 +125,18 @@ pub fn delete_view_button<'a>(view_id: &str, read_only: bool) -> Element<'a, Mes
         .into()
 }
 
-/// Height of the macOS title bar, which the window draws its traffic lights in.
-const TITLEBAR_HEIGHT: f32 = 28.0;
-
 /// Themed strip behind the transparent macOS title bar (see `main.rs`). macOS
 /// still drags the window from here, but the app's view covers the title bar,
 /// so the strip catches double-clicks itself (see `titlebar.rs`).
-pub fn titlebar<'a>(title: String) -> Element<'a, Message> {
+/// `height` is the macOS title bar's, which the window draws its traffic
+/// lights in.
+pub fn titlebar<'a>(title: String, height: f32) -> Element<'a, Message> {
     let bar = container(text(title).size(t::type_scale::XS).color(t::text_muted()))
         .center_x(Length::Fill)
-        .center_y(Length::Fixed(TITLEBAR_HEIGHT))
-        .style(|_theme: &Theme| container::Style {
-            background: Some(iced::Background::Color(t::base(t::bg_menu()))),
-            ..Default::default()
-        });
-    let rule = container(iced::widget::Space::new().height(1.0))
-        .width(Length::Fill)
-        .style(|_theme: &Theme| container::Style {
-            background: Some(iced::Background::Color(t::border())),
-            ..Default::default()
-        });
-    let bar = iced::widget::mouse_area(bar).on_double_click(Message::TitlebarDoubleClick);
-    iced::widget::column![bar, rule].into()
+        .center_y(Length::Fixed(height));
+    // No fill or rule: the strip is part of the window background, as on
+    // native macOS windows.
+    iced::widget::mouse_area(bar).on_double_click(Message::TitlebarDoubleClick).into()
 }
 
 /// The dashboard's top bar (web `h-14 bg-menu border-b`): breadcrumb on the
@@ -173,16 +163,10 @@ pub fn dashboard_bar<'a>(
     .center_y(Length::Fixed(t::space::S12 + t::space::S2))
     .width(Length::Fill)
     .style(|_theme: &Theme| container::Style {
-        background: Some(iced::Background::Color(t::base(t::bg_menu()))),
+        background: Some(iced::Background::Color(t::base(t::bg_primary()))),
         ..Default::default()
     });
-    let rule = container(iced::widget::Space::new().height(1.0))
-        .width(Length::Fill)
-        .style(|_theme: &Theme| container::Style {
-            background: Some(iced::Background::Color(t::border())),
-            ..Default::default()
-        });
-    iced::widget::column![bar, rule].into()
+    iced::widget::column![bar, hairline()].into()
 }
 
 /// Top strip above the main pane: breadcrumb on the left; Search, Display and
@@ -220,12 +204,20 @@ pub fn view<'a>(
     }
     .padding([5, 10])
     .size(13)
-    .width(Length::Fixed(220.0));
+    .width(Length::Fixed(220.0))
+    .style(|theme: &Theme, status| {
+        let mut style = text_input::default(theme, status);
+        style.border.radius = t::radius::SM.into();
+        style
+    });
 
     let display = button(text("Display").size(13))
         .on_press_maybe(board_controls.map(|_| Message::OpenDisplayOptions))
         .padding([5, 12])
-        .style(button::secondary);
+        .style(|theme: &Theme, status| button::Style {
+            border: Border { radius: t::radius::SM.into(), ..Default::default() },
+            ..button::secondary(theme, status)
+        });
 
     // Filter button with an active-filter count badge.
     let filter_count = board_controls.unwrap_or(0);
@@ -247,6 +239,7 @@ pub fn view<'a>(
                     radius: 4.0.into(),
                 };
             }
+            style.border.radius = t::radius::SM.into();
             style
         });
 
@@ -309,16 +302,27 @@ pub fn view<'a>(
             .push(new_button);
     }
 
-    container(content)
+    // The panel's own color with a hairline under it, so the top of the
+    // page's panel reads as one surface (macOS toolbar style).
+    let bar = container(content)
         .padding([8, 16])
         .width(Length::Fill)
         .style(|_theme: &Theme| container::Style {
-            background: Some(iced::Background::Color(t::base(t::bg_secondary()))),
-            border: Border {
-                color: t::border(),
-                width: 0.0,
-                radius: 0.0.into(),
-            },
+            background: Some(iced::Background::Color(t::base(t::bg_primary()))),
+            ..Default::default()
+        });
+    iced::widget::column![bar, hairline()].into()
+}
+
+/// A 1px rule in the theme's stroke, softened like the panels' outline.
+fn hairline<'a>() -> Element<'a, Message> {
+    container(iced::widget::Space::new().height(1.0))
+        .width(Length::Fill)
+        .style(|_theme: &Theme| container::Style {
+            background: Some(iced::Background::Color({
+                let c = t::border();
+                iced::Color { a: c.a * 0.6, ..c }
+            })),
             ..Default::default()
         })
         .into()

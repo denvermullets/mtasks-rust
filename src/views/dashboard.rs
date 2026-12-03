@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use iced::alignment::Horizontal;
-use iced::widget::{button, column, container, mouse_area, pick_list, row, scrollable, stack, svg, Column, Space};
+use iced::widget::{button, column, container, mouse_area, pick_list, row, stack, svg, Column, Space};
 use crate::views::text;
 use iced::{Alignment, Border, Color, Element, Length, Padding, Theme};
 
@@ -157,7 +157,7 @@ pub fn view<'a>(
 
     container(
         track(
-            scrollable(container(page).center_x(Length::Fill).padding(PAGE_PAD)),
+            crate::views::scrollbar::scrollable(container(page).center_x(Length::Fill).padding(PAGE_PAD)),
             ScrollKey::Dashboard,
         )
         .height(Length::Fill),

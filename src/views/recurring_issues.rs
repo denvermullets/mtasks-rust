@@ -5,7 +5,7 @@
 //! a `header_cell` in `view` and a cell in `recurring_row`; add a row action in
 //! `recurring_row` (a `mouse_area` / button on the row) with its own `Message`.
 
-use iced::widget::{button, column, container, mouse_area, row, scrollable};
+use iced::widget::{button, column, container, mouse_area, row};
 use crate::views::text;
 use iced::{Alignment, Element, Length, Theme};
 
@@ -75,7 +75,7 @@ pub fn view<'a>(rows: &'a [RecurringIssueRow]) -> Element<'a, Message> {
             .push(header)
             .push(divider())
             .push(
-                track(scrollable(body), ScrollKey::RecurringIssues).height(Length::Fill),
+                track(crate::views::scrollbar::scrollable(body), ScrollKey::RecurringIssues).height(Length::Fill),
             ),
     )
     .width(Length::Fill)

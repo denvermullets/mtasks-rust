@@ -308,14 +308,17 @@ fn code_block<'a>(parsed: &Parsed, code: &document::CodeBlock, size: f32) -> Ele
     // is left uncaptured and the page scrolls. Sideways trackpad motion and
     // shift+wheel scroll the block. The padding is inside the scrollable so
     // the scrollbar sits in the bottom padding instead of over the text.
-    let scroll = scrollable(container(body).padding(t::space::S3))
+    let scroll = crate::views::scrollbar::scrollable(container(body).padding(t::space::S3))
         .direction(scrollable::Direction::Both {
             vertical: scrollable::Scrollbar::new().width(0).scroller_width(0),
             horizontal: scrollable::Scrollbar::new().width(6).scroller_width(6),
         })
         .style(|theme: &Theme, status| {
-            let mut s = scrollable::default(theme, status);
-            s.horizontal_rail.scroller.background = iced::Background::Color(Color { a: CODE_SCROLLER_ALPHA, ..t::CODE_BLOCK_TEXT });
+            // The app's fading bar, in the code block's own color.
+            let mut s = crate::views::scrollbar::style(theme, status);
+            let shown = matches!(s.horizontal_rail.scroller.background, iced::Background::Color(c) if c.a > 0.0);
+            let a = if shown { CODE_SCROLLER_ALPHA } else { 0.0 };
+            s.horizontal_rail.scroller.background = iced::Background::Color(Color { a, ..t::CODE_BLOCK_TEXT });
             s
         });
     container(scroll)

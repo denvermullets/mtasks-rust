@@ -1,6 +1,6 @@
 //! The "What's new" modal: the bundled CHANGELOG.md, newest release first.
 
-use iced::widget::{button, column, container, row, scrollable};
+use iced::widget::{button, column, container, row};
 use iced::{Border, Element, Length, Theme};
 
 use crate::app::Message;
@@ -39,7 +39,7 @@ pub fn view<'a>(ctx: &crate::views::body::BodyCtx<'a>) -> Element<'a, Message> {
                 ),
         )
         .push(
-            scrollable(container(notes).padding(iced::Padding { right: 12.0, ..Default::default() }))
+            crate::views::scrollbar::scrollable(container(notes).padding(iced::Padding { right: 12.0, ..Default::default() }))
                 .height(Length::Fixed(460.0)),
         )
         .push(

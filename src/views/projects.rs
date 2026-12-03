@@ -1,4 +1,4 @@
-use iced::widget::{button, column, container, responsive, row, scrollable, text_editor};
+use iced::widget::{button, column, container, responsive, row, text_editor};
 use crate::views::text;
 use iced::{Alignment, Border, Color, Element, Length, Theme};
 
@@ -242,7 +242,7 @@ pub fn page<'a>(
         .push(field("Due Date", date(date_picker::DateField::ProjectDue, &form.due_date, Message::ProjectDueDateChanged)))
         .push(field("Roadmap commitment", select(ProjectMenu::Roadmap)))
         .push(column![form_page::rule(), actions].spacing(space::S6));
-    let sidebar = container(scrollable(sidebar.padding(space::S6)).height(Length::Fill))
+    let sidebar = container(crate::views::scrollbar::scrollable(sidebar.padding(space::S6)).height(Length::Fill))
         .width(Length::Fixed(util::SIDEBAR_WIDTH))
         .height(Length::Fill)
         .style(|_theme: &Theme| container::Style {
@@ -548,7 +548,7 @@ fn table<'a>(
                 ..Default::default()
             }),
         )
-        .push(track(scrollable(rows), ScrollKey::Projects).height(Length::Fill))
+        .push(track(crate::views::scrollbar::scrollable(rows), ScrollKey::Projects).height(Length::Fill))
         .into()
 }
 

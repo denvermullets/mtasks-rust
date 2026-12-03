@@ -240,7 +240,7 @@ pub fn view<'a>(
             bar = bar.push(tab);
         }
     }
-    let scroller = scrollable(bar)
+    let scroller = crate::views::scrollbar::scrollable(bar)
         .id(scroll_id())
         .direction(scrollable::Direction::Horizontal(
             scrollable::Scrollbar::new().width(0).scroller_width(0),
@@ -267,11 +267,6 @@ pub fn view<'a>(
             .align_y(iced::Alignment::Center),
     )
         .width(Length::Fill)
-        .style(|_theme: &Theme| container::Style {
-            background: Some(iced::Background::Color(t::base(t::bg_menu()))),
-            border: Border { color: t::border(), width: 0.0, radius: 0.0.into() },
-            ..Default::default()
-        })
         .into()
 }
 

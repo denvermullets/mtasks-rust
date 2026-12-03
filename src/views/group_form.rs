@@ -5,7 +5,7 @@
 //! A new source kind joins by adding a `*_sources` block to `source_picker`
 //! whose rows send `Message::GroupToggleSource` and `Message::GroupSetIncludeAll`.
 
-use iced::widget::{button, column, container, row, scrollable, Column};
+use iced::widget::{button, column, container, row, Column};
 use crate::views::{checkbox, text};
 use iced::{Element, Length, Theme};
 
@@ -63,7 +63,7 @@ pub fn modal<'a>(
         )
         .push(swatches(&draft.color))
         .push(text("Sources").size(13).color(t::text_secondary()))
-        .push(scrollable(source_picker(draft, teams, projects, labels)).height(Length::Fixed(200.0)))
+        .push(crate::views::scrollbar::scrollable(source_picker(draft, teams, projects, labels)).height(Length::Fixed(200.0)))
         .push(
             row![]
                 .spacing(8)

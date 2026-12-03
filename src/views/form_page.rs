@@ -3,7 +3,7 @@
 //! floating in a modal (JRST-454). The app header supplies the top bar
 //! (`‹ Back` + crumbs); these pieces lay out the page below it.
 
-use iced::widget::{button, column, container, row, scrollable, svg, text_editor, text_input, Column, Space};
+use iced::widget::{button, column, container, row, svg, text_editor, text_input, Column, Space};
 use iced::{Alignment, Border, Color, Element, Length, Theme};
 
 use crate::app::Message;
@@ -19,7 +19,7 @@ pub const WIDTH_3XL: f32 = 768.0;
 
 /// The page body: scrolls, `p-8`, content capped at `max_width` and centered.
 pub fn centered<'a>(content: impl Into<Element<'a, Message>>, max_width: f32) -> Element<'a, Message> {
-    scrollable(
+    crate::views::scrollbar::scrollable(
         container(container(content).max_width(max_width).width(Length::Fill))
             .center_x(Length::Fill)
             .padding(space::S8),
@@ -31,7 +31,7 @@ pub fn centered<'a>(content: impl Into<Element<'a, Message>>, max_width: f32) ->
 /// Same padding and scrolling as `centered`, left-aligned (the project page's
 /// left column sits against its Properties sidebar).
 pub fn left<'a>(content: impl Into<Element<'a, Message>>, max_width: f32) -> Element<'a, Message> {
-    scrollable(
+    crate::views::scrollbar::scrollable(
         container(container(content).max_width(max_width).width(Length::Fill))
             .width(Length::Fill)
             .padding(space::S8),
@@ -314,7 +314,7 @@ pub fn option_menu<'a>(options: Vec<(String, bool, Message)>, cursor: Option<usi
             .into()
     });
     container(
-        scrollable(Column::with_children(rows).width(Length::Fill))
+        crate::views::scrollbar::scrollable(Column::with_children(rows).width(Length::Fill))
             .id(menu_scroll_id())
             .height(Length::Shrink),
     )
@@ -426,7 +426,7 @@ pub fn label_menu<'a>(
                 }),
         );
     }
-    container(scrollable(list).id(menu_scroll_id()).height(Length::Shrink))
+    container(crate::views::scrollbar::scrollable(list).id(menu_scroll_id()).height(Length::Shrink))
         .max_height(LABEL_MENU_MAX_HEIGHT)
         .width(Length::Fixed(320.0))
         .padding([space::S1, 0.0])

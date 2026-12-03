@@ -31,6 +31,8 @@ pub mod lane_icon;
 pub mod lightbox;
 pub mod labels;
 pub mod new_tab_menu;
+pub mod panel_card;
+pub mod scrollbar;
 pub mod placeholder;
 pub mod progress_chart;
 pub mod project_detail;

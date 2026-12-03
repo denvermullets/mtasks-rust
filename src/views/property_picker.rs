@@ -10,7 +10,7 @@
 //! toggle in place and stay open, with a "Create" row when the search has no
 //! exact match.
 
-use iced::widget::{button, column, container, mouse_area, row, scrollable, Space};
+use iced::widget::{button, column, container, mouse_area, row, Space};
 use crate::views::text;
 use iced::{Alignment, Border, Color, Element, Length, Padding, Point, Rectangle, Size, Theme};
 
@@ -493,7 +493,7 @@ pub fn sidebar_menu(state: &PickerState) -> Element<'_, Message> {
             menu = menu.push(search_box(state, placeholder)).push(rule());
         }
     }
-    menu = menu.push(container(scrollable(list(state))).max_height(LIST_MAX_H));
+    menu = menu.push(container(crate::views::scrollbar::scrollable(list(state))).max_height(LIST_MAX_H));
     if state.field == Field::Project {
         menu = menu.push(rule()).push(new_project_row());
     }
@@ -523,7 +523,7 @@ pub fn view(state: &PickerState, window: Size) -> Element<'_, Message> {
     if let Some(placeholder) = state.field.placeholder() {
         popover = popover.push(search_box(state, placeholder)).push(rule());
     }
-    popover = popover.push(container(scrollable(list(state))).max_height(LIST_MAX_H));
+    popover = popover.push(container(crate::views::scrollbar::scrollable(list(state))).max_height(LIST_MAX_H));
     if state.field == Field::Project {
         popover = popover.push(rule()).push(new_project_row());
     }

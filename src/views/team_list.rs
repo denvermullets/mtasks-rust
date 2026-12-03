@@ -117,7 +117,7 @@ pub fn view<'a>(state: SidebarState<'a>) -> Element<'a, Message> {
             .on_press(Message::OpenDashboard(d.id.clone()))
             .padding([6, 14])
             .width(Length::Fill)
-            .style(move |_theme: &Theme, _status| selected_row_style(active)),
+            .style(move |_theme: &Theme, status| selected_row_style(active, status)),
         );
     }
 
@@ -194,7 +194,7 @@ pub fn view<'a>(state: SidebarState<'a>) -> Element<'a, Message> {
 
 
     container(col)
-        .padding(0)
+        .padding([0.0, ROW_INSET])
         .width(Length::Fill)
         .style(|_theme: &Theme| container::Style {
             background: t::repaint(t::bg_menu()),
@@ -452,7 +452,7 @@ fn sub_row<'a>(icon: &'static str, label: &'a str, active: bool, on_press: Messa
     .on_press(on_press)
     .padding(iced::Padding { top: 5.0, right: 14.0, bottom: 5.0, left: SUB_PAD })
     .width(Length::Fill)
-    .style(move |_theme: &Theme, _status| selected_row_style(active))
+    .style(move |_theme: &Theme, status| selected_row_style(active, status))
     .into()
 }
 
@@ -475,7 +475,7 @@ fn saved_view_row<'a>(
     .on_press(Message::OpenSavedView(sv.id.clone()))
     .padding(iced::Padding { top: 5.0, right: 14.0, bottom: 5.0, left: NESTED_PAD })
     .width(Length::Fill)
-    .style(move |_theme: &Theme, _status| selected_row_style(active));
+    .style(move |_theme: &Theme, status| selected_row_style(active, status));
     let writable = !read_only;
     let menu = container(
         column![
@@ -625,7 +625,8 @@ pub const TOGGLE_WIDTH: f32 = 32.0;
 pub const MIN_SIDEBAR_WIDTH: f32 = 160.0;
 pub const MAX_SIDEBAR_WIDTH: f32 = 480.0;
 /// Width of the grab strip on the sidebar's right edge.
-pub const RESIZE_HANDLE_WIDTH: f32 = 4.0;
+/// The handle is the gap between the sidebar and the page's panel.
+pub const RESIZE_HANDLE_WIDTH: f32 = crate::views::panel_card::GUTTER;
 
 /// The sidebar's width for a stored (or dragged-to) `width`: the default
 /// when unset, otherwise kept within the drag limits.
@@ -638,15 +639,12 @@ pub fn sidebar_width(width: Option<f32>) -> f32 {
 /// The grab strip on the sidebar's right edge: drag to resize, double-click
 /// to go back to the default width.
 pub fn resize_handle<'a>() -> Element<'a, Message> {
-    iced::widget::mouse_area(
-        container(iced::widget::Space::new())
-            .width(Length::Fixed(RESIZE_HANDLE_WIDTH))
-            .height(Length::Fill),
+    crate::views::panel_card::sash(
+        crate::views::panel_card::SashAxis::Vertical,
+        RESIZE_HANDLE_WIDTH,
+        Message::SidebarDragStart,
+        Some(Message::SidebarWidthReset),
     )
-    .on_press(Message::SidebarDragStart)
-    .on_double_click(Message::SidebarWidthReset)
-    .interaction(iced::mouse::Interaction::ResizingHorizontally)
-    .into()
 }
 
 /// The button that collapses the sidebar (at the right of its top row) or,
@@ -753,15 +751,10 @@ pub fn footer<'a>(has_team: bool, settings_dot: bool) -> Element<'a, Message> {
             )
             .push(settings_row(settings_dot)),
     )
-    .padding([6, 0])
+    .padding([6.0, ROW_INSET])
     .width(Length::Fill)
     .style(|_theme: &Theme| container::Style {
         background: t::repaint(t::bg_menu()),
-        border: Border {
-            color: t::border(),
-            width: 1.0,
-            radius: 0.0.into(),
-        },
         ..Default::default()
     })
     .into()
@@ -851,7 +844,7 @@ fn inbox_row<'a>(active: bool, unread_count: i64) -> Element<'a, Message> {
         .on_press(Message::NavigateToView(View::Inbox))
         .padding([6, 14])
         .width(Length::Fill)
-        .style(move |_theme: &Theme, _status| selected_row_style(active))
+        .style(move |_theme: &Theme, status| selected_row_style(active, status))
         .into()
 }
 
@@ -885,30 +878,34 @@ fn nav_row<'a>(
     .on_press(on_press)
     .padding([6, left_pad])
     .width(Length::Fill)
-    .style(move |_theme: &Theme, _status| selected_row_style(active))
+    .style(move |_theme: &Theme, status| selected_row_style(active, status))
     .into()
 }
 
-fn selected_row_style(active: bool) -> button::Style {
+/// A selectable sidebar row: a rounded pill while it's the open page (macOS
+/// source-list style), a fainter one under the pointer.
+fn selected_row_style(active: bool, status: button::Status) -> button::Style {
+    let hovered = matches!(status, button::Status::Hovered);
+    let background = if active {
+        Some(iced::Background::Color(t::bg_card_focused()))
+    } else if hovered {
+        let c = t::bg_card_focused();
+        Some(iced::Background::Color(iced::Color { a: c.a * 0.5, ..c }))
+    } else {
+        t::repaint(t::bg_menu())
+    };
     button::Style {
-        background: if active {
-            Some(iced::Background::Color(t::bg_card_focused()))
-        } else {
-            t::repaint(t::bg_menu())
-        },
+        background,
         text_color: t::text_primary(),
-        border: Border {
-            color: if active {
-                t::accent()
-            } else {
-                iced::Color::TRANSPARENT
-            },
-            width: if active { 2.0 } else { 0.0 },
-            radius: 0.0.into(),
-        },
+        border: Border { radius: ROW_RADIUS.into(), ..Default::default() },
         ..Default::default()
     }
 }
+
+/// Corner radius of a sidebar row's highlight.
+const ROW_RADIUS: f32 = 6.0;
+/// Inset of the sidebar's rows from its edges, so highlights float as pills.
+const ROW_INSET: f32 = 8.0;
 
 fn plain_row_style(_theme: &Theme, _status: button::Status) -> button::Style {
     button::Style {

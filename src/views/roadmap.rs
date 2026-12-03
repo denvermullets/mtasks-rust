@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
-use iced::widget::{button, column, container, mouse_area, row, scrollable, stack, svg, Column};
+use iced::widget::{button, column, container, mouse_area, row, stack, svg, Column};
 use crate::views::text;
 use iced::mouse::Interaction;
 use iced::{Alignment, Border, Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
@@ -224,7 +224,7 @@ pub fn view<'a>(
         .push(container(header).padding([12, 16]))
         .push(divider())
         .push(
-            track(scrollable(container(lanes).padding(16)), ScrollKey::Roadmap)
+            track(crate::views::scrollbar::scrollable(container(lanes).padding(16)), ScrollKey::Roadmap)
                 .height(Length::Fill),
         );
 
@@ -869,7 +869,7 @@ pub fn add_modal_view<'a>(
                 }),
             );
         }
-        scrollable(items).height(Length::Fixed(280.0)).into()
+        crate::views::scrollbar::scrollable(items).height(Length::Fixed(280.0)).into()
     };
 
     let content = column![]

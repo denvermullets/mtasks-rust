@@ -3,7 +3,7 @@
 //! Update is staged, hidden otherwise. Automatic downloads never reach
 //! `Status`, so they stay quiet until ready.
 
-use iced::widget::{button, column, container, mouse_area, row, scrollable};
+use iced::widget::{button, column, container, mouse_area, row};
 use iced::{Alignment, Border, Element, Length, Theme};
 use semver::Version;
 
@@ -89,7 +89,7 @@ pub fn popover<'a>(
         .spacing(8)
         .push(text(format!("JAIT {} is ready", ready.version)).size(14).color(t::text_primary()))
         .push(text(format!("You have {installed}. It installs when you quit.")).size(12).color(t::text_muted()))
-        .push(scrollable(notes_section(&ready.notes, ctx)).height(Length::Shrink))
+        .push(crate::views::scrollbar::scrollable(notes_section(&ready.notes, ctx)).height(Length::Shrink))
         .push(
             row![]
                 .spacing(8)

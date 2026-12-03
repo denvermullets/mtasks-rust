@@ -1,4 +1,4 @@
-use iced::widget::{button, column, container, scrollable};
+use iced::widget::{button, column, container};
 use crate::views::text;
 use iced::{Border, Element, Length, Theme};
 
@@ -39,7 +39,7 @@ pub fn view<'a>(teams: &[&'a Team]) -> Element<'a, Message> {
             .color(t::text_muted())
             .into()
     } else {
-        scrollable(list).height(Length::Shrink).into()
+        crate::views::scrollbar::scrollable(list).height(Length::Shrink).into()
     };
 
     let content = column![]

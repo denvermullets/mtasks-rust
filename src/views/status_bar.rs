@@ -89,19 +89,8 @@ pub fn view<'a>(
         .push(sync_indicator(status, last_synced_at))
         .align_y(Alignment::Center);
 
-    container(bar)
-        .padding([6, 14])
-        .width(Length::Fill)
-        .style(|_theme: &Theme| container::Style {
-            background: Some(iced::Background::Color(t::base(t::bg_secondary()))),
-            border: Border {
-                color: t::border(),
-                width: 1.0,
-                radius: 0.0.into(),
-            },
-            ..Default::default()
-        })
-        .into()
+    // On the window background under the panels, no box of its own.
+    container(bar).padding([6, 14]).width(Length::Fill).into()
 }
 
 const TEXT_SIZE: f32 = 12.0;

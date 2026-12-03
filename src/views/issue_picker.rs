@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use iced::widget::{button, column, container, row, scrollable};
+use iced::widget::{button, column, container, row};
 use crate::views::text;
 use iced::{Border, Element, Length, Theme};
 
@@ -110,7 +110,7 @@ pub fn view<'a>(
             .color(t::text_muted())
             .into()
     } else {
-        scrollable(list).height(Length::Fixed(320.0)).into()
+        crate::views::scrollbar::scrollable(list).height(Length::Fixed(320.0)).into()
     };
 
     let content = column![]

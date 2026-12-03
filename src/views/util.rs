@@ -1,7 +1,7 @@
 //! Small view-layer formatting helpers shared across views.
 
 use chrono::{DateTime, Utc};
-use iced::widget::{column, container, pick_list, scrollable, text_input};
+use iced::widget::{column, container, pick_list, text_input};
 use crate::views::text;
 use iced::{Border, Element, Length, Theme};
 
@@ -253,7 +253,7 @@ pub fn sidebar_properties<'a, M: 'a>(props: Properties<'a, M>) -> Element<'a, M>
         )
         .extend(props.actions)
         .push(timestamps);
-    sidebar_panel(scrollable(content))
+    sidebar_panel(crate::views::scrollbar::scrollable(content))
 }
 
 /// Thin full-height rule standing in for a `border-l` between panes.
@@ -384,7 +384,7 @@ fn modal_layer<'a, M: 'a>(panel: impl Into<Element<'a, M>>, top: bool) -> Elemen
     // Shrink height: the scrollable's content must not fill its scroll axis,
     // and `container` would otherwise inherit a Fill height from the panel.
     let inner = container(panel).center_x(Length::Fill).height(Length::Shrink).padding(pad);
-    let scroll = scrollable(inner).width(Length::Fill).height(Length::Shrink);
+    let scroll = crate::views::scrollbar::scrollable(inner).width(Length::Fill).height(Length::Shrink);
     let outer = container(scroll).width(Length::Fill).height(Length::Fill);
     let outer = if top { outer.align_top(Length::Fill) } else { outer.center_y(Length::Fill) };
     outer

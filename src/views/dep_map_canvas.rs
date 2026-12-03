@@ -234,7 +234,7 @@ pub fn view_with_header<'a>(
         Some(h) => column![h, graph].into(),
         None => graph.into(),
     };
-    scrollable(content)
+    crate::views::scrollbar::scrollable(content)
         .direction(scrollable::Direction::Both {
             vertical: scrollable::Scrollbar::default(),
             horizontal: scrollable::Scrollbar::default(),

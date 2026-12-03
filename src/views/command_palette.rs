@@ -63,7 +63,7 @@ pub fn view(state: &PaletteState) -> Element<'_, Message> {
     // in place; Up/Down scroll the highlighted row into view (see app.rs).
     if !state.rows.is_empty() {
         let list = scroll::track(
-            scrollable(list).direction(scrollable::Direction::Vertical(
+            crate::views::scrollbar::scrollable(list).direction(scrollable::Direction::Vertical(
                 scrollable::Scrollbar::new().width(4).scroller_width(4).spacing(4),
             )),
             ScrollKey::Palette,

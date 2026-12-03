@@ -1,7 +1,7 @@
 //! Display-options dropdown and filter panel, opened from the header. Both are
 //! rendered as popovers anchored under the header's right edge (see `popover`).
 
-use iced::widget::{button, column, container, mouse_area, row, scrollable, Column};
+use iced::widget::{button, column, container, mouse_area, row, Column};
 use crate::views::{checkbox, text};
 use iced::{Alignment, Border, Element, Length, Theme};
 
@@ -342,7 +342,7 @@ pub fn filter_view<'a>(
                 .padding([5, 10])
                 .size(13),
         )
-        .push(scrollable(container(groups).padding([0, 12]).width(Length::Fill)).height(420));
+        .push(crate::views::scrollbar::scrollable(container(groups).padding([0, 12]).width(Length::Fill)).height(420));
 
     container(body)
         .padding(16)

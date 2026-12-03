@@ -12,7 +12,7 @@
 
 use std::collections::HashSet;
 
-use iced::widget::{column, container, mouse_area, row, scrollable, Column, Row};
+use iced::widget::{column, container, mouse_area, row, Column, Row};
 use crate::views::text;
 use iced::{Alignment, Border, Element, Length, Theme};
 
@@ -208,7 +208,7 @@ pub fn view<'a>(
         }
     }
 
-    let body = track(scrollable(list), ScrollKey::IssueList).height(Length::Fill);
+    let body = track(crate::views::scrollbar::scrollable(list), ScrollKey::IssueList).height(Length::Fill);
 
     container(
         column![]

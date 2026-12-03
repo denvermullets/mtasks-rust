@@ -1,4 +1,4 @@
-use iced::widget::{button, column, container, row, scrollable};
+use iced::widget::{button, column, container, row};
 use crate::views::text;
 use iced::{Border, Element, Length, Theme};
 
@@ -121,7 +121,7 @@ pub fn view(state: &CsvImportState) -> Element<'_, Message> {
         .width(Length::Fixed(560.0))
         .push(text("Import CSV").size(18).color(t::text_primary()))
         .push(text(&state.file_name).size(12).color(t::text_muted()))
-        .push(scrollable(body).height(Length::Shrink).spacing(8))
+        .push(crate::views::scrollbar::scrollable(body).height(Length::Shrink).spacing(8))
         .push(
             row![]
                 .spacing(8)

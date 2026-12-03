@@ -42,7 +42,7 @@ fn hidden_columns<'a>(hidden: &[display::HiddenColumn]) -> Element<'a, Message> 
                 .size(type_scale::SM)
                 .color(t::text_muted()),
         )
-        .push(scrollable(list).height(Length::Fill));
+        .push(crate::views::scrollbar::scrollable(list).height(Length::Fill));
     row![
         iced::widget::rule::vertical(1).style(|_theme: &Theme| iced::widget::rule::Style {
             color: t::border(),
@@ -215,7 +215,7 @@ fn lanes_board<'a>(
     // Built horizontal from the start: `scrollable()` validates as vertical, which
     // rejects this `Fill`-height content before `.direction()` could apply.
     track(
-        scrollable::Scrollable::with_direction(
+        crate::views::scrollbar::with_direction(
             // JRST-529: a lane's vertical overscroll must not slide the board.
             crate::views::wheel_guard::wheel_guard(board),
             scrollable::Direction::Horizontal(scrollable::Scrollbar::default()),
@@ -245,14 +245,14 @@ fn swimlane_board<'a>(
     // moves the strip, so the two never drift.
     let headers = mouse_area(container(header_row).padding(pad).width(content_w))
         .on_scroll(Message::SwimlaneHeaderWheel);
-    let headers = scrollable::Scrollable::with_direction(
+    let headers = crate::views::scrollbar::with_direction(
         headers,
         scrollable::Direction::Horizontal(hidden_bar),
     )
     .id(scroll::swimlane_header_id())
     .width(Length::Fill);
 
-    let body = scrollable::Scrollable::with_direction(
+    let body = crate::views::scrollbar::with_direction(
         container(body).padding(pad).width(content_w),
         scrollable::Direction::Both {
             vertical: scrollable::Scrollbar::default(),
@@ -324,7 +324,7 @@ fn lanes_body<'a>(
         }
 
         let lane_content =
-            track(scrollable(issue_cards), ScrollKey::Lane(col_idx)).height(Length::Fill);
+            track(crate::views::scrollbar::scrollable(issue_cards), ScrollKey::Lane(col_idx)).height(Length::Fill);
 
         lane_columns = lane_columns.push(lane_content);
     }

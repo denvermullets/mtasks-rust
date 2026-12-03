@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use iced::widget::{button, column, container, row, scrollable};
+use iced::widget::{button, column, container, row};
 use iced::{Alignment, Border, Color, Element, Length, Theme};
 
 use crate::app::{DependencyMapTab, Message, MAX_DEPENDENCY_DEPTH};
@@ -48,7 +48,7 @@ pub fn view<'a>(
         .push((tab == DependencyMapTab::Dependencies).then(dep_map_canvas::legend))
         .align_y(Alignment::Center);
     track(
-        scrollable(
+        crate::views::scrollbar::scrollable(
             column![]
                 .spacing(space::S6)
                 .padding(space::S8)

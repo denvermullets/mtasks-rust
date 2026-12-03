@@ -15,7 +15,8 @@ pub const SIDEBAR_WIDTH: f32 = 220.0;
 
 /// Gap between panes, in pixels. It is also the divider a drag resizes
 /// panes by, so it is wide enough to grab.
-pub const PANE_GAP: f32 = 4.0;
+/// Panes float as panels of their own, so it matches the gap between panels.
+pub const PANE_GAP: f32 = crate::views::panel_card::GUTTER;
 /// Narrowest (or shortest) a pane gets from dragging a divider.
 pub const MIN_TRACK: f32 = 60.0;
 /// Most panes any layout has.
@@ -552,7 +553,8 @@ pub fn drag_height(window_h: f32, start_height: f32, start_y: f32, y: f32) -> f3
 /// Narrowest a right-docked panel gets.
 pub const MIN_WIDTH: f32 = 320.0;
 /// Width of the grab handle on a right-docked panel's left edge.
-pub const HANDLE_WIDTH: f32 = 4.0;
+/// It doubles as the gap between the page's panel and this one.
+pub const HANDLE_WIDTH: f32 = crate::views::panel_card::GUTTER;
 
 /// Right-docked panel width for a window: the requested width, else 45% of
 /// what the sidebar leaves, kept between the minimum and what leaves the page
@@ -625,9 +627,13 @@ pub fn press_leaves_panel(window_h: f32, sidebar_w: f32, requested: Option<f32>,
     x < sidebar_w || y < top || y > bottom
 }
 
-/// Pixels available to the whole panel body (every pane) for this window.
+/// Pixels available to the whole panel body (every pane) for this window:
+/// right of the sidebar (whose resize handle is the gap left of the panels),
+/// less the gutters around the panels.
 pub fn pane_pixels(window_w: f32, sidebar_w: f32, window_h: f32, requested: Option<f32>) -> (f32, f32) {
-    let w = (window_w - sidebar_w).max(0.0);
+    let gutter = crate::views::panel_card::GUTTER;
+    let gutters = if sidebar_w > 0.0 { gutter } else { 2.0 * gutter };
+    let w = (window_w - sidebar_w - gutters).max(0.0);
     let h = (panel_height(window_h, requested) - STRIP_HEIGHT).max(0.0);
     (w, h)
 }
@@ -638,6 +644,15 @@ pub fn pane_pixels(window_w: f32, sidebar_w: f32, window_h: f32, requested: Opti
 fn pane_size(window_w: f32, sidebar_w: f32, window_h: f32, requested: Option<f32>, layout: Layout) -> (f32, f32) {
     let body = pane_pixels(window_w, sidebar_w, window_h, requested);
     pane_sizes(body, layout, Dock::Bottom, &Splits::default())[0]
+}
+
+/// Inset of a Terminal inside its pane's rounded panel, so text clears the
+/// corners.
+pub const PANE_PADDING: f32 = 6.0;
+
+/// The pixels a Terminal draws in, for a pane of `(w, h)`.
+pub fn pane_content((w, h): (f32, f32)) -> (f32, f32) {
+    ((w - 2.0 * PANE_PADDING).max(0.0), (h - 2.0 * PANE_PADDING).max(0.0))
 }
 
 /// A pane smaller than this many columns by rows says "too small".
@@ -779,9 +794,9 @@ mod tests {
     }
 
     #[test]
-    fn the_pane_leaves_the_sidebar_and_strip_out() {
-        assert_eq!(pane_pixels(1100.0, SIDEBAR_WIDTH, 900.0, None), (880.0, 272.0));
-        assert_eq!(pane_pixels(1100.0, 0.0, 900.0, None), (1100.0, 272.0));
+    fn the_pane_leaves_the_sidebar_gutters_and_strip_out() {
+        assert_eq!(pane_pixels(1100.0, SIDEBAR_WIDTH, 900.0, None), (872.0, 272.0));
+        assert_eq!(pane_pixels(1100.0, 0.0, 900.0, None), (1084.0, 272.0));
     }
 
     fn ids() -> (TerminalId, TerminalId, TerminalId) {
@@ -928,8 +943,8 @@ mod tests {
 
     #[test]
     fn two_columns_split_the_width_and_leave_a_gap() {
-        assert_eq!(pane_size(1100.0, SIDEBAR_WIDTH, 900.0, None, Layout::Single), (880.0, 272.0));
-        assert_eq!(pane_size(1100.0, SIDEBAR_WIDTH, 900.0, None, Layout::Columns), (438.0, 272.0));
+        assert_eq!(pane_size(1100.0, SIDEBAR_WIDTH, 900.0, None, Layout::Single), (872.0, 272.0));
+        assert_eq!(pane_size(1100.0, SIDEBAR_WIDTH, 900.0, None, Layout::Columns), (432.0, 272.0));
     }
 
     fn near(got: Vec<f32>, want: &[f32]) {
@@ -938,35 +953,35 @@ mod tests {
 
     #[test]
     fn dragging_a_divider_moves_width_between_its_two_panes_only() {
-        // Three tracks of 100 in 308 (two 4 px gaps).
+        // Three tracks of 100 in 308 (two 8 px gaps).
         let even = Splits::default();
-        assert_eq!(even.tracks(Axis::Rows, 3, 308.0), vec![100.0, 100.0, 100.0]);
-        let s = even.dragged(Axis::Rows, 3, 308.0, 0, 30.0);
-        near(s.tracks(Axis::Rows, 3, 308.0), &[130.0, 70.0, 100.0]);
+        assert_eq!(even.tracks(Axis::Rows, 3, 316.0), vec![100.0, 100.0, 100.0]);
+        let s = even.dragged(Axis::Rows, 3, 316.0, 0, 30.0);
+        near(s.tracks(Axis::Rows, 3, 316.0), &[130.0, 70.0, 100.0]);
         // The columns are untouched.
         assert_eq!(s.cols, even.cols);
         // A pane never goes under the minimum.
-        let s = even.dragged(Axis::Rows, 3, 308.0, 1, 500.0);
-        near(s.tracks(Axis::Rows, 3, 308.0), &[100.0, 140.0, MIN_TRACK]);
+        let s = even.dragged(Axis::Rows, 3, 316.0, 1, 500.0);
+        near(s.tracks(Axis::Rows, 3, 316.0), &[100.0, 140.0, MIN_TRACK]);
         // No divider after the last track.
-        assert_eq!(even.dragged(Axis::Rows, 3, 308.0, 2, 10.0), even);
+        assert_eq!(even.dragged(Axis::Rows, 3, 316.0, 2, 10.0), even);
     }
 
     #[test]
     fn split_panes_keep_their_share_as_the_panel_resizes() {
-        let s = Splits::default().dragged(Axis::Cols, 2, 404.0, 0, 100.0);
-        near(s.tracks(Axis::Cols, 2, 404.0), &[300.0, 100.0]);
-        near(s.tracks(Axis::Cols, 2, 804.0), &[600.0, 200.0]);
+        let s = Splits::default().dragged(Axis::Cols, 2, 408.0, 0, 100.0);
+        near(s.tracks(Axis::Cols, 2, 408.0), &[300.0, 100.0]);
+        near(s.tracks(Axis::Cols, 2, 808.0), &[600.0, 200.0]);
     }
 
     #[test]
     fn a_grid_shares_its_column_split_across_both_rows() {
         let mut s = Splits::default();
         s.cols[0] = 3.0;
-        let sizes = pane_sizes((804.0, 404.0), Layout::Grid, Dock::Bottom, &s);
+        let sizes = pane_sizes((808.0, 408.0), Layout::Grid, Dock::Bottom, &s);
         assert_eq!(sizes, [(600.0, 200.0), (200.0, 200.0), (600.0, 200.0), (200.0, 200.0)]);
         // Docked right the same layout is one column of four rows.
-        let sizes = pane_sizes((500.0, 412.0), Layout::Grid, Dock::Right, &s);
+        let sizes = pane_sizes((500.0, 424.0), Layout::Grid, Dock::Right, &s);
         assert_eq!(sizes, [(500.0, 100.0); 4]);
     }
 
@@ -990,8 +1005,8 @@ mod tests {
         assert_eq!(Layout::Columns.grid(Dock::Right), (1, 2));
         assert_eq!(Layout::Grid.grid(Dock::Right), (1, 4));
         let even = Splits::default();
-        assert_eq!(pane_sizes((500.0, 812.0), Layout::Grid, Dock::Right, &even)[3], (500.0, 200.0));
-        assert_eq!(pane_sizes((500.0, 804.0), Layout::Columns, Dock::Right, &even)[1], (500.0, 400.0));
+        assert_eq!(pane_sizes((500.0, 824.0), Layout::Grid, Dock::Right, &even)[3], (500.0, 200.0));
+        assert_eq!(pane_sizes((500.0, 808.0), Layout::Columns, Dock::Right, &even)[1], (500.0, 400.0));
     }
 
     #[test]
@@ -1167,7 +1182,7 @@ mod tests {
         assert_eq!(Layout::Grid.slots(), 4);
         assert_eq!(next_pane(&full(), Layout::Grid, 3, 1), 0);
         assert_eq!(next_pane(&full(), Layout::Grid, 0, -1), 3);
-        assert_eq!(pane_size(1100.0, SIDEBAR_WIDTH, 900.0, None, Layout::Grid), (438.0, 134.0));
+        assert_eq!(pane_size(1100.0, SIDEBAR_WIDTH, 900.0, None, Layout::Grid), (432.0, 132.0));
         assert_eq!(slot_for_new(&[Some(TerminalId(1)), Some(TerminalId(2)), None, None], Layout::Grid, 0), 2);
     }
 
