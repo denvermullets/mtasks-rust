@@ -216,6 +216,91 @@ fn node_from_json(
     }
 }
 
+// --- remove ---
+
+impl PaneTree {
+    /// Where `id` sits in tree order, if it is showing.
+    pub fn position_of_terminal(&self, id: TerminalId) -> Option<usize> {
+        self.panes().iter().position(|t| *t == Some(id))
+    }
+
+    /// Remove the Pane showing `id` (a Terminal closed, or moved to another Tab).
+    /// `focused` is the focused position in tree order. Returns the focused
+    /// position to use afterwards, or `None` if `id` isn't showing (tree untouched).
+    pub fn remove_terminal(&mut self, id: TerminalId, focused: usize) -> Option<usize> {
+        let at = self.position_of_terminal(id)?;
+        Some(self.remove_pane_at(at, focused))
+    }
+
+    /// Remove the Pane at tree-order `index`. Its siblings keep their weights, so
+    /// they grow in proportion; a split left with one child collapses into it,
+    /// merging into the parent when they share an axis. Removing the last Pane
+    /// leaves one empty Pane. Returns the new focused position: still the same
+    /// Pane when that survives, else the Pane that took the removed one's place
+    /// (or the last Pane). An out-of-range `index` changes nothing.
+    pub fn remove_pane_at(&mut self, index: usize, focused: usize) -> usize {
+        let count = self.pane_count();
+        if index >= count {
+            return focused.min(count - 1);
+        }
+        if count == 1 {
+            self.root = PaneNode::empty();
+            return 0;
+        }
+        remove_nth_pane(&mut self.root, index);
+        let focused = if index < focused { focused - 1 } else { focused };
+        focused.min(count - 2)
+    }
+}
+
+/// Remove the `n`th Pane under `node`. True when `node` is that Pane itself, so
+/// the caller drops it from its parent.
+fn remove_nth_pane(node: &mut PaneNode, n: usize) -> bool {
+    let PaneNode::Split { axis, children } = node else {
+        return true;
+    };
+    let (i, n) = locate_child(children, n);
+    if remove_nth_pane(&mut children[i].node, n) {
+        children.remove(i);
+    }
+    merge_same_axis(*axis, children);
+    if children.len() == 1 {
+        let only = children.pop().expect("one child").node;
+        *node = only;
+    }
+    false
+}
+
+/// The child holding the `n`th Pane, and that Pane's position within the child.
+fn locate_child(children: &[Child], mut n: usize) -> (usize, usize) {
+    for (i, c) in children.iter().enumerate() {
+        let k = c.node.count_panes();
+        if n < k {
+            return (i, n);
+        }
+        n -= k;
+    }
+    panic!("pane index out of range");
+}
+
+/// Flatten children that are splits on `axis` into the list, sharing the child's
+/// weight between its own children by their weights (evenly if those are unusable).
+fn merge_same_axis(axis: SplitAxis, children: &mut Vec<Child>) {
+    for c in std::mem::take(children) {
+        match c.node {
+            PaneNode::Split { axis: a, children: inner } if a == axis => {
+                let sum: f32 = inner.iter().map(|g| g.weight).sum();
+                let even = 1.0 / inner.len() as f32;
+                for g in inner {
+                    let share = if sum.is_finite() && sum > 0.0 { g.weight / sum } else { even };
+                    children.push(Child { weight: c.weight * share, node: g.node });
+                }
+            }
+            node => children.push(Child { weight: c.weight, node }),
+        }
+    }
+}
+
 #[cfg(test)]
 mod json_tests {
     use super::*;
@@ -340,5 +425,124 @@ mod json_tests {
         );
         let s = format!(r#"{{"split":"along","children":[{leaf},{inner},{leaf}]}}"#);
         assert_eq!(PaneTree::from_json(&s, id_of).unwrap_err(), PaneTreeError::TooManyPanes(5));
+    }
+}
+
+#[cfg(test)]
+mod remove_tests {
+    use super::*;
+
+    fn t(n: u64) -> TerminalId {
+        TerminalId(n)
+    }
+    fn leaf(w: f32, n: u64) -> Child {
+        Child { weight: w, node: PaneNode::filled(t(n)) }
+    }
+    fn split(axis: SplitAxis, children: Vec<Child>) -> PaneNode {
+        PaneNode::Split { axis, children }
+    }
+    fn tree(root: PaneNode) -> PaneTree {
+        PaneTree { root }
+    }
+    /// A split's child weights as shares of the total.
+    fn shares(n: &PaneNode) -> Vec<f32> {
+        let PaneNode::Split { children, .. } = n else { panic!("not a split") };
+        let sum: f32 = children.iter().map(|c| c.weight).sum();
+        children.iter().map(|c| c.weight / sum).collect()
+    }
+    fn close(a: &[f32], b: &[f32]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5)
+    }
+
+    #[test]
+    fn two_panes_collapse_to_one() {
+        let mut tr = tree(split(SplitAxis::Along, vec![leaf(1.0, 1), leaf(1.0, 2)]));
+        tr.remove_terminal(t(1), 0);
+        assert_eq!(tr, tree(PaneNode::filled(t(2))));
+    }
+
+    #[test]
+    fn three_in_a_row_become_two_and_siblings_grow_proportionally() {
+        let mut tr =
+            tree(split(SplitAxis::Along, vec![leaf(1.0, 1), leaf(1.0, 2), leaf(2.0, 3)]));
+        tr.remove_terminal(t(2), 0);
+        assert_eq!(tr.panes(), vec![Some(t(1)), Some(t(3))]);
+        assert!(close(&shares(&tr.root), &[1.0 / 3.0, 2.0 / 3.0]));
+    }
+
+    #[test]
+    fn a_two_by_two_becomes_an_l() {
+        let row = |a, b| Child {
+            weight: 1.0,
+            node: split(SplitAxis::Along, vec![leaf(1.0, a), leaf(1.0, b)]),
+        };
+        let mut tr = tree(split(SplitAxis::Across, vec![row(1, 2), row(3, 4)]));
+        tr.remove_terminal(t(4), 0);
+        assert_eq!(tr.panes(), vec![Some(t(1)), Some(t(2)), Some(t(3))]);
+        // Top row of two over a lone Pane: an L.
+        let PaneNode::Split { axis, children } = &tr.root else { panic!() };
+        assert_eq!(*axis, SplitAxis::Across);
+        assert!(matches!(children[0].node, PaneNode::Split { axis: SplitAxis::Along, .. }));
+        assert_eq!(children[1].node, PaneNode::filled(t(3)));
+    }
+
+    #[test]
+    fn a_collapsed_child_merges_into_a_parent_on_the_same_axis() {
+        // along[ 1, across[ 2, along[3,4] ] ]: removing 2 leaves across[along[3,4]],
+        // which collapses to along[3,4], which merges into the root's along.
+        let inner = split(SplitAxis::Along, vec![leaf(1.0, 3), leaf(3.0, 4)]);
+        let mid = split(
+            SplitAxis::Across,
+            vec![leaf(1.0, 2), Child { weight: 1.0, node: inner }],
+        );
+        let mut tr = tree(split(
+            SplitAxis::Along,
+            vec![leaf(1.0, 1), Child { weight: 2.0, node: mid }],
+        ));
+        tr.remove_terminal(t(2), 0);
+        let PaneNode::Split { axis, children } = &tr.root else { panic!() };
+        assert_eq!(*axis, SplitAxis::Along);
+        assert_eq!(children.len(), 3);
+        assert!(children.iter().all(|c| matches!(c.node, PaneNode::Pane(_))));
+        // The merged child (2 of 3) shares its weight 1:3 between 3 and 4.
+        assert!(close(&shares(&tr.root), &[1.0 / 3.0, 1.0 / 6.0, 0.5]));
+    }
+
+    #[test]
+    fn removing_the_last_pane_leaves_one_empty_pane() {
+        let mut tr = tree(PaneNode::filled(t(1)));
+        assert_eq!(tr.remove_terminal(t(1), 0), Some(0));
+        assert_eq!(tr, PaneTree::single_empty());
+    }
+
+    #[test]
+    fn removing_a_terminal_that_isnt_showing_changes_nothing() {
+        let mut tr = tree(split(SplitAxis::Along, vec![leaf(1.0, 1), leaf(1.0, 2)]));
+        let before = tr.clone();
+        assert_eq!(tr.remove_terminal(t(9), 1), None);
+        assert_eq!(tr, before);
+    }
+
+    #[test]
+    fn focus_keeps_pointing_at_a_valid_pane() {
+        let mk = || tree(split(SplitAxis::Along, vec![leaf(1.0, 1), leaf(1.0, 2), leaf(1.0, 3)]));
+        // Removing a Pane before the focused one shifts focus down with it.
+        assert_eq!(mk().remove_terminal(t(1), 2), Some(1));
+        // Removing after the focused one leaves it.
+        assert_eq!(mk().remove_terminal(t(3), 0), Some(0));
+        // Removing the focused Pane focuses the one that took its place...
+        assert_eq!(mk().remove_terminal(t(2), 1), Some(1));
+        // ...or the last, when it was last.
+        assert_eq!(mk().remove_terminal(t(3), 2), Some(1));
+    }
+
+    #[test]
+    fn empty_panes_can_be_removed_by_position() {
+        let mut tr = tree(split(
+            SplitAxis::Across,
+            vec![leaf(1.0, 1), Child { weight: 1.0, node: PaneNode::empty() }],
+        ));
+        assert_eq!(tr.remove_pane_at(1, 1), 0);
+        assert_eq!(tr, tree(PaneNode::filled(t(1))));
     }
 }
