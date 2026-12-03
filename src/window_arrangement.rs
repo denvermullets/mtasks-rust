@@ -130,16 +130,6 @@ impl Dock {
             Dock::Right => [Dock::Bottom, Dock::Left],
         }
     }
-
-    /// The Dock the strip menu's and palette's single toggle row moves to:
-    /// bottom, right, left, bottom again.
-    pub fn cycled(self) -> Dock {
-        match self {
-            Dock::Bottom => Dock::Right,
-            Dock::Right => Dock::Left,
-            Dock::Left => Dock::Bottom,
-        }
-    }
 }
 
 /// What the arrangement depends on.
