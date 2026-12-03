@@ -1,5 +1,12 @@
-<!-- last-sha: e94c89f4c38a0d9cd3567832ef075f89275eede8 -->
+<!-- last-sha: c4991aa2ccf9bf150a3aafdb46a91981faca72db -->
 # What's new
+
+## 0.19.2 · 2026-12-03
+- **A more native look.** The page now sits in a rounded panel on the window background, and the terminal panel and its panes get panels of their own, the way macOS apps look. The title bar is taller with the window buttons moved in from the corner, and the sidebar and bottom bar sit straight on the window background. Scrollbars stay hidden until you point at something that scrolls.
+- **Calmer issue pages.** An issue's Activity shows its five most recent changes, with "Show all" to see the rest, and comments always show. Dependencies that were added and then removed again are left out. Secondary links like "Dependencies" and "+ Attach file" stay dim until you hover them.
+- **Clearer breadcrumbs.** An issue opened from a team page, like the Board, Roadmap or a project, shows that page's trail, so the path no longer appears twice. Click any part of the trail to go back to it. The Back button is gone.
+- **Modals block what's behind them.** While a dialog is open, the page behind it no longer reacts to clicks, hovering or scrolling.
+- **Team icons match your theme.** Team icons in the sidebar take their colors from your theme, with readable letters in every theme, and each team keeps the same color every time you open the app.
 
 ## 0.19.1 · 2026-12-03
 - **Command palette opens a new tab.** Choosing a page in Cmd+K (an issue, project, team page, saved view or Dashboard) now opens it in a new tab, so the tab you're in and its terminals stay just as you left them. Commands like toggling the sidebar or opening Settings still act right where you are.
