@@ -306,10 +306,49 @@ pub struct ActivityItem {
     /// Local id of the issue this line is about, for an incoming reference
     /// whose source issue is cached here. Anchors the line's hover card.
     pub source_issue_id: Option<String>,
+    /// For a line that adds or removes a link that can be undone (a
+    /// dependency), what it toggles. Lets `collapse_toggles` drop flip-flops.
+    pub toggle: Option<Toggle>,
+}
+
+/// One side of an on/off change: `key` names the link (kind and other issue),
+/// `on` says whether this line added it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Toggle {
+    pub key: String,
+    pub on: bool,
+}
+
+/// Drop toggles that cancel out. For each toggle key, the lines are kept down
+/// to the last one, and that too is dropped when the first and last lines
+/// disagree: added-then-removed (or removed-then-re-added) ends where it
+/// started, so it says nothing. Other lines are untouched. Pure.
+pub fn collapse_toggles(items: Vec<ActivityItem>) -> Vec<ActivityItem> {
+    use std::collections::HashMap;
+    // key -> (first on, index of last line)
+    let mut span: HashMap<&str, (bool, usize)> = HashMap::new();
+    for (i, item) in items.iter().enumerate() {
+        if let Some(t) = &item.toggle {
+            span.entry(t.key.as_str()).and_modify(|s| s.1 = i).or_insert((t.on, i));
+        }
+    }
+    let keep: Vec<bool> = items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| match &item.toggle {
+            None => true,
+            Some(t) => {
+                let (first_on, last) = span[t.key.as_str()];
+                i == last && first_on == t.on
+            }
+        })
+        .collect();
+    items.into_iter().zip(keep).filter_map(|(item, k)| k.then_some(item)).collect()
 }
 
 /// Display-ready Activity for an issue, oldest first. Each version change,
-/// dependency event or reference becomes its own line.
+/// dependency event or reference becomes its own line. Dependencies that were
+/// added and removed again are left out (`collapse_toggles`).
 pub fn activity_for_issue(conn: &Connection, issue_id: &str) -> Result<Vec<ActivityItem>> {
     let mut items = Vec::new();
     items.extend(created_item(conn, issue_id)?);
@@ -325,6 +364,10 @@ pub fn activity_for_issue(conn: &Connection, issue_id: &str) -> Result<Vec<Activ
             "reference" => reference_source_issue(conn, &entry)?,
             _ => None,
         };
+        let toggle = match entry.entry_type.as_str() {
+            "dependency" => dependency_toggle(&entry),
+            _ => None,
+        };
         for (i, text) in texts.into_iter().enumerate() {
             items.push(ActivityItem {
                 key: format!("{}#{i}", entry.cursor),
@@ -333,11 +376,12 @@ pub fn activity_for_issue(conn: &Connection, issue_id: &str) -> Result<Vec<Activ
                 text,
                 origin: ItemOrigin::Server,
                 source_issue_id: source_issue_id.clone(),
+                toggle: toggle.clone(),
             });
         }
     }
     merge_pending(conn, issue_id, &mut items)?;
-    Ok(items)
+    Ok(collapse_toggles(items))
 }
 
 /// One slot of the issue-detail Activity list: a display line or a comment thread.
@@ -414,6 +458,7 @@ fn merge_pending(conn: &Connection, issue_id: &str, items: &mut Vec<ActivityItem
             actor: ActorSlot { remote_id: None, name: Some("You".to_string()) },
             origin: ItemOrigin::Pending,
             source_issue_id: None,
+            toggle: None,
         };
         let pos = items.iter().rposition(|i| i.at <= item.at).map_or(0, |p| p + 1);
         items.insert(pos, item);
@@ -475,6 +520,7 @@ fn created_item(conn: &Connection, issue_id: &str) -> Result<Option<ActivityItem
             text: "created the issue".to_string(),
             origin: ItemOrigin::Server,
             source_issue_id: None,
+            toggle: None,
         })),
     }
 }
@@ -585,6 +631,19 @@ fn local_ref_name(conn: &Connection, table: &str, remote_id: i64) -> Option<Stri
     conn.query_row(sql, params![remote_id], |r| r.get::<_, Option<String>>(0))
         .ok()
         .flatten()
+}
+
+/// What a dependency entry toggles: the link (direction and other issue) and
+/// whether it was created. `None` when the other issue or event is unknown.
+fn dependency_toggle(entry: &StoredEntry) -> Option<Toggle> {
+    let direction = entry.payload["direction"].as_str()?;
+    let other = entry.payload["other_issue"]["identifier"].as_str()?;
+    let on = match entry.payload["event"].as_str()? {
+        "create" => true,
+        "destroy" => false,
+        _ => return None,
+    };
+    Some(Toggle { key: format!("{direction}:{other}"), on })
 }
 
 /// One line for a dependency entry, worded from this issue's side using
@@ -1567,6 +1626,7 @@ mod jrst151_tests {
             text: k.into(),
             origin: ItemOrigin::Server,
             source_issue_id: None,
+            toggle: None,
         }
     }
 
@@ -1603,5 +1663,68 @@ mod jrst151_tests {
             .collect();
         assert_eq!(order, ["created", "c1+r1", "a", "b", "c2"]);
         assert!(timeline(&[], &[]).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod collapse_toggles_tests {
+    use super::*;
+
+    fn line(k: &str, toggle: Option<(&str, bool)>) -> ActivityItem {
+        ActivityItem {
+            key: k.into(),
+            at: "2026-01-01".into(),
+            actor: ActorSlot { remote_id: None, name: None },
+            text: k.into(),
+            origin: ItemOrigin::Server,
+            source_issue_id: None,
+            toggle: toggle.map(|(key, on)| Toggle { key: key.into(), on }),
+        }
+    }
+
+    fn keys(items: Vec<ActivityItem>) -> Vec<String> {
+        collapse_toggles(items).into_iter().map(|i| i.key).collect()
+    }
+
+    #[test]
+    fn added_then_removed_leaves_nothing() {
+        let got = keys(vec![
+            line("created", None),
+            line("on1", Some(("blocked_by:MTK-2", true))),
+            line("off1", Some(("blocked_by:MTK-2", false))),
+            line("on2", Some(("blocked_by:MTK-2", true))),
+            line("off2", Some(("blocked_by:MTK-2", false))),
+            line("priority", None),
+        ]);
+        assert_eq!(got, ["created", "priority"]);
+    }
+
+    #[test]
+    fn a_net_change_keeps_only_the_latest_line() {
+        let got = keys(vec![
+            line("on1", Some(("blocked_by:MTK-2", true))),
+            line("off1", Some(("blocked_by:MTK-2", false))),
+            line("on2", Some(("blocked_by:MTK-2", true))),
+        ]);
+        assert_eq!(got, ["on2"]);
+    }
+
+    #[test]
+    fn removed_then_re_added_leaves_nothing() {
+        let got = keys(vec![
+            line("off", Some(("blocking:MTK-3", false))),
+            line("on", Some(("blocking:MTK-3", true))),
+        ]);
+        assert!(got.is_empty());
+    }
+
+    #[test]
+    fn different_links_collapse_independently() {
+        let got = keys(vec![
+            line("a_on", Some(("blocked_by:MTK-2", true))),
+            line("b_on", Some(("relates:MTK-9", true))),
+            line("a_off", Some(("blocked_by:MTK-2", false))),
+        ]);
+        assert_eq!(got, ["b_on"]);
     }
 }

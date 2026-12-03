@@ -206,6 +206,8 @@ pub enum Message {
     /// "Reply" pressed on a comment (local id): open the inline reply composer.
     StartReply(String),
     CancelReply,
+    /// "Show all N" on the issue detail's Activity: lift the recent-lines cap.
+    ShowAllActivity,
     ReplyComposerChanged(crate::undo_editor::EditorAction),
     /// Submit the inline reply composer as a child of `reply_to`.
     SubmitReply,
@@ -6416,6 +6418,11 @@ impl App {
                 }
                 if let Some(id) = dropped {
                     self.drop_drafts(&[id]);
+                }
+            }
+            Message::ShowAllActivity => {
+                if let Some(d) = self.issue_detail.as_mut() {
+                    d.show_all_activity = true;
                 }
             }
             Message::CancelReply => {

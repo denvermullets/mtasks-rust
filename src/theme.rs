@@ -580,6 +580,8 @@ token_fn! {
     text_body => |t: &Tokens| t.gray[2];
     text_secondary => |t: &Tokens| t.gray[3];
     text_muted => |t: &Tokens| t.gray[4];
+    /// One step below muted: background chatter like Activity lines.
+    text_faint => |t: &Tokens| t.gray[5];
     dep_blocks => |t: &Tokens| t.dep[0];
     dep_blocked_by => |t: &Tokens| t.dep[1];
     dep_relates => |t: &Tokens| t.dep[2];

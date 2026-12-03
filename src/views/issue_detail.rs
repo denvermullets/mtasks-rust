@@ -13,6 +13,7 @@ use crate::mentions::{EditorTarget, Reference, SuggestState};
 use crate::theme::{self as t, radius, space, type_scale};
 use crate::views::body::BodyCtx;
 use crate::views::dropdown::dropdown;
+use crate::views::fade_link::fade_link;
 use crate::views::lane_icon;
 use crate::views::truncated::truncated;
 use crate::views::property_picker::{self, Field, PickerState};
@@ -55,6 +56,8 @@ pub struct IssueDetailState {
     /// from this are written on commit, so an untouched buffer never pushes a
     /// stale copy over a newer pulled value.
     pub loaded: IssueFields,
+    /// Activity shows only its last `RECENT_ACTIVITY` lines until "Show all".
+    pub show_all_activity: bool,
 }
 
 /// The buffered issue fields in the form a commit writes them. `estimate` is
@@ -119,6 +122,7 @@ impl IssueDetailState {
             suggest: None,
             composer_files: ComposerFiles::default(),
             loaded: IssueFields::default(),
+            show_all_activity: false,
         }
     }
 
@@ -265,10 +269,7 @@ pub fn view<'a>(
             ),
         )
         .push(
-            button(text("Dependencies").size(type_scale::XS).color(t::accent()))
-                .on_press(Message::OpenDependencyMap(issue.id.clone()))
-                .padding(0)
-                .style(button::text),
+            fade_link("Dependencies", type_scale::XS, t::accent(), Message::OpenDependencyMap(issue.id.clone())),
         )
         .push(
             detail
@@ -295,10 +296,7 @@ pub fn view<'a>(
             },
         ))
         .push(
-            button(text("+ Attach file").size(type_scale::XS).color(t::accent()))
-                .on_press(Message::PickAttachmentFiles)
-                .padding(0)
-                .style(button::text),
+            fade_link("+ Attach file", type_scale::XS, t::accent(), Message::PickAttachmentFiles),
         );
     let sections = column![]
         .spacing(space::S8)
@@ -307,8 +305,7 @@ pub fn view<'a>(
         .push(
             (!references.is_empty()).then(|| referenced_in_section(references, issues, team)),
         )
-        .push(parent_block(parent, team))
-        .push(sub_issues_section(issue, &sub_issues, team, lanes))
+        .push(hierarchy_block(issue, parent, &sub_issues, team, lanes))
         .push(comments_section(
             comments,
             activity,
@@ -595,7 +592,7 @@ fn sub_issue_progress_bar<'a>(done: usize, total: usize) -> Element<'a, Message>
 }
 
 /// Parent line above the Sub-issues list. With a parent: "Sub-issue of
-/// IDENT title" (opens it) plus Change / Remove. Without: "Set parent issue…".
+/// IDENT title" (opens it) plus Change / Remove. Without: "+ Set parent issue".
 fn parent_block<'a>(parent: Option<&'a Issue>, team: Option<&'a Team>) -> Element<'a, Message> {
     let link = |label: &'static str, msg: Message| {
         button(text(label).size(type_scale::XS).color(t::accent()))
@@ -626,14 +623,64 @@ fn parent_block<'a>(parent: Option<&'a Issue>, team: Option<&'a Team>) -> Elemen
             .push(link("Change", Message::OpenParentPicker))
             .push(link("Remove", Message::RemoveParent))
             .into(),
-        None => link("Set parent issue…", Message::OpenParentPicker).into(),
+        None => fade_link("+ Set parent issue", type_scale::XS, t::accent(), Message::OpenParentPicker).into(),
     }
 }
 
-/// "Sub-issues" block in the left column, shown on every issue (sub-issues can
-/// nest). Header with an "N/M done" count, a progress bar, one clickable row per
-/// child (closed ones dimmed), then a "+ New sub-issue" button that opens the
-/// create modal pre-linked to `issue`.
+/// Parent line plus Sub-issues. With no sub-issues the section collapses to
+/// its action links: next to "+ Set parent issue" when there is no parent,
+/// under the "Sub-issue of" line when there is one.
+fn hierarchy_block<'a>(
+    issue: &'a Issue,
+    parent: Option<&'a Issue>,
+    sub_issues: &[&'a Issue],
+    team: Option<&'a Team>,
+    lanes: &'a [Lane],
+) -> Element<'a, Message> {
+    if !sub_issues.is_empty() {
+        return column![]
+            .spacing(space::S8)
+            .push(parent_block(parent, team))
+            .push(sub_issues_section(issue, sub_issues, team, lanes))
+            .into();
+    }
+    let actions = sub_issue_actions(issue, parent.is_some());
+    match parent {
+        None => row![]
+            .spacing(space::S3)
+            .align_y(Alignment::Center)
+            .push(parent_block(None, team))
+            .push(actions)
+            .into(),
+        Some(_) => column![]
+            .spacing(space::S3)
+            .push(parent_block(parent, team))
+            .push(actions)
+            .into(),
+    }
+}
+
+/// "View tree →" (when there is a tree to show), "Add existing", "+ New sub-issue".
+fn sub_issue_actions<'a>(issue: &'a Issue, has_tree: bool) -> iced::widget::Row<'a, Message> {
+    row![]
+        .spacing(space::S3)
+        .align_y(Alignment::Center)
+        .push(has_tree.then(|| {
+            fade_link("View tree →", type_scale::XS, t::accent(), Message::OpenHierarchyTree(issue.id.clone()))
+        }))
+        .push(fade_link("Add existing", type_scale::XS, t::accent(), Message::OpenChildPicker))
+        .push(fade_link(
+            "+ New sub-issue",
+            type_scale::XS,
+            t::accent(),
+            Message::CreateSubIssue(issue.id.clone()),
+        ))
+}
+
+/// "Sub-issues" block in the left column, for an issue with at least one
+/// child (`hierarchy_block` handles none). Header with an "N/M done" count, a
+/// progress bar, one clickable row per child (closed ones dimmed), then a
+/// "+ New sub-issue" button that opens the create modal pre-linked to `issue`.
 ///
 /// Extension points: follow-up tickets add their buttons to the `actions` row
 /// (JRST-436 "Add existing", JRST-444 "View tree →") and a per-row remove
@@ -662,41 +709,12 @@ fn sub_issues_section<'a>(
                 .color(t::text_muted()),
         );
     }
-    let has_tree = issue.parent_issue_id.is_some() || !children.is_empty();
-    let actions = row![]
-        .spacing(space::S3)
-        .align_y(Alignment::Center)
-        .push(has_tree.then(|| {
-            button(text("View tree →").size(type_scale::XS).color(t::accent()))
-                .on_press(Message::OpenHierarchyTree(issue.id.clone()))
-                .padding(0)
-                .style(button::text)
-        }))
-        .push(
-            button(text("Add existing").size(type_scale::XS).color(t::accent()))
-                .on_press(Message::OpenChildPicker)
-                .padding(0)
-                .style(button::text),
-        )
-        .push(
-            button(text("+ New sub-issue").size(type_scale::XS).color(t::accent()))
-                .on_press(Message::CreateSubIssue(issue.id.clone()))
-                .padding(0)
-                .style(button::text),
-        );
+    let actions = sub_issue_actions(issue, true);
 
     let mut col = column![].spacing(space::S2);
-    if children.is_empty() {
-        col = col.push(
-            text("No sub-issues yet.")
-                .size(type_scale::XS)
-                .color(t::text_muted()),
-        );
-    } else {
-        col = col.push(sub_issue_progress_bar(done, children.len()));
-        for child in &children {
-            col = col.push(sub_issue_row(child, team, lanes));
-        }
+    col = col.push(sub_issue_progress_bar(done, children.len()));
+    for child in &children {
+        col = col.push(sub_issue_row(child, team, lanes));
     }
     column![]
         .spacing(space::S4)
@@ -1365,8 +1383,19 @@ fn comments_section<'a>(
     if items.is_empty() {
         col = col.push(text("No activity yet").size(type_scale::XS).color(t::text_muted()));
     }
+    let mut hidden = hidden_activity_lines(activity.len(), detail.show_all_activity);
+    if hidden > 0 {
+        col = col.push(fade_link(
+            format!("Show all {}", activity.len()),
+            type_scale::XS,
+            t::accent(),
+            Message::ShowAllActivity,
+        ));
+    }
     for item in items {
         match item {
+            // Comments always show; only the oldest change lines are capped.
+            TimelineItem::Activity(_) if hidden > 0 => hidden -= 1,
             TimelineItem::Activity(item) => col = col.push(activity_row(item)),
             TimelineItem::Thread(thread) => {
                 col = push_thread(col, thread, ctx);
@@ -1512,6 +1541,18 @@ fn staged_chips<'a>(staged: &'a [Attachment]) -> Element<'a, Message> {
     chips.wrap().into()
 }
 
+/// Change lines Activity shows before "Show all".
+const RECENT_ACTIVITY: usize = 5;
+
+/// How many of `total` change lines (oldest first) to leave out. Pure.
+fn hidden_activity_lines(total: usize, show_all: bool) -> usize {
+    if show_all {
+        0
+    } else {
+        total.saturating_sub(RECENT_ACTIVITY)
+    }
+}
+
 /// One change-history line: "actor description  ·  3d ago".
 /// A null actor shows the text alone; a Pending item is marked as unsynced.
 fn activity_row<'a>(item: &'a ActivityItem) -> Element<'a, Message> {
@@ -1519,19 +1560,19 @@ fn activity_row<'a>(item: &'a ActivityItem) -> Element<'a, Message> {
     let line = row![]
         .spacing(space::S1_5)
         .align_y(Alignment::Center)
-        .push(text("•").size(type_scale::XS).color(t::text_muted()))
+        .push(text("•").size(type_scale::XS).color(t::text_faint()))
         .push(
             item.actor
                 .name
                 .as_deref()
                 .map(|n| text(n).size(type_scale::XS).color(t::text_secondary())),
         )
-        .push(text(item.text.as_str()).size(type_scale::XS).color(t::text_muted()))
-        .push(pending.then(|| text("(pending)").size(type_scale::XS).color(t::text_muted())))
+        .push(text(item.text.as_str()).size(type_scale::XS).color(t::text_faint()))
+        .push(pending.then(|| text("(pending)").size(type_scale::XS).color(t::text_faint())))
         .push(
             text(relative_time(&item.at))
                 .size(type_scale::XS)
-                .color(t::text_muted()),
+                .color(t::text_faint()),
         );
     // Only an incoming reference with a cached source issue has a card.
     match &item.source_issue_id {
