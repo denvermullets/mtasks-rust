@@ -38,7 +38,11 @@ pub fn bar_left(sidebar_width: f32) -> f32 {
 pub fn tab_span(side: SidebarSide, sidebar_width: f32, window_width: f32) -> (f32, f32) {
     match side {
         SidebarSide::Left => (window_width, bar_left(sidebar_width)),
-        SidebarSide::Right => ((window_width - sidebar_width).max(0.0), 0.0),
+        SidebarSide::Right => {
+            // Collapsed, the expand button ends the bar and Tabs never run under it.
+            let taken = if sidebar_width <= 0.0 { crate::views::team_list::TOGGLE_WIDTH } else { sidebar_width };
+            ((window_width - taken).max(0.0), 0.0)
+        }
     }
 }
 
@@ -271,12 +275,17 @@ pub fn view<'a>(
             border: Border { radius: 4.0.into(), ..Default::default() },
             ..Default::default()
         });
-    let expand = (side == SidebarSide::Left && sidebar_width <= 0.0).then(|| crate::views::team_list::sidebar_toggle(true, any_unread));
+    let expand = (sidebar_width <= 0.0).then(|| crate::views::team_list::sidebar_toggle(true, any_unread));
+    let (lead, trail) = match side {
+        SidebarSide::Left => (expand, None),
+        SidebarSide::Right => (None, expand),
+    };
     container(
         row![]
-            .push(expand)
+            .push(lead)
             .push(scroller)
             .push(plus)
+            .push(trail)
             .align_y(iced::Alignment::Center),
     )
         .width(Length::Fill)
@@ -345,6 +354,10 @@ mod tests {
     fn a_right_sidebar_narrows_the_bar_from_its_right_end() {
         assert_eq!(tab_span(SidebarSide::Left, SIDEBAR, 1000.0), (1000.0, SIDEBAR));
         assert_eq!(tab_span(SidebarSide::Right, SIDEBAR, 1000.0), (1000.0 - SIDEBAR, 0.0));
+        // Collapsed: no leading button; the expand button reserves the right end.
+        let toggle = crate::views::team_list::TOGGLE_WIDTH;
+        assert_eq!(tab_span(SidebarSide::Right, 0.0, 1000.0), (1000.0 - toggle, 0.0));
+        assert_eq!(tab_span(SidebarSide::Left, 0.0, 1000.0), (1000.0, toggle));
     }
 
     #[test]
