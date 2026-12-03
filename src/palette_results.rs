@@ -55,6 +55,8 @@ pub enum PaletteNav {
     WhatsNew,
     /// Collapse or expand the teams sidebar (`Message::ToggleSidebar`).
     ToggleSidebar,
+    /// Move the sidebar to this side (`Message::SettingsSidebarSideChanged`).
+    MoveSidebar(crate::window_arrangement::SidebarSide),
     /// Check for a newer Release (`Message::UpdateCheckClicked`).
     CheckForUpdates,
     /// Restart now (`Message::RestartNowClicked`); offered only while an Update is ready.
@@ -98,6 +100,7 @@ impl PaletteNav {
             | PaletteNav::Settings
             | PaletteNav::WhatsNew
             | PaletteNav::ToggleSidebar
+            | PaletteNav::MoveSidebar(_)
             | PaletteNav::CheckForUpdates
             | PaletteNav::RestartToUpdate => "Command",
             PaletteNav::Tab(_) => "Tab",
@@ -172,6 +175,8 @@ pub struct PaletteData {
     pub project_cards_stacked: bool,
     /// Where the Terminal panel is docked.
     pub terminal_dock: crate::window_arrangement::Dock,
+    /// Which side the sidebar is on, so its move row names the other one.
+    pub sidebar_side: crate::window_arrangement::SidebarSide,
     /// A Staged update is ready to install (`UpdaterView.ready`).
     pub update_ready: bool,
 }
@@ -426,6 +431,21 @@ fn push_views(needle: &str, data: &PaletteData, rows: &mut Vec<PaletteRow>) {
             secondary: "Shortcut: \u{2318}B".to_string(),
             nav: PaletteNav::ToggleSidebar,
         });
+    }
+    // Typed for, not listed by default, named for the side it moves to.
+    {
+        use crate::window_arrangement::SidebarSide;
+        let (name, to) = match data.sidebar_side {
+            SidebarSide::Left => ("Move sidebar to the right", SidebarSide::Right),
+            SidebarSide::Right => ("Move sidebar to the left", SidebarSide::Left),
+        };
+        if !needle.is_empty() && name_matches(needle, name) {
+            rows.push(PaletteRow {
+                primary: name.to_string(),
+                secondary: "Also in Settings".to_string(),
+                nav: PaletteNav::MoveSidebar(to),
+            });
+        }
     }
     // Typed for, not listed by default, like the sidebar toggle.
     if !needle.is_empty() && name_matches(needle, "Check for updates") {
@@ -928,6 +948,25 @@ mod tests {
         let rows = palette_results("sidebar", &data());
         assert_eq!(rows[0].nav, PaletteNav::ToggleSidebar);
         assert!(names("").iter().all(|n| n != "Toggle sidebar"));
+    }
+
+    #[test]
+    fn the_move_sidebar_row_is_typed_only_and_named_for_the_other_side() {
+        use crate::window_arrangement::SidebarSide;
+        let left = data();
+        let right = PaletteData { sidebar_side: SidebarSide::Right, ..left.clone() };
+        let row = |d: &PaletteData| {
+            palette_results("move sidebar", d).into_iter().find(|r| matches!(r.nav, PaletteNav::MoveSidebar(_)))
+        };
+        let to_right = row(&left).unwrap();
+        assert_eq!(to_right.primary, "Move sidebar to the right");
+        assert_eq!(to_right.nav, PaletteNav::MoveSidebar(SidebarSide::Right));
+        let to_left = row(&right).unwrap();
+        assert_eq!(to_left.primary, "Move sidebar to the left");
+        assert_eq!(to_left.nav, PaletteNav::MoveSidebar(SidebarSide::Left));
+        for d in [&left, &right] {
+            assert!(palette_results("", d).iter().all(|r| !matches!(r.nav, PaletteNav::MoveSidebar(_))));
+        }
     }
 
     #[test]

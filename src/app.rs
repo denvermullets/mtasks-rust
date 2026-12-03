@@ -1395,6 +1395,7 @@ impl App {
             PaletteNav::WhatsNew => return self.update(Message::OpenWhatsNew),
             PaletteNav::RestartToUpdate => return self.update(Message::RestartNowClicked),
             PaletteNav::ToggleSidebar => return self.update(Message::ToggleSidebar),
+            PaletteNav::MoveSidebar(side) => return self.update(Message::SettingsSidebarSideChanged(side)),
             // Status renders only in Settings, so open it to make the check visible.
             PaletteNav::CheckForUpdates => {
                 let open = self.update(Message::OpenSettings);
@@ -1444,6 +1445,7 @@ impl App {
             terminal_panel_showing: self.terminals.panel_showing(self.panel_scope().as_ref()),
             project_cards_stacked: self.config.project_cards_stacked,
             terminal_dock: self.terminals.dock(),
+            sidebar_side: self.config.sidebar_side,
             update_ready: self.updater.view().ready.is_some(),
             tabs: self
                 .tab_labels()
