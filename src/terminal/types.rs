@@ -242,6 +242,9 @@ pub struct Scope {
 }
 
 impl Scope {
+    /// The team of a Tab on a cross-team page: none, so no folder and no team name.
+    pub const NO_TEAM: &'static str = "";
+
     pub fn new(tab: TabId, team: impl Into<String>, project: Option<String>) -> Self {
         Scope { tab, team: team.into(), project }
     }

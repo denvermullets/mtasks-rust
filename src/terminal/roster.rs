@@ -206,6 +206,20 @@ impl Roster {
         }
     }
 
+    /// Hand a Terminal to another Tab: it keeps its shell, name, folder and
+    /// start context. Returns whether it moved (false for an unknown id or
+    /// the Tab it is already in).
+    pub fn reassign(&mut self, id: TerminalId, tab: TabId) -> bool {
+        match self.records.iter_mut().find(|r| r.id == id && r.tab != tab) {
+            Some(r) => {
+                r.tab = tab;
+                self.changes.push(Change::Retabbed { key: r.key.clone(), tab_id: tab });
+                true
+            }
+            None => false,
+        }
+    }
+
     /// A restarted shell has a new id but keeps its name, place and directory.
     pub fn replace_id(&mut self, old: TerminalId, new: TerminalId) {
         if let Some(r) = self.records.iter_mut().find(|r| r.id == old) {
@@ -388,6 +402,20 @@ mod tests {
         assert_eq!(r.get(id(1)).unwrap().cwd, Some("/work".into()));
         assert_eq!(r.get(id(2)).unwrap().cwd, Some("/work".into()), "whichever Tab it is in");
         assert_eq!(r.get(id(3)).unwrap().cwd, None, "another place is untouched");
+    }
+
+    #[test]
+    fn reassigning_keeps_the_record_and_reports_the_new_tab() {
+        let mut r = Roster::default();
+        r.add(id(1), &in_tab(1, "a", None), Some("/w".into()));
+        r.take_changes();
+        assert!(r.reassign(id(1), Scope::tab_n(2)));
+        assert!(!r.reassign(id(1), Scope::tab_n(2)), "already there");
+        assert!(!r.reassign(id(9), Scope::tab_n(2)), "unknown");
+        let rec = r.get(id(1)).unwrap();
+        assert_eq!((rec.tab, rec.cwd.clone(), rec.shell), (Scope::tab_n(2), Some("/w".into()), true));
+        let key = rec.key.clone();
+        assert_eq!(r.take_changes(), vec![Change::Retabbed { key, tab_id: Scope::tab_n(2) }]);
     }
 
     #[test]

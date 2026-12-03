@@ -5481,7 +5481,7 @@ impl App {
                 self.modal = Modal::TerminalCloseConfirm(id);
             }
             Message::Terminal(crate::terminal::TerminalMessage::DirPicked(Some(dir))) => {
-                if let Some(scope) = self.panel_scope() {
+                if let Some(scope) = self.panel_scope().filter(|s| s.team != crate::terminal::Scope::NO_TEAM) {
                     let stored = match &scope.project {
                         Some(p) => crate::db::terminal_dirs::set_project(&self.db(), p, &dir),
                         None => crate::db::terminal_dirs::set(&self.db(), &scope.team, &dir),
@@ -5505,7 +5505,7 @@ impl App {
                 }
             }
             Message::Terminal(crate::terminal::TerminalMessage::ClearDir) => {
-                if let Some(scope) = self.panel_scope() {
+                if let Some(scope) = self.panel_scope().filter(|s| s.team != crate::terminal::Scope::NO_TEAM) {
                     let cleared = match &scope.project {
                         Some(p) => crate::db::terminal_dirs::clear_project(&self.db(), p),
                         None => crate::db::terminal_dirs::clear(&self.db(), &scope.team),
@@ -9075,7 +9075,7 @@ impl App {
         // Properties, so the page view takes it.
         let panel_scope = self.panel_scope();
         let dock_right = self.terminals.dock() == crate::terminal::panel::Dock::Right;
-        let mut terminal_panel = self.terminals.panel_view(panel_scope.as_ref());
+        let mut terminal_panel = self.terminals.panel_view(panel_scope.as_ref(), &self.tab_titles());
         let terminal_width = self.terminals.right_width(panel_scope.as_ref());
         let mut right_panel = if dock_right { terminal_panel.take() } else { None };
 

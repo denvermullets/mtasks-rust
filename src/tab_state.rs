@@ -192,13 +192,14 @@ impl ParkedTab {
 
 /// The panel Tab `tab` shows (ADR 0004): its own Terminals, on every page of
 /// the Tab. `key` says where the Tab is now, which only decides what a new
-/// Terminal started there gets (`Scope::team`, `Scope::project`). A cross-team
-/// Tab shows none, whatever page it is on: an issue opened there from another team switches the selected team,
-/// and must not bring that team's panel (JRST-564 lifts this).
+/// Terminal started there gets (`Scope::team`, `Scope::project`). A Tab on a
+/// cross-team page (My Issues, Inbox,
+/// a Dashboard) has the same panel, with no team (`Scope::NO_TEAM`): its new
+/// Terminals start in the home folder and are named "Terminal N".
 pub fn panel_scope(tab: TabId, key: &TabKey) -> Option<Scope> {
     match key {
         TabKey::Team(id) => Some(Scope::new(tab, id.as_str(), None)),
-        TabKey::MyIssues | TabKey::Inbox | TabKey::Dashboard(_) => None,
+        TabKey::MyIssues | TabKey::Inbox | TabKey::Dashboard(_) => Some(Scope::new(tab, Scope::NO_TEAM, None)),
     }
 }
 
@@ -215,7 +216,6 @@ pub fn panel_rows(
     set.tabs()
         .iter()
         .enumerate()
-        .filter(|(_, tab)| !tab.key.is_cross_team())
         .filter_map(|(i, tab)| {
             let panel = if i == set.active_index() {
                 Some(live.clone())
@@ -232,9 +232,8 @@ pub fn panel_rows(
 
 /// The panels a launch gives back to its Tabs. `rows` is what was stored:
 /// each Tab's own, and the one implicit panel saved before Tabs had their
-/// own. A row for a Tab that isn't open, or for a cross-team Tab (no panel),
-/// is dropped. The implicit panel moves onto `active` when that is a team or
-/// project Tab with no panel of its own; otherwise it is dropped.
+/// own. A row for a Tab that isn't open is dropped. The implicit panel moves
+/// onto `active` when that Tab has no panel of its own.
 pub fn launch_panels(
     rows: Vec<(Option<TabId>, StoredPanel)>,
     open: &[Tab],
@@ -244,7 +243,7 @@ pub fn launch_panels(
     let mut implicit = None;
     for (tab, panel) in rows {
         match tab {
-            Some(id) if open.iter().any(|t| t.id == id && !t.key.is_cross_team()) => {
+            Some(id) if open.iter().any(|t| t.id == id) => {
                 out.entry(id).or_insert(panel);
             }
             None => implicit = implicit.or(Some(panel)),
@@ -252,7 +251,7 @@ pub fn launch_panels(
         }
     }
     if let Some(panel) = implicit {
-        if !active.key.is_cross_team() && open.iter().any(|t| t.id == active.id) {
+        if open.iter().any(|t| t.id == active.id) {
             out.entry(active.id).or_insert(panel);
         }
     }
@@ -643,12 +642,11 @@ mod tests {
     }
 
     #[test]
-    fn only_team_tabs_show_a_panel() {
+    fn cross_team_pages_show_the_tabs_panel_with_no_team() {
         let tab = Scope::tab_n(3);
         assert_eq!(panel_scope(tab, &team("a")), Some(Scope::new(tab, "a", None)));
-        // Even with another team's issue open in the Tab.
         for key in [TabKey::MyIssues, TabKey::Inbox, TabKey::Dashboard("d".into())] {
-            assert_eq!(panel_scope(tab, &key), None);
+            assert_eq!(panel_scope(tab, &key), Some(Scope::new(tab, Scope::NO_TEAM, None)));
         }
     }
 
@@ -698,7 +696,8 @@ mod tests {
             (Some(tid(&TabKey::MyIssues)), stored("single", "k4")),
         ];
         let got = launch_panels(rows, &open, &open[0]);
-        assert_eq!(got.len(), 2);
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[&tid(&TabKey::MyIssues)].layout, "single");
         assert_eq!(got[&tid(&team("a"))].layout, "grid");
         assert_eq!(got[&tid(&team("p"))].layout, "columns");
     }
@@ -713,9 +712,9 @@ mod tests {
         let mut rows = implicit.clone();
         rows.push((Some(b), stored("columns", "kb")));
         assert_eq!(launch_panels(rows, &open, &open[1])[&b].layout, "columns");
-        // Dropped cleanly on a cross-team Tab or one that isn't open.
+        // A cross-team Tab takes it like any other; one that isn't open drops it.
         let inbox = tab(TabKey::MyIssues);
-        assert!(launch_panels(implicit.clone(), &[inbox.clone()], &inbox).is_empty());
+        assert_eq!(launch_panels(implicit.clone(), &[inbox.clone()], &inbox).len(), 1);
         assert!(launch_panels(implicit, &open, &tab(team("z"))).is_empty());
     }
 

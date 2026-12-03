@@ -513,9 +513,8 @@ impl App {
     /// The panel the active Tab shows (ADR 0004): its own Terminals, on every
     /// page of the Tab, so moving between pages never changes them. The page
     /// only decides what a new Terminal gets: where it starts and its name.
-    /// A cross-team Tab shows none for now, whatever page it is on (an issue
-    /// opened there from another team included). `None` too before the Tab
-    /// set exists.
+    /// A cross-team page has the Tab's panel too, with no team. `None` before
+    /// the Tab set exists.
     pub(super) fn panel_scope(&self) -> Option<crate::terminal::Scope> {
         let set = self.tab_set.as_ref()?;
         let key = set.active_key();
@@ -552,7 +551,6 @@ impl App {
     /// Park the live per-Tab fields under `tab`'s id. Add new per-Tab fields here.
     pub(super) fn stash_active_tab(&mut self, tab: Tab) {
         let draft = self.take_comment_draft();
-        let key_is_cross_team = tab.key.is_cross_team();
         let view = tab_state::parked_view(&tab.key, self.view.clone());
         self.parked_tabs.save(
             tab.id,
@@ -571,8 +569,7 @@ impl App {
                     page: self.detail_from_page.clone(),
                     page_team: self.detail_from_page_team.clone(),
                 },
-                // A cross-team Tab has no panel to park.
-                panel: (!key_is_cross_team).then(|| self.terminals.stored_panel()),
+                panel: Some(self.terminals.stored_panel()),
                 map: tab_state::MapState {
                     map_return: self.map_return.take(),
                     flipped: std::mem::take(&mut self.map_flipped),
@@ -754,7 +751,7 @@ impl App {
         // The project map's cards are rebuilt by the reload below.
         self.project_map = None;
         self.view = view;
-        // A Tab never shown, or a cross-team one, has the default hidden panel.
+        // A Tab never shown has the default hidden panel.
         self.terminals.restore_panel(&panel.unwrap_or_default());
         self.reload_data();
         if self.view == View::Inbox {
@@ -930,6 +927,14 @@ impl App {
             .iter()
             .map(|tab| self.terminals.tab_need(tab.id))
             .collect()
+    }
+
+    /// Every open Tab's id and bar label, in bar order (the "Move in" list's groups).
+    pub(super) fn tab_titles(&self) -> Vec<(TabId, String)> {
+        let Some(set) = &self.tab_set else {
+            return Vec::new();
+        };
+        set.tabs().iter().map(|t| t.id).zip(self.tab_labels().into_iter().map(|(l, _)| l)).collect()
     }
 
     /// Per Tab, whether it has unread Notifications: only the Inbox Tab, while
