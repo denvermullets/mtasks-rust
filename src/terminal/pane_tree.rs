@@ -12,7 +12,7 @@
 //!   per operation at the bottom (e.g. `mod remove_tests`).
 use serde::{Deserialize, Serialize};
 
-use super::panel::{Dock, PANE_GAP};
+use super::panel::{Dock, MIN_TRACK, PANE_GAP};
 use super::TerminalId;
 
 /// Most Panes one tree may hold, empty ones included.
@@ -249,6 +249,88 @@ impl PaneTree {
         let mut out = TreeLayout::default();
         let body = Rect { x: 0.0, y: 0.0, w: size.0.max(0.0), h: size.1.max(0.0) };
         lay_out(&self.root, body, dock, &mut Vec::new(), &mut out);
+        out
+    }
+}
+
+// --- divider drag and reset ---
+
+/// The split at `path` and the pixel extent it lays out along, in a body of `size`.
+fn split_at<'a>(
+    root: &'a PaneNode,
+    size: (f32, f32),
+    dock: Dock,
+    path: &[usize],
+) -> Option<(&'a [Child], f32)> {
+    let (mut node, mut w, mut h) = (root, size.0.max(0.0), size.1.max(0.0));
+    for &i in path {
+        let PaneNode::Split { axis, children } = node else { return None };
+        let horizontal = screen_axis(*axis, dock) == ScreenAxis::Horizontal;
+        let sizes = track_sizes(children, if horizontal { w } else { h });
+        if horizontal { w = *sizes.get(i)? } else { h = *sizes.get(i)? }
+        node = &children.get(i)?.node;
+    }
+    let PaneNode::Split { axis, children } = node else { return None };
+    let total = if screen_axis(*axis, dock) == ScreenAxis::Horizontal { w } else { h };
+    Some((children, total))
+}
+
+fn split_children_mut<'a>(root: &'a mut PaneNode, path: &[usize]) -> Option<&'a mut Vec<Child>> {
+    let mut node = root;
+    for &i in path {
+        let PaneNode::Split { children, .. } = node else { return None };
+        node = &mut children.get_mut(i)?.node;
+    }
+    match node {
+        PaneNode::Split { children, .. } => Some(children),
+        PaneNode::Pane(_) => None,
+    }
+}
+
+impl PaneTree {
+    /// The tree after the divider after child `after` of the split at `split`
+    /// moved `delta` pixels (right or down is positive) from where it is now,
+    /// in a body of `size` on `dock`. Only the two children beside it change
+    /// (a nested split rescales as a whole). Neither goes under `MIN_TRACK`,
+    /// or half the pair when the pair is smaller than two tracks. A path or
+    /// index that doesn't name a divider returns the tree unchanged.
+    pub fn drag_divider(
+        &self,
+        size: (f32, f32),
+        dock: Dock,
+        split: &[usize],
+        after: usize,
+        delta: f32,
+    ) -> PaneTree {
+        let mut out = self.clone();
+        let Some((children, total)) = split_at(&self.root, size, dock, split) else { return out };
+        if after + 1 >= children.len() {
+            return out;
+        }
+        let tracks = track_sizes(children, total);
+        let pair = tracks[after] + tracks[after + 1];
+        if pair <= 0.0 || !delta.is_finite() {
+            return out;
+        }
+        let min = MIN_TRACK.min(pair / 2.0);
+        let first = (tracks[after] + delta).clamp(min, pair - min);
+        let kids = split_children_mut(&mut out.root, split).expect("path was just resolved");
+        let sum = usable(kids[after].weight) + usable(kids[after + 1].weight);
+        kids[after].weight = sum * first / pair;
+        kids[after + 1].weight = sum - kids[after].weight;
+        out
+    }
+
+    /// The tree with the split at `split` made even again (the double-click
+    /// reset): all its children's weights equal. Nested splits keep theirs.
+    /// An unknown path returns the tree unchanged.
+    pub fn reset_split(&self, split: &[usize]) -> PaneTree {
+        let mut out = self.clone();
+        if let Some(kids) = split_children_mut(&mut out.root, split) {
+            for c in kids {
+                c.weight = 1.0;
+            }
+        }
         out
     }
 }
@@ -600,5 +682,117 @@ mod layout_tests {
         let l = t.layout((208.0, 50.0), Dock::Bottom);
         assert_eq!((l.panes[0].index, l.panes[0].terminal), (0, Some(TerminalId(5))));
         assert_eq!((l.panes[1].index, l.panes[1].terminal), (1, None));
+    }
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::*;
+
+    fn leaf() -> Child {
+        Child { weight: 1.0, node: PaneNode::empty() }
+    }
+    fn row(n: usize) -> PaneTree {
+        PaneTree {
+            root: PaneNode::Split { axis: SplitAxis::Along, children: vec![leaf(); n] },
+        }
+    }
+    fn widths(t: &PaneTree, size: (f32, f32), dock: Dock) -> Vec<f32> {
+        let horizontal = dock == Dock::Bottom;
+        t.layout(size, dock).panes.iter().map(|p| if horizontal { p.rect.w } else { p.rect.h }).collect()
+    }
+    fn near(got: Vec<f32>, want: &[f32]) {
+        assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.01), "{got:?} != {want:?}");
+    }
+
+    #[test]
+    fn a_drag_moves_size_between_its_two_children_only() {
+        let t = row(3);
+        let size = (316.0, 50.0);
+        near(widths(&t, size, Dock::Bottom), &[100.0, 100.0, 100.0]);
+        let d = t.drag_divider(size, Dock::Bottom, &[], 0, 30.0);
+        near(widths(&d, size, Dock::Bottom), &[130.0, 70.0, 100.0]);
+    }
+
+    #[test]
+    fn a_drag_clamps_at_the_minimum_track() {
+        let t = row(3);
+        let size = (316.0, 50.0);
+        let d = t.drag_divider(size, Dock::Bottom, &[], 1, 500.0);
+        near(widths(&d, size, Dock::Bottom), &[100.0, 140.0, MIN_TRACK]);
+        let d = t.drag_divider(size, Dock::Bottom, &[], 1, -500.0);
+        near(widths(&d, size, Dock::Bottom), &[100.0, MIN_TRACK, 140.0]);
+    }
+
+    #[test]
+    fn a_pair_smaller_than_two_tracks_clamps_at_half() {
+        let t = row(2);
+        let size = (100.0, 50.0); // 92 px of room, pair of 92 < 120
+        let d = t.drag_divider(size, Dock::Bottom, &[], 0, 50.0);
+        near(widths(&d, size, Dock::Bottom), &[46.0, 46.0]);
+    }
+
+    #[test]
+    fn there_is_no_divider_after_the_last_child_or_off_the_tree() {
+        let t = row(3);
+        let size = (316.0, 50.0);
+        assert_eq!(t.drag_divider(size, Dock::Bottom, &[], 2, 10.0), t);
+        assert_eq!(t.drag_divider(size, Dock::Bottom, &[0], 0, 10.0), t);
+    }
+
+    #[test]
+    fn a_drag_keeps_its_share_as_the_body_resizes() {
+        let t = row(2).drag_divider((408.0, 50.0), Dock::Bottom, &[], 0, 100.0);
+        near(widths(&t, (408.0, 50.0), Dock::Bottom), &[300.0, 100.0]);
+        near(widths(&t, (808.0, 50.0), Dock::Bottom), &[600.0, 200.0]);
+    }
+
+    #[test]
+    fn a_drag_on_a_side_dock_reads_the_height() {
+        let t = row(2);
+        let size = (50.0, 408.0);
+        let d = t.drag_divider(size, Dock::Right, &[], 0, 100.0);
+        near(widths(&d, size, Dock::Right), &[300.0, 100.0]);
+    }
+
+    #[test]
+    fn a_nested_split_is_dragged_by_its_own_extent_and_a_neighbour_rescales_whole() {
+        // Along [ pane | across [pane, pane] ] on a bottom Dock, 208 wide, 208 tall.
+        let inner = PaneNode::Split { axis: SplitAxis::Across, children: vec![leaf(), leaf()] };
+        let t = PaneTree {
+            root: PaneNode::Split {
+                axis: SplitAxis::Along,
+                children: vec![leaf(), Child { weight: 1.0, node: inner }],
+            },
+        };
+        let size = (208.0, 208.0);
+        // Drag the inner divider (vertical axis, 100 + 100 tall).
+        let d = t.drag_divider(size, Dock::Bottom, &[1], 0, 20.0);
+        let rs = d.layout(size, Dock::Bottom).panes;
+        near(vec![rs[0].rect.h, rs[1].rect.h, rs[2].rect.h], &[208.0, 120.0, 80.0]);
+        // Drag the outer divider: the nested split scales as a whole.
+        let d = t.drag_divider(size, Dock::Bottom, &[], 0, 40.0);
+        let rs = d.layout(size, Dock::Bottom).panes;
+        near(vec![rs[0].rect.w, rs[1].rect.w, rs[2].rect.w], &[140.0, 60.0, 60.0]);
+    }
+
+    #[test]
+    fn reset_evens_that_split_only() {
+        let mut t = row(3).drag_divider((316.0, 50.0), Dock::Bottom, &[], 0, 30.0);
+        if let PaneNode::Split { children, .. } = &mut t.root {
+            children[2].node = PaneNode::Split {
+                axis: SplitAxis::Across,
+                children: vec![
+                    Child { weight: 3.0, node: PaneNode::empty() },
+                    Child { weight: 1.0, node: PaneNode::empty() },
+                ],
+            };
+        }
+        let r = t.reset_split(&[]);
+        let PaneNode::Split { children, .. } = &r.root else { panic!() };
+        assert!(children.iter().all(|c| c.weight == 1.0));
+        let PaneNode::Split { children: inner, .. } = &children[2].node else { panic!() };
+        assert_eq!((inner[0].weight, inner[1].weight), (3.0, 1.0));
+        assert_eq!(t.reset_split(&[0]), t);
     }
 }
