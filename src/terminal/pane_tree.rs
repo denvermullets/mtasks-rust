@@ -458,6 +458,92 @@ fn set_nth_pane(node: &mut PaneNode, n: usize, value: Option<TerminalId>) {
     go(node, &mut n, value);
 }
 
+// --- edge drop ---
+
+/// A screen edge of a Pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+/// What an edge drop did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EdgeDrop {
+    /// The tree changed; `focused` is the dropped Terminal's new position.
+    Applied { focused: usize },
+    /// The result would have the same shape (the Terminal already sits there),
+    /// so nothing changed, weights included.
+    Unchanged,
+}
+
+impl PaneTree {
+    /// Drop Terminal `x` on screen edge `edge` of the Pane at tree-order `target`.
+    /// If `x` is showing, its Pane goes first (the remove rule), then the target
+    /// splits and `x`'s new Pane takes half of it on that edge. A same-axis result
+    /// joins the parent split.
+    ///
+    /// `target` is a position in the tree as it is now. `along_horizontal` is as
+    /// in `split_focused`: the screen edge becomes an along or across split
+    /// through the Dock (ADR 0005), e.g. the right edge on a left Dock is across.
+    ///
+    /// Errors leave the tree untouched: `FourPanes` when `x` isn't showing and
+    /// there are already four; `AlreadyHere` for a drop on `x`'s own Pane.
+    pub fn drop_on_edge(
+        &mut self,
+        x: TerminalId,
+        target: usize,
+        edge: Edge,
+        along_horizontal: bool,
+    ) -> Result<EdgeDrop, DropRefusal> {
+        let count = self.pane_count();
+        if target >= count {
+            return Err(DropRefusal::NoSuchPane);
+        }
+        let from = self.position_of_terminal(x);
+        match from {
+            Some(f) if f == target => return Err(DropRefusal::AlreadyHere),
+            None if count >= MAX_PANES => return Err(DropRefusal::FourPanes),
+            _ => {}
+        }
+        let before = self.clone();
+        let mut at = target;
+        if let Some(f) = from {
+            self.remove_pane_at(f, 0);
+            if target > f {
+                at -= 1;
+            }
+        }
+        let horizontal = matches!(edge, Edge::Left | Edge::Right);
+        let new_first = matches!(edge, Edge::Left | Edge::Top);
+        let axis = axis_for(horizontal, along_horizontal);
+        let focused = split_pane_at(&mut self.root, at, axis, new_first, PaneNode::filled(x));
+        if same_shape(&before.root, &self.root) {
+            *self = before;
+            return Ok(EdgeDrop::Unchanged);
+        }
+        Ok(EdgeDrop::Applied { focused })
+    }
+}
+
+/// Same splits, axes and Terminals in the same places, weights aside.
+fn same_shape(a: &PaneNode, b: &PaneNode) -> bool {
+    match (a, b) {
+        (PaneNode::Pane(x), PaneNode::Pane(y)) => x == y,
+        (
+            PaneNode::Split { axis: xa, children: xc },
+            PaneNode::Split { axis: ya, children: yc },
+        ) => {
+            xa == ya
+                && xc.len() == yc.len()
+                && xc.iter().zip(yc).all(|(x, y)| same_shape(&x.node, &y.node))
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod json_tests {
     use super::*;
@@ -912,5 +998,158 @@ mod centre_tests {
         );
         group.remove_terminal(t(7), 0);
         assert_eq!(group, PaneTree { root: PaneNode::filled(t(8)) });
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+
+    fn t(n: u64) -> TerminalId {
+        TerminalId(n)
+    }
+    fn leaf(w: f32, n: u64) -> Child {
+        Child { weight: w, node: PaneNode::filled(t(n)) }
+    }
+    fn row(axis: SplitAxis, kids: Vec<Child>) -> PaneTree {
+        PaneTree { root: PaneNode::Split { axis, children: kids } }
+    }
+    fn weights(n: &PaneNode) -> Vec<f32> {
+        let PaneNode::Split { children, .. } = n else { panic!("not a split") };
+        children.iter().map(|c| c.weight).collect()
+    }
+
+    #[test]
+    fn the_right_edge_on_a_left_dock_becomes_an_across_split() {
+        // Left Dock: along runs top to bottom, so along_horizontal is false.
+        let mut tr = PaneTree { root: PaneNode::filled(t(1)) };
+        let r = tr.drop_on_edge(t(2), 0, Edge::Right, false);
+        assert_eq!(r, Ok(EdgeDrop::Applied { focused: 1 }));
+        let PaneNode::Split { axis, .. } = &tr.root else { panic!() };
+        assert_eq!(*axis, SplitAxis::Across);
+        assert_eq!(tr.panes(), vec![Some(t(1)), Some(t(2))]);
+    }
+
+    #[test]
+    fn the_same_edge_on_a_bottom_dock_is_along() {
+        let mut tr = PaneTree { root: PaneNode::filled(t(1)) };
+        tr.drop_on_edge(t(2), 0, Edge::Right, true).unwrap();
+        assert!(matches!(tr.root, PaneNode::Split { axis: SplitAxis::Along, .. }));
+        let mut tr = PaneTree { root: PaneNode::filled(t(1)) };
+        tr.drop_on_edge(t(2), 0, Edge::Top, true).unwrap();
+        assert!(matches!(tr.root, PaneNode::Split { axis: SplitAxis::Across, .. }));
+    }
+
+    #[test]
+    fn left_and_top_put_the_new_pane_first() {
+        let mut tr = PaneTree { root: PaneNode::filled(t(1)) };
+        assert_eq!(
+            tr.drop_on_edge(t(2), 0, Edge::Left, true),
+            Ok(EdgeDrop::Applied { focused: 0 })
+        );
+        assert_eq!(tr.panes(), vec![Some(t(2)), Some(t(1))]);
+        let mut tr = PaneTree { root: PaneNode::filled(t(1)) };
+        tr.drop_on_edge(t(2), 0, Edge::Bottom, true).unwrap();
+        assert_eq!(tr.panes(), vec![Some(t(1)), Some(t(2))]);
+    }
+
+    #[test]
+    fn the_new_pane_takes_half_of_the_target_and_joins_a_same_axis_parent() {
+        let mut tr = row(SplitAxis::Along, vec![leaf(1.0, 1), leaf(3.0, 2)]);
+        tr.drop_on_edge(t(9), 1, Edge::Right, true).unwrap();
+        assert_eq!(tr.panes(), vec![Some(t(1)), Some(t(2)), Some(t(9))]);
+        assert_eq!(weights(&tr.root), vec![1.0, 1.5, 1.5]);
+    }
+
+    #[test]
+    fn a_showing_terminal_moves_its_old_pane_closing_first() {
+        // along[1, 2, 3]: drag 1 onto the bottom of 3 (bottom Dock: across).
+        let mut tr = row(SplitAxis::Along, vec![leaf(1.0, 1), leaf(1.0, 2), leaf(1.0, 3)]);
+        let r = tr.drop_on_edge(t(1), 2, Edge::Bottom, true);
+        assert_eq!(r, Ok(EdgeDrop::Applied { focused: 2 }));
+        assert_eq!(tr.pane_count(), 3);
+        assert_eq!(tr.panes(), vec![Some(t(2)), Some(t(3)), Some(t(1))]);
+        let PaneNode::Split { axis, children } = &tr.root else { panic!() };
+        assert_eq!(*axis, SplitAxis::Along);
+        assert_eq!(children.len(), 2);
+        assert!(matches!(children[1].node, PaneNode::Split { axis: SplitAxis::Across, .. }));
+    }
+
+    #[test]
+    fn the_move_collapse_can_merge_into_the_parents_axis_before_the_split() {
+        // across[ along[1,2], 3 ]: move 3 to the right of 1. Removing 3 collapses
+        // to along[1,2]; splitting 1 on along joins it: along[1,3,2].
+        let top = Child {
+            weight: 1.0,
+            node: PaneNode::Split {
+                axis: SplitAxis::Along,
+                children: vec![leaf(1.0, 1), leaf(1.0, 2)],
+            },
+        };
+        let mut tr = row(SplitAxis::Across, vec![top, leaf(1.0, 3)]);
+        tr.drop_on_edge(t(3), 0, Edge::Right, true).unwrap();
+        assert_eq!(tr.panes(), vec![Some(t(1)), Some(t(3)), Some(t(2))]);
+        let PaneNode::Split { axis, children } = &tr.root else { panic!() };
+        assert_eq!(*axis, SplitAxis::Along);
+        assert_eq!(children.len(), 3);
+    }
+
+    #[test]
+    fn a_drop_that_changes_nothing_is_a_no_op() {
+        let mut tr = row(SplitAxis::Along, vec![leaf(1.0, 1), leaf(3.0, 2)]);
+        let before = tr.clone();
+        // 1 already sits left of 2.
+        assert_eq!(tr.drop_on_edge(t(1), 1, Edge::Left, true), Ok(EdgeDrop::Unchanged));
+        assert_eq!(tr, before);
+        // 2 already sits right of 1.
+        assert_eq!(tr.drop_on_edge(t(2), 0, Edge::Right, true), Ok(EdgeDrop::Unchanged));
+        assert_eq!(tr, before);
+        // But the other side does change it.
+        assert!(matches!(
+            tr.drop_on_edge(t(1), 1, Edge::Right, true),
+            Ok(EdgeDrop::Applied { .. })
+        ));
+        assert_eq!(tr.panes(), vec![Some(t(2)), Some(t(1))]);
+    }
+
+    #[test]
+    fn a_fifth_pane_is_refused_but_a_move_within_four_is_allowed() {
+        let four = || {
+            row(
+                SplitAxis::Along,
+                vec![leaf(1.0, 1), leaf(1.0, 2), leaf(1.0, 3), leaf(1.0, 4)],
+            )
+        };
+        let mut tr = four();
+        assert_eq!(tr.drop_on_edge(t(9), 0, Edge::Top, true), Err(DropRefusal::FourPanes));
+        assert_eq!(tr, four());
+        assert!(matches!(
+            tr.drop_on_edge(t(4), 0, Edge::Top, true),
+            Ok(EdgeDrop::Applied { .. })
+        ));
+        assert_eq!(tr.pane_count(), 4);
+        assert_eq!(tr.panes(), vec![Some(t(4)), Some(t(1)), Some(t(2)), Some(t(3))]);
+    }
+
+    #[test]
+    fn dropping_on_its_own_panes_edge_is_already_here() {
+        let mut tr = row(SplitAxis::Along, vec![leaf(1.0, 1), leaf(1.0, 2)]);
+        assert_eq!(tr.drop_on_edge(t(1), 0, Edge::Right, true), Err(DropRefusal::AlreadyHere));
+    }
+
+    #[test]
+    fn an_empty_pane_can_be_the_target() {
+        let mut tr = PaneTree::single_empty();
+        assert_eq!(
+            tr.drop_on_edge(t(1), 0, Edge::Left, true),
+            Ok(EdgeDrop::Applied { focused: 0 })
+        );
+        assert_eq!(tr.panes(), vec![Some(t(1)), None]);
+    }
+
+    #[test]
+    fn a_missing_target_is_refused() {
+        let mut tr = PaneTree::single_empty();
+        assert_eq!(tr.drop_on_edge(t(1), 5, Edge::Left, true), Err(DropRefusal::NoSuchPane));
     }
 }
