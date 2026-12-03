@@ -158,6 +158,7 @@ mod tests {
             focused_pane: 1,
             splits: [[1.5, 0.5, 1.0, 1.0], [0.75, 1.25, 1.0, 1.0]],
             groups: Vec::new(),
+            tree: None,
         }
     }
 
@@ -169,6 +170,7 @@ mod tests {
             panes: [Some("k3".into()), Some("k4".into()), None, None],
             focused_pane: 1,
             splits: [[1.5, 0.5, 1.0, 1.0], [1.0; PANES]],
+            ..StoredGroup::default()
         };
         let p = StoredPanel { groups: vec![group], ..panel("single", [Some("k1"), None, None, None]) };
         save(&conn, &[(None, p.clone())]).unwrap();
