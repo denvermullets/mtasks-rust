@@ -59,15 +59,27 @@ pub fn load(conn: &Connection, home: &TabKey) -> Result<Option<Stored>> {
     let mut pages = HashMap::new();
     let mut active = 0;
     for (kind, ref_id, is_active, page, tab_id) in rows {
-        if let Some(key) = from_parts(&kind, ref_id) {
-            if is_active {
-                active = tabs.len();
+        // A project Tab stored before ADR 0004 is a Tab on its team, on the
+        // project's page. A project that is gone drops the row.
+        let (parts, page) = match (kind.as_str(), ref_id) {
+            ("project", Some(project_id)) => {
+                let team: Option<String> = conn
+                    .query_row("SELECT team_id FROM projects WHERE id = ?1", [&project_id], |r| r.get(0))
+                    .ok();
+                (team.map(|t| ("team".to_string(), Some(t))), Some(format!("project:{project_id}")))
             }
-            // A row without a readable id (none after migration 46) gets a new one.
-            let id = tab_id.as_deref().and_then(TabId::parse).unwrap_or_default();
-            pages.entry(id).or_insert_with(|| Page::decode(page.as_deref()));
-            tabs.push(Tab { id, key });
+            (kind, ref_id) => (Some((kind.to_string(), ref_id)), page),
+        };
+        let Some(key) = parts.and_then(|(kind, ref_id)| from_parts(&kind, ref_id)) else {
+            continue;
+        };
+        if is_active {
+            active = tabs.len();
         }
+        // A row without a readable id (none after migration 46) gets a new one.
+        let id = tab_id.as_deref().and_then(TabId::parse).unwrap_or_default();
+        pages.entry(id).or_insert_with(|| Page::decode(page.as_deref()));
+        tabs.push(Tab { id, key });
     }
     Ok(Some(Stored { tabs: TabSet::from_tabs(tabs, active, home), pages }))
 }
@@ -75,7 +87,6 @@ pub fn load(conn: &Connection, home: &TabKey) -> Result<Option<Stored>> {
 pub(crate) fn to_parts(key: &TabKey) -> (&'static str, Option<&str>) {
     match key {
         TabKey::Team(id) => ("team", Some(id)),
-        TabKey::Project(id) => ("project", Some(id)),
         TabKey::MyIssues => ("my_issues", None),
         TabKey::Inbox => ("inbox", None),
         TabKey::Dashboard(id) => ("dashboard", Some(id)),
@@ -85,7 +96,6 @@ pub(crate) fn to_parts(key: &TabKey) -> (&'static str, Option<&str>) {
 pub(crate) fn from_parts(kind: &str, ref_id: Option<String>) -> Option<TabKey> {
     match (kind, ref_id) {
         ("team", Some(id)) => Some(TabKey::Team(id)),
-        ("project", Some(id)) => Some(TabKey::Project(id)),
         ("my_issues", _) => Some(TabKey::MyIssues),
         ("inbox", _) => Some(TabKey::Inbox),
         ("dashboard", Some(id)) => Some(TabKey::Dashboard(id)),
@@ -111,7 +121,7 @@ mod tests {
     fn all_kinds() -> Vec<TabKey> {
         vec![
             TabKey::Team("t1".into()),
-            TabKey::Project("p1".into()),
+            TabKey::Team("t2".into()),
             TabKey::MyIssues,
             TabKey::Inbox,
             TabKey::Dashboard("d1".into()),
@@ -125,8 +135,8 @@ mod tests {
         tabs.move_tab(1, 4);
         save(&conn, &tabs, &[]).unwrap();
         let back = load(&conn, &home()).unwrap().unwrap().tabs;
-        assert_eq!(back.tabs()[4].key, TabKey::Project("p1".into()));
-        assert_eq!(back.active_key(), &TabKey::Project("p1".into()));
+        assert_eq!(back.tabs()[4].key, TabKey::Team("t2".into()));
+        assert_eq!(back.active_key(), &TabKey::Team("t2".into()));
         assert_eq!(back, tabs);
     }
 
@@ -184,7 +194,7 @@ mod tests {
             TabKey::Team("t1".into()),
             TabKey::Team("t2".into()),
             TabKey::Team("t3".into()),
-            TabKey::Project("p1".into()),
+            TabKey::Team("t4".into()),
         ];
         let tabs = TabSet::from_keys(keys.clone(), 0, &home());
         let pages = [Page::Roadmap, Page::SavedView("v1".into()), Page::Projects];
@@ -220,6 +230,21 @@ mod tests {
         for (tab, page) in tabs.tabs().iter().zip(pages) {
             assert_eq!(stored.pages[&tab.id], page);
         }
+    }
+
+    #[test]
+    fn a_project_tab_stored_before_adr_0004_loads_as_its_team_on_the_projects_page() {
+        let conn = mem();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO projects (id, name, team_id, created_at, updated_at) VALUES ('p1', 'P', 't1', '', '');
+             INSERT INTO open_tabs (position, kind, ref_id, is_active) VALUES
+               (0, 'project', 'p1', 1), (1, 'project', 'gone', 0);",
+        )
+        .unwrap();
+        let stored = load(&conn, &home()).unwrap().unwrap();
+        assert_eq!(stored.tabs.keys(), [TabKey::Team("t1".into())]);
+        assert_eq!(stored.pages[&stored.tabs.tabs()[0].id], Page::Project("p1".into()));
     }
 
     #[test]

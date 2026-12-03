@@ -19,10 +19,9 @@ pub enum TabMessage {
     CloseActive,
     /// The ask was answered: close this Tab, busy Terminals and all.
     CloseConfirmed(TabId),
-    /// Back from an issue opened in a project Tab to the project, its root.
-    BackToRoot,
-    /// Back from a team Tab's issue to the page it was opened from.
-    BackToPage(View),
+    /// Back from a team Tab's issue to the page it was opened from, and the
+    /// team that page belongs to.
+    BackToPage(View, Option<String>),
     /// The tab bar scrolled sideways to this offset.
     BarScrolled(f32),
     /// The pointer went down on the Tab at this position: a click or a drag.
@@ -52,6 +51,21 @@ pub struct ClosedTab {
     pub page: Page,
 }
 
+/// What "Open in new Tab" opens: the one entry for a new Tab besides Cmd+T
+/// (right-click menus, the Cmd+click shortcut and the command palette all
+/// end here).
+#[derive(Debug, Clone, PartialEq)]
+pub enum NewTabTarget {
+    /// A team's Board (the sidebar row).
+    Team(String),
+    /// A page of a team (its Issues, Projects, Roadmap, Recurring issues).
+    TeamPage(String, View),
+    /// A project's page.
+    Project(String),
+    /// An issue's page.
+    Issue(String),
+}
+
 /// A Tab pressed in the bar. `start_x` is the pointer's first position;
 /// `index` follows the Tab as it moves; `moved` is set once the pointer has
 /// travelled past the threshold.
@@ -62,17 +76,15 @@ pub struct TabDrag {
     pub moved: bool,
 }
 
-/// Whether a Tab's team, project or Dashboard is still in the local mirror.
+/// Whether a Tab's team or Dashboard is still in the local mirror.
 /// An archived team still exists.
 fn tab_subject_exists(
     teams: &[crate::db::models::Team],
     dashboards: &[crate::db::dashboards::Dashboard],
-    conn: &rusqlite::Connection,
     key: &TabKey,
 ) -> bool {
     match key {
         TabKey::Team(id) => teams.iter().any(|t| t.id == *id),
-        TabKey::Project(id) => matches!(queries::get_project(conn, id), Ok(Some(_))),
         TabKey::Dashboard(id) => dashboards.iter().any(|d| d.id == *id),
         TabKey::MyIssues | TabKey::Inbox => true,
     }
@@ -104,8 +116,7 @@ impl App {
                     return self.close_tab(index, true);
                 }
             }
-            TabMessage::BackToRoot => return self.back_to_tab_root(),
-            TabMessage::BackToPage(view) => return self.back_to_page(view),
+            TabMessage::BackToPage(view, team) => return self.back_to_page(view, team),
             TabMessage::BarScrolled(x) => self.tab_bar_offset = x,
             TabMessage::DragPress(index) => {
                 self.tab_drag = Some(TabDrag { index, start_x: None, moved: false });
@@ -214,7 +225,7 @@ impl App {
     /// Dashboard is gone, are skipped.
     /// Cmd+T: open a Tab on the active Tab's current page, next to it. It has
     /// no parked state, so it starts with no panes and a hidden panel.
-    fn open_new_tab(&mut self) -> Task<Message> {
+    pub(super) fn open_new_tab(&mut self) -> Task<Message> {
         self.ensure_tab_set();
         let Some(key) = self.active_tab_key().cloned() else {
             return Task::none();
@@ -232,13 +243,12 @@ impl App {
 
     fn reopen_closed_tab(&mut self) -> Task<Message> {
         self.ensure_tab_set();
-        let conn = self.db();
         while let Some(closed) = self.closed_tabs.pop() {
             let Some(set) = self.tab_set.as_ref() else {
                 return Task::none();
             };
             if set.get(closed.tab.id).is_some()
-                || !tab_subject_exists(&self.teams, &self.dashboards, &conn, &closed.tab.key)
+                || !tab_subject_exists(&self.teams, &self.dashboards, &closed.tab.key)
             {
                 continue;
             }
@@ -253,20 +263,20 @@ impl App {
         Task::none()
     }
 
-    /// Leave the open issue for the active Tab's root page (the project, for a
-    /// project Tab). One level: opening issue B from issue A comes back here,
-    /// not to A.
-    fn back_to_tab_root(&mut self) -> Task<Message> {
-        let Some(key) = self.active_tab_key().cloned() else {
-            return Task::none();
-        };
-        self.back_to_page(tab_state::root_view(&key))
-    }
-
-    /// Leave the open issue for `view`, the page it was opened from.
-    fn back_to_page(&mut self, view: View) -> Task<Message> {
+    /// Leave the open issue for `view`, the page it was opened from, on
+    /// `team` (the Tab may have moved to the issue's team since). One level:
+    /// opening issue B from issue A comes back here, not to A.
+    fn back_to_page(&mut self, view: View, team: Option<String>) -> Task<Message> {
         self.commit_issue_detail();
         self.issue_detail = None;
+        if let Some(team) = team.filter(|t| {
+            self.selected_team_id.as_deref() != Some(t.as_str()) && self.teams.iter().any(|x| x.id == *t)
+        }) {
+            self.selected_team_id = Some(team);
+            self.focused_lane = 0;
+            self.focused_issue = 0;
+            self.reload_data();
+        }
         self.switch_view(view);
         self.restore_project_detail();
         self.restore_scroll()
@@ -280,12 +290,11 @@ impl App {
     /// and its parked state is restored.
     pub(super) fn close_removed_tabs(&mut self) -> Task<Message> {
         let home = self.home_tab_key();
-        let conn = self.db();
         let Some(set) = self.tab_set.as_mut() else {
             return Task::none();
         };
         let (teams, dashboards) = (&self.teams, &self.dashboards);
-        let exists = |key: &TabKey| tab_subject_exists(teams, dashboards, &conn, key);
+        let exists = |key: &TabKey| tab_subject_exists(teams, dashboards, key);
         let active_before = set.active_id();
         let rehomed = set.send_removed_teams_home(exists, &home);
         let pruned = set.prune(exists, &home);
@@ -357,8 +366,11 @@ impl App {
         if self.saved_tabs.as_ref().is_some_and(|(s, p)| *s == set && *p == pages) {
             return;
         }
-        if crate::db::open_tabs::save(&self.db(), &set, &pages).is_ok() {
+        let conn = self.db();
+        if crate::db::open_tabs::save(&conn, &set, &pages).is_ok() {
             self.saved_tabs = Some((set, pages));
+            // A Tab may be on another team's project: its label needs the name.
+            self.reload_tab_projects(&conn);
         }
     }
 
@@ -398,7 +410,7 @@ impl App {
         };
         let (teams, dashboards) = (&self.teams, &self.dashboards);
         let set = TabSet::for_launch(stored_set, self.resolved_home_key(), &fallback, |key| {
-            tab_subject_exists(teams, dashboards, &conn, key)
+            tab_subject_exists(teams, dashboards, key)
         });
         let active = set.active().clone();
         let panels = crate::db::panel_states::load(&conn).unwrap_or_default();
@@ -417,61 +429,83 @@ impl App {
         }
     }
 
-    /// Focus (or open) a team's Tab, for navigation into that team.
-    /// The task scrolls the restored Tab's views back into place.
-    pub(super) fn focus_team_tab(&mut self, team_id: &str) -> Task<Message> {
-        self.ensure_tab_set();
+    /// Navigation stays in the active Tab (ADR 0004), and the Tab follows
+    /// where it went: after any message, a Tab that ended up on another team
+    /// or a cross-team page takes that page as its key (same id, position,
+    /// parked state and panel). Nothing opens or focuses another Tab.
+    pub(super) fn follow_active_tab(&mut self) {
+        let Some(set) = self.tab_set.as_ref() else {
+            return;
+        };
+        let cross_origin = self.detail_from_my_issues
+            || self.detail_from_inbox
+            || self.detail_from_dashboard.is_some();
+        let Some(key) = tab_state::follow_key(
+            set.active_key(),
+            &self.view,
+            cross_origin,
+            self.selected_team_id.as_deref(),
+        ) else {
+            return;
+        };
+        let id = set.active_id();
         if let Some(set) = self.tab_set.as_mut() {
-            let switch = tab_state::focus_team(set, team_id);
-            return self.apply_switch(switch);
+            set.set_key(id, key);
         }
-        Task::none()
     }
 
-    /// Focus the Tab for `key`, opening it at the end of the bar if it isn't
-    /// open. This is how every Tab kind is opened. On a move, the live state
-    /// is stashed and the target restored, with its data reloaded.
-    pub(super) fn focus_tab(&mut self, key: TabKey) -> Task<Message> {
-        self.ensure_tab_set();
-        if let Some(set) = self.tab_set.as_mut() {
-            let switch = tab_state::focus_key(set, key);
-            return self.apply_switch(switch);
+    /// What a click on `message` would open, when Cmd is held: the
+    /// "Open in new Tab" target for it. A board card is resolved to its issue
+    /// here, in the Tab it was clicked in, since its position means nothing
+    /// in the new one.
+    pub(super) fn new_tab_target_for_click(&mut self, message: &Message) -> Option<NewTabTarget> {
+        match message {
+            Message::SelectTeamRow(id) => Some(NewTabTarget::Team(id.clone())),
+            Message::OpenProjectDetail(id) => Some(NewTabTarget::Project(id.clone())),
+            Message::OpenIssueDetail(id) => Some(NewTabTarget::Issue(id.clone())),
+            Message::CardPressed(lane, issue) => {
+                self.focused_lane = *lane;
+                self.focused_issue = *issue;
+                self.clamp_focus();
+                self.focused_issue().map(|i| NewTabTarget::Issue(i.id.clone()))
+            }
+            _ => None,
         }
-        Task::none()
     }
 
-    /// Navigating to a team-level page (Board, Projects, Roadmap, Recurring
-    /// issues) from a project or cross-team Tab belongs to a team's Tab: the
-    /// team to go to, or `None` when the page is fine where it is.
-    pub(super) fn team_tab_for_navigation(&self, view: &View) -> Option<String> {
+    /// Open a new Tab, then run `message` in it: where "Open in new Tab"
+    /// takes the message that would navigate the active Tab there.
+    pub(super) fn run_in_new_tab(&mut self, message: Message) -> Task<Message> {
+        let open = self.open_new_tab();
+        // The shortcut that asked for a new Tab is spent: the message
+        // navigates, it doesn't open another.
+        let held = std::mem::take(&mut self.modifiers);
+        let go = self.update_inner(message);
+        self.modifiers = held;
+        Task::batch([open, go])
+    }
+
+    /// The team a team page asked for from a cross-team Tab goes to: the one
+    /// last selected, else the first. `None` when the page is fine where it
+    /// is (a team Tab, or not a team page).
+    pub(super) fn team_for_navigation(&self, view: &View) -> Option<String> {
         let team_page = matches!(
             view,
             View::Board | View::ProjectList | View::Roadmap | View::RecurringIssues
         );
-        match self.active_tab_key()? {
-            TabKey::Team(_) => None,
-            _ if !team_page => None,
-            TabKey::Project(_) => self.selected_team_id.clone(),
-            _ => {
-                let first = self.teams.first().map(|t| t.id.as_str());
-                self.tab_set
-                    .as_ref()
-                    .and_then(|set| set.new_issue_team(first))
-                    .map(str::to_string)
-                    .or_else(|| self.selected_team_id.clone())
-            }
+        if !team_page || !self.active_tab_key()?.is_cross_team() {
+            return None;
         }
+        self.selected_team_id
+            .clone()
+            .filter(|id| self.teams.iter().any(|t| t.id == *id))
+            .or_else(|| super::default_team_id(&self.teams))
     }
 
-    /// The team a team or project Tab shows; `None` on a cross-team Tab.
+    /// The team a team Tab shows; `None` on a cross-team Tab.
     pub(super) fn active_tab_team(&self) -> Option<String> {
         match self.active_tab_key()? {
             TabKey::Team(id) => Some(id.clone()),
-            TabKey::Project(id) => self
-                .tab_projects
-                .get(id)
-                .map(|(_, team_id)| team_id.clone())
-                .or_else(|| self.selected_team_id.clone()),
             _ => None,
         }
     }
@@ -484,12 +518,7 @@ impl App {
     pub(super) fn panel_scope(&self) -> Option<crate::terminal::Scope> {
         let set = self.tab_set.as_ref()?;
         let key = set.active_key();
-        let project_team = match key {
-            TabKey::Project(id) => self.tab_projects.get(id).map(|(_, team)| team.as_str()),
-            _ => None,
-        };
-        let fallback = (!key.is_cross_team()).then_some(self.selected_team_id.as_deref()).flatten();
-        let mut scope = tab_state::panel_scope(set.active_id(), key, project_team.or(fallback))?;
+        let mut scope = tab_state::panel_scope(set.active_id(), key)?;
         // A Tab on a project's page starts its Terminals in the project's folder.
         if let View::ProjectDetail(project) = &self.view {
             scope.project.get_or_insert_with(|| project.clone());
@@ -538,6 +567,7 @@ impl App {
                     inbox: self.detail_from_inbox,
                     dashboard: self.detail_from_dashboard.clone(),
                     page: self.detail_from_page.clone(),
+                    page_team: self.detail_from_page_team.clone(),
                 },
                 panel: Some(self.terminals.stored_panel()),
                 map: tab_state::MapState {
@@ -670,12 +700,6 @@ impl App {
                 ),
                 match key {
                     TabKey::Team(id) => Some(id.clone()),
-                    // A project's Tab shows its own team's data.
-                    TabKey::Project(id) => queries::get_project(&self.db(), id)
-                        .ok()
-                        .flatten()
-                        .map(|p| p.team_id)
-                        .or_else(|| self.selected_team_id.clone()),
                     _ => self.selected_team_id.clone(),
                 },
                 Default::default(),
@@ -713,6 +737,7 @@ impl App {
         self.detail_from_inbox = detail_from.inbox;
         self.detail_from_dashboard = detail_from.dashboard;
         self.detail_from_page = detail_from.page;
+        self.detail_from_page_team = detail_from.page_team;
         self.issue_detail = None;
         self.project_detail = None;
         self.dashboard_menu = None;
@@ -937,19 +962,29 @@ impl App {
         let Some(set) = &self.tab_set else {
             return Vec::new();
         };
+        let pages = self.tab_pages(set);
         set.tabs()
             .iter()
             .enumerate()
             .map(|(i, tab)| {
+                let project = match &pages[i] {
+                    Page::Project(id) => self
+                        .projects
+                        .iter()
+                        .find(|p| p.id == *id)
+                        .map(|p| p.name.clone())
+                        .or_else(|| self.tab_projects.get(id).map(|(name, _)| name.clone())),
+                    _ => None,
+                };
                 let label = tab_state::label(
                     &tab.key,
+                    project.as_deref(),
                     |id| {
                         self.teams
                             .iter()
                             .find(|t| t.id == id)
                             .map(|t| (t.identifier.clone(), t.name.clone()))
                     },
-                    |id| self.tab_projects.get(id).cloned(),
                     |id| {
                         self.dashboards
                             .iter()
@@ -962,18 +997,18 @@ impl App {
             .collect()
     }
 
-    /// Re-read the name and team of every open project Tab, so a rename that
-    /// arrived from Data sync shows from this reload on. Projects of other
-    /// teams aren't in `projects`, so this asks the local database.
+    /// Re-read the name and team of every project a Tab is on, so a rename
+    /// that arrived from Data sync shows from this reload on. Projects of
+    /// other teams aren't in `projects`, so this asks the local database.
     pub(super) fn reload_tab_projects(&mut self, conn: &rusqlite::Connection) {
         self.tab_projects.clear();
         let Some(set) = &self.tab_set else {
             return;
         };
-        for tab in set.tabs() {
-            if let TabKey::Project(id) = &tab.key {
-                if let Ok(Some(p)) = queries::get_project(conn, id) {
-                    self.tab_projects.insert(id.clone(), (p.name, p.team_id));
+        for page in self.tab_pages(set) {
+            if let Page::Project(id) = page {
+                if let Ok(Some(p)) = queries::get_project(conn, &id) {
+                    self.tab_projects.insert(id, (p.name, p.team_id));
                 }
             }
         }
