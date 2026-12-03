@@ -15,6 +15,10 @@
 //! - Requested sizes are kept as asked and clamped only here, when drawn.
 //! - Every sash sits on the page-facing edge of its own region, inside it.
 
+// The Left Dock, the right sidebar and `nearest_edge` wait for the tickets that
+// use them (Dock left, sidebar side, panel move).
+#![allow(dead_code)]
+
 use crate::terminal::panel::{MAIN_MIN, MIN_HEIGHT, MIN_WIDTH, STATUS_HEIGHT};
 use crate::views::panel_card::GUTTER;
 use crate::views::team_list::MIN_SIDEBAR_WIDTH;
