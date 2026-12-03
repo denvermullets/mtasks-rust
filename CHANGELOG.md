@@ -1,5 +1,9 @@
-<!-- last-sha: 4de6f2560551a630088e85d3636269ea22c5a00a -->
+<!-- last-sha: e94c89f4c38a0d9cd3567832ef075f89275eede8 -->
 # What's new
+
+## 0.19.1 · 2026-12-03
+- **Command palette opens a new tab.** Choosing a page in Cmd+K (an issue, project, team page, saved view or Dashboard) now opens it in a new tab, so the tab you're in and its terminals stay just as you left them. Commands like toggling the sidebar or opening Settings still act right where you are.
+- **Sidebar keeps up.** When the tab you're in moves to another team, the sidebar now follows and expands that team.
 
 ## 0.19.0 · 2026-12-03
 - **Tabs that stay put.** Clicking around now stays in the tab you're in. Press Cmd+T to open a new tab on the page you're looking at, or Cmd+click an issue, project or sidebar page (or use its "Open in new Tab" menu) to open it in a new tab. In the command palette, Cmd+T opens the result in a new tab. Cmd+[ and Cmd+] switch between tabs.
