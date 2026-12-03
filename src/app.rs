@@ -9286,6 +9286,7 @@ impl App {
                             self.config.project_properties_open,
                             self.config.project_cards_stacked,
                             terminal_width,
+                            dock,
                             self.more_properties,
                             self.terminals.panel_showing(panel_scope.as_ref()),
                             self.date_picker.as_ref(),
@@ -9372,7 +9373,7 @@ impl App {
                                 _ => None,
                             },
                             self.config.issue_properties_open,
-                            terminal_width,
+                            dock,
                             self.more_properties,
                         )
                     }
