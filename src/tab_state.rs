@@ -191,32 +191,18 @@ impl ParkedTab {
     }
 }
 
-/// The Terminal strip the Tab `key` shows (ADR 0003). A project Tab shows its
-/// project's, on every page (an issue opened in it included); its team is
-/// `project_team`. A team Tab shows the team's own, or a project's while that
-/// project's page (`viewed_project`) is open in it. A cross-team Tab shows
-/// none, whatever page it is on: an issue opened there from another team
-/// switches the selected team, and must not bring that team's panel.
-pub fn panel_scope(
-    key: &TabKey,
-    project_team: Option<&str>,
-    viewed_project: Option<&str>,
-) -> Option<Scope> {
+/// The panel Tab `tab` shows (ADR 0004): its own Terminals, on every page of
+/// the Tab. `key` says where the Tab is now, which only decides what a new
+/// Terminal started there gets (`Scope::team`, `Scope::project`); a project
+/// Tab's team is `project_team`. A cross-team Tab shows none, whatever page it
+/// is on: an issue opened there from another team switches the selected team,
+/// and must not bring that team's panel (JRST-564 lifts this).
+pub fn panel_scope(tab: TabId, key: &TabKey, project_team: Option<&str>) -> Option<Scope> {
     match key {
-        TabKey::Team(id) => Some(match viewed_project {
-            Some(p) => Scope::project(id.as_str(), p),
-            None => Scope::team(id.as_str()),
-        }),
-        TabKey::Project(p) => project_team.map(|t| Scope::project(t, p.as_str())),
+        TabKey::Team(id) => Some(Scope::new(tab, id.as_str(), None)),
+        TabKey::Project(p) => project_team.map(|t| Scope::new(tab, t, Some(p.clone()))),
         TabKey::MyIssues | TabKey::Inbox | TabKey::Dashboard(_) => None,
     }
-}
-
-/// Whether a Tab whose team was removed stays open: a team Tab does while the
-/// team still has Terminals (`team_has_terminals`), since the sidebar row that
-/// reached them is gone. Any other Tab closes with its subject.
-pub fn keeps_removed_team(key: &TabKey, team_has_terminals: impl Fn(&str) -> bool) -> bool {
-    matches!(key, TabKey::Team(id) if team_has_terminals(id))
 }
 
 /// The panel of every open team or project Tab, for storing. The active Tab's
@@ -649,32 +635,27 @@ mod tests {
 
     #[test]
     fn only_team_and_project_tabs_show_a_panel() {
-        assert_eq!(panel_scope(&team("a"), None, None), Some(Scope::team("a")));
+        let tab = Scope::tab_n(3);
+        assert_eq!(panel_scope(tab, &team("a"), None), Some(Scope::new(tab, "a", None)));
         // Even with another team's issue open in the Tab.
         for key in [TabKey::MyIssues, TabKey::Inbox, TabKey::Dashboard("d".into())] {
-            assert_eq!(panel_scope(&key, Some("other"), None), None);
+            assert_eq!(panel_scope(tab, &key, Some("other")), None);
         }
     }
 
     #[test]
-    fn a_project_tab_shows_its_projects_strip_on_every_page() {
+    fn a_project_tab_shows_its_own_terminals_started_on_the_project() {
+        let tab = Scope::tab_n(3);
         let p = TabKey::Project("p".into());
-        assert_eq!(panel_scope(&p, Some("a"), None), Some(Scope::project("a", "p")));
-        assert_eq!(panel_scope(&p, Some("a"), Some("p")), Some(Scope::project("a", "p")));
+        assert_eq!(panel_scope(tab, &p, Some("a")), Some(Scope::new(tab, "a", Some("p".into()))));
+        assert_eq!(panel_scope(tab, &p, None), None);
     }
 
     #[test]
-    fn a_team_tab_shows_a_projects_strip_while_that_project_is_open() {
-        assert_eq!(panel_scope(&team("a"), None, Some("p")), Some(Scope::project("a", "p")));
-    }
-
-    #[test]
-    fn only_a_team_tab_with_terminals_survives_its_teams_removal() {
-        let has = |id: &str| id == "a";
-        assert!(keeps_removed_team(&team("a"), has));
-        assert!(!keeps_removed_team(&team("b"), has));
-        assert!(!keeps_removed_team(&TabKey::Project("a".into()), has));
-        assert!(!keeps_removed_team(&TabKey::Dashboard("a".into()), has));
+    fn the_panel_belongs_to_the_tab_not_the_page() {
+        let (one, two) = (Scope::tab_n(1), Scope::tab_n(2));
+        assert_ne!(panel_scope(one, &team("a"), None), panel_scope(two, &team("a"), None));
+        assert_eq!(panel_scope(one, &team("a"), None).unwrap().tab, one);
     }
 
     #[test]

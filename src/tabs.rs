@@ -256,6 +256,7 @@ impl TabSet {
     }
 
     /// The page the Tab with this id is on.
+    #[allow(dead_code)] // JRST-563 and later
     pub fn key_of(&self, id: TabId) -> Option<&TabKey> {
         self.get(id).map(|t| &t.key)
     }
@@ -414,31 +415,41 @@ impl TabSet {
     ) -> Self {
         let landing = home.clone().unwrap_or_else(|| fallback.clone());
         let mut set = stored.unwrap_or_else(|| Self::new(landing.clone()));
-        set.prune(exists, |_| false, &landing);
+        set.prune(exists, &landing);
         if let Some(home) = home {
             set.open(home);
         }
         set
     }
 
+    /// Send every Tab on a team that a pull removed to the Home page (ADR
+    /// 0004): the Tab stays open with its id, position and Terminals, only its
+    /// page changes. `exists` is as for `prune`. Returns the Tabs moved, in
+    /// bar order. Run before `prune`, which closes what is left.
+    pub fn send_removed_teams_home(&mut self, exists: impl Fn(&TabKey) -> bool, home: &TabKey) -> Vec<TabId> {
+        let gone: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|t| matches!(t.key, TabKey::Team(_)) && !exists(&t.key))
+            .map(|t| t.id)
+            .collect();
+        for id in &gone {
+            self.set_key(*id, home.clone());
+        }
+        gone
+    }
+
     /// Close every Tab whose subject a pull removed. `exists` says whether a
     /// Tab's team, project or Dashboard is still in the local mirror: an
-    /// archived team still exists, so it keeps its Tab. `keep` is the escape
-    /// hatch for a removed team that still has running Terminals (JRST-421):
-    /// a Tab it returns true for stays open although `exists` is false.
-    /// Closing follows `close`: a neighbour takes over from the active Tab,
-    /// and the Home page's Tab replaces the last one.
-    pub fn prune(
-        &mut self,
-        exists: impl Fn(&TabKey) -> bool,
-        keep: impl Fn(&TabKey) -> bool,
-        home: &TabKey,
-    ) -> Pruned {
+    /// archived team still exists, so it keeps its Tab. Closing follows
+    /// `close`: a neighbour takes over from the active Tab, and the Home
+    /// page's Tab replaces the last one.
+    pub fn prune(&mut self, exists: impl Fn(&TabKey) -> bool, home: &TabKey) -> Pruned {
         let before = self.active_id();
         let gone: Vec<Tab> = self
             .tabs
             .iter()
-            .filter(|t| !exists(&t.key) && !keep(&t.key))
+            .filter(|t| !exists(&t.key))
             .cloned()
             .collect();
         for tab in &gone {
@@ -816,15 +827,11 @@ mod tests {
         move |k| !gone.contains(k)
     }
 
-    fn never(_: &TabKey) -> bool {
-        false
-    }
-
     #[test]
     fn a_removed_team_project_or_dashboard_closes_its_tab() {
         for gone in [team("b"), project("p"), TabKey::Dashboard("d".into())] {
             let mut tabs = set(&[team("a"), gone.clone(), team("c")], 0);
-            let pruned = tabs.prune(exists_except(std::slice::from_ref(&gone)), never, &home());
+            let pruned = tabs.prune(exists_except(std::slice::from_ref(&gone)), &home());
             assert_eq!(tabs.keys(), [team("a"), team("c")]);
             assert_eq!(pruned.closed.iter().map(|t| t.key.clone()).collect::<Vec<_>>(), [gone]);
             assert!(!pruned.active_changed);
@@ -835,7 +842,7 @@ mod tests {
     #[test]
     fn a_removed_parked_tab_closes_while_the_active_one_stays() {
         let mut tabs = set(&[team("a"), project("p"), team("c")], 2);
-        let pruned = tabs.prune(exists_except(&[project("p")]), never, &home());
+        let pruned = tabs.prune(exists_except(&[project("p")]), &home());
         assert!(!pruned.active_changed);
         assert_eq!(tabs.active_key(), &team("c"));
     }
@@ -843,18 +850,18 @@ mod tests {
     #[test]
     fn removing_the_active_tab_focuses_a_neighbour_and_reports_the_change() {
         let mut tabs = set(&[team("a"), team("b"), team("c")], 1);
-        let pruned = tabs.prune(exists_except(&[team("b")]), never, &home());
+        let pruned = tabs.prune(exists_except(&[team("b")]), &home());
         assert!(pruned.active_changed);
         assert_eq!(tabs.active_key(), &team("c"));
         let mut tabs = set(&[team("a"), team("b")], 1);
-        tabs.prune(exists_except(&[team("b")]), never, &home());
+        tabs.prune(exists_except(&[team("b")]), &home());
         assert_eq!(tabs.active_key(), &team("a"));
     }
 
     #[test]
     fn removing_a_tab_before_the_active_one_keeps_the_active_tab() {
         let mut tabs = set(&[team("a"), team("b"), team("c")], 2);
-        let pruned = tabs.prune(exists_except(&[team("a")]), never, &home());
+        let pruned = tabs.prune(exists_except(&[team("a")]), &home());
         assert!(!pruned.active_changed);
         assert_eq!(tabs.active_key(), &team("c"));
     }
@@ -862,7 +869,7 @@ mod tests {
     #[test]
     fn removing_every_tab_leaves_the_home_page() {
         let mut tabs = set(&[team("a"), project("p")], 0);
-        let pruned = tabs.prune(exists_except(&[team("a"), project("p")]), never, &home());
+        let pruned = tabs.prune(exists_except(&[team("a"), project("p")]), &home());
         assert!(pruned.active_changed);
         assert_eq!(tabs.keys(), [home()]);
         assert_eq!(tabs.active_key(), &home());
@@ -872,32 +879,28 @@ mod tests {
     fn an_archived_team_still_exists_so_it_keeps_its_tab() {
         // Archiving doesn't remove the row, so `exists` stays true.
         let mut tabs = set(&[team("a"), team("b")], 1);
-        let pruned = tabs.prune(|_| true, never, &home());
+        let pruned = tabs.prune(|_| true, &home());
         assert!(pruned.closed.is_empty());
         assert!(!pruned.active_changed);
         assert_eq!(tabs.keys().len(), 2);
     }
 
     #[test]
-    fn a_tab_the_keep_rule_names_stays_although_its_team_is_gone() {
-        let mut tabs = set(&[team("a"), team("b")], 1);
-        let pruned = tabs.prune(exists_except(&[team("b")]), |k| *k == team("b"), &home());
-        assert!(pruned.closed.is_empty());
-        assert_eq!(tabs.keys().len(), 2);
-        assert_eq!(tabs.active_key(), &team("b"));
+    fn a_removed_teams_tab_goes_home_keeping_its_id_place_and_focus() {
+        let mut tabs = set(&[team("a"), team("b"), team("c")], 1);
+        let ids: Vec<TabId> = tabs.tabs().iter().map(|t| t.id).collect();
+        let moved = tabs.send_removed_teams_home(exists_except(&[team("b"), project("p")]), &home());
+        assert_eq!(moved, [ids[1]]);
+        assert_eq!(tabs.keys(), [team("a"), home(), team("c")]);
+        assert_eq!(tabs.tabs().iter().map(|t| t.id).collect::<Vec<_>>(), ids);
+        assert_eq!(tabs.active_id(), ids[1]);
     }
 
     #[test]
-    fn a_removed_teams_last_tab_stays_while_the_exception_holds_then_closes() {
-        let mut tabs = TabSet::new(team("a"));
-        let held = tabs.prune(|_| false, |k| *k == team("a"), &team("a"));
-        assert!(held.closed.is_empty() && !held.active_changed);
-        assert_eq!(tabs.keys(), &[team("a")]);
-        // The last Terminal closed: the Tab goes, and the Home page replaces it.
-        let home = team("home");
-        let gone = tabs.prune(exists_except(&[team("a")]), never, &home);
-        assert_eq!(gone.closed.iter().map(|t| t.key.clone()).collect::<Vec<_>>(), [team("a")]);
-        assert_eq!(tabs.keys(), &[home]);
+    fn only_team_tabs_go_home_when_their_team_is_removed() {
+        let mut tabs = set(&[project("p"), TabKey::Dashboard("d".into())], 0);
+        assert!(tabs.send_removed_teams_home(|_| false, &home()).is_empty());
+        assert_eq!(tabs.keys().len(), 2);
     }
 
     #[test]
@@ -910,7 +913,7 @@ mod tests {
     #[test]
     fn my_issues_and_inbox_are_untouched_by_a_prune() {
         let mut tabs = set(&[TabKey::MyIssues, TabKey::Inbox, team("a")], 0);
-        tabs.prune(exists_except(&[team("a")]), never, &home());
+        tabs.prune(exists_except(&[team("a")]), &home());
         assert_eq!(tabs.keys(), [TabKey::MyIssues, TabKey::Inbox]);
     }
 

@@ -1,8 +1,9 @@
-//! The Terminals in each team's strip, saved locally so a later launch can list
-//! them again (JRST-414). A record started on a project carries its
-//! `project_id` and lists in that project's strip only (ADR 0003). A record is a name and a working directory: never a
-//! process or scrollback. A local table only: nothing here is ever enqueued
-//! for Data sync, and a team's records go with the team.
+//! The Terminals of each Tab, saved locally so a later launch can list them
+//! again (JRST-414). A record belongs to the Tab it was started in (`tab_id`,
+//! ADR 0004); its `team_id` and `project_id` are only where that Tab was when
+//! it started. A record is a name and a working directory: never a process or
+//! scrollback. A local table only: nothing here is ever enqueued for Data
+//! sync, and a team's removal leaves its records alone.
 //!
 //! `key` is the record's own id, stable across launches. It is not the
 //! engine's `TerminalId`, which is new on every spawn and every restart.
@@ -11,12 +12,17 @@ use std::path::PathBuf;
 
 use rusqlite::{params, Connection, Result};
 
+use crate::tabs::TabId;
+
 /// One stored Terminal.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stored {
     pub key: String,
+    /// The Tab it belongs to.
+    pub tab_id: TabId,
+    /// The team the Tab was on when it started.
     pub team_id: String,
-    /// The project it was started on (local id); `None` is the team's own.
+    /// The project the Tab was on when it started (local id), if any.
     pub project_id: Option<String>,
     pub name: String,
     pub cwd: Option<PathBuf>,
@@ -33,25 +39,24 @@ pub enum Change {
     Moved { key: String, cwd: Option<PathBuf> },
 }
 
-/// Store `changes` in order, in one transaction. Changes to a record that is
-/// gone (its team was purged while the Terminal kept running) do nothing; an
-/// add for a team that is gone is dropped.
+/// Store `changes` in order, in one transaction. A change to a record that is
+/// gone does nothing.
 pub fn apply(conn: &Connection, changes: &[Change]) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     for change in changes {
         match change {
             Change::Added(s) => {
                 tx.execute(
-                    "INSERT OR IGNORE INTO terminal_records (id, team_id, name, cwd, position, project_id)
-                     SELECT ?1, id, ?3, ?4,
-                            (SELECT COALESCE(MAX(position) + 1, 0) FROM terminal_records), ?5
-                     FROM teams WHERE id = ?2",
+                    "INSERT OR IGNORE INTO terminal_records (id, team_id, name, cwd, position, project_id, tab_id)
+                     VALUES (?1, ?2, ?3, ?4,
+                             (SELECT COALESCE(MAX(position) + 1, 0) FROM terminal_records), ?5, ?6)",
                     params![
                         s.key,
                         s.team_id,
                         s.name,
                         s.cwd.as_ref().map(|p| p.to_string_lossy()),
-                        s.project_id
+                        s.project_id,
+                        s.tab_id.to_string()
                     ],
                 )?;
             }
@@ -75,7 +80,7 @@ pub fn apply(conn: &Connection, changes: &[Change]) -> Result<()> {
 /// Every stored Terminal, in the order they were added. Read at launch.
 pub fn all(conn: &Connection) -> Result<Vec<Stored>> {
     let mut stmt = conn
-        .prepare("SELECT id, team_id, name, cwd, project_id FROM terminal_records ORDER BY position, id")?;
+        .prepare("SELECT id, team_id, name, cwd, project_id, tab_id FROM terminal_records ORDER BY position, id")?;
     let rows = stmt.query_map([], |r| {
         Ok(Stored {
             key: r.get(0)?,
@@ -83,6 +88,7 @@ pub fn all(conn: &Connection) -> Result<Vec<Stored>> {
             name: r.get(2)?,
             cwd: r.get::<_, Option<String>>(3)?.map(PathBuf::from),
             project_id: r.get(4)?,
+            tab_id: TabId::parse(&r.get::<_, String>(5)?).unwrap_or_default(),
         })
     })?;
     rows.collect()
@@ -109,9 +115,14 @@ mod tests {
         .unwrap();
     }
 
+    fn tab(n: u128) -> TabId {
+        TabId::parse(&format!("{n:032x}")).unwrap()
+    }
+
     fn stored(key: &str, team: &str, name: &str, cwd: Option<&str>) -> Stored {
         Stored {
             key: key.into(),
+            tab_id: tab(1),
             team_id: team.into(),
             project_id: None,
             name: name.into(),
@@ -184,9 +195,9 @@ mod tests {
         apply(
             &c,
             &[
-                Change::Added(stored("k1", "no-such-team", "Terminal 1", None)),
                 Change::Renamed { key: "k1".into(), name: "x".into() },
                 Change::Removed { key: "k1".into() },
+                Change::Moved { key: "k1".into(), cwd: None },
             ],
         )
         .unwrap();
@@ -194,20 +205,14 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_team_removes_its_records_and_only_its_own() {
+    fn a_record_keeps_its_tab_and_outlives_its_team() {
         let c = mem();
         team(&c, "gone");
-        team(&c, "kept");
-        apply(
-            &c,
-            &[
-                Change::Added(stored("k1", "gone", "Terminal 1", None)),
-                Change::Added(stored("k2", "kept", "Terminal 1", None)),
-            ],
-        )
-        .unwrap();
+        let a = Stored { tab_id: tab(7), ..stored("k1", "gone", "Terminal 1", None) };
+        let b = Stored { tab_id: tab(8), ..stored("k2", "gone", "Terminal 2", None) };
+        apply(&c, &[Change::Added(a.clone()), Change::Added(b.clone())]).unwrap();
         c.execute("DELETE FROM teams WHERE id = 'gone'", []).unwrap();
-        assert_eq!(all(&c).unwrap(), vec![stored("k2", "kept", "Terminal 1", None)]);
+        assert_eq!(all(&c).unwrap(), vec![a, b]);
     }
 
     #[test]
