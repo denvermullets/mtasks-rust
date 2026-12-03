@@ -2371,6 +2371,22 @@ impl App {
         if self.detail_from_inbox && matches!(self.view, View::IssueDetail(_)) {
             crumbs.insert(0, header::Crumb::new("Inbox", Some(Message::BackToInbox)));
         }
+        // An issue opened from a team page (Board, Roadmap, a project, ...)
+        // shows that page's trail, and its crumbs go back to it.
+        if let Some(back) = self.back_message() {
+            if let Message::Tab(TabMessage::BackToPage(page, page_team)) = &back {
+                let team = match page_team {
+                    Some(id) => self.teams.iter().find(|t| t.id == *id),
+                    None => self.selected_team(),
+                };
+                let mut page_crumbs = breadcrumb(page, team, &self.issues, &self.projects);
+                for crumb in page_crumbs.iter_mut().skip(1) {
+                    crumb.on_press.get_or_insert_with(|| back.clone());
+                }
+                page_crumbs.extend(crumbs.pop());
+                crumbs = page_crumbs;
+            }
+        }
         if let (Some(v), View::Board) = (&self.open_view, &self.view) {
             // The view's name replaces the "Issues" crumb.
             if let Some(last) = crumbs.last_mut() {
@@ -2487,12 +2503,6 @@ impl App {
 
     fn back_message(&self) -> Option<Message> {
         use crate::tab_state::{back_target, Back, DetailFrom};
-        if matches!(self.view, View::DependencyMap { .. }) {
-            return Some(Message::CloseDependencyMap);
-        }
-        if matches!(self.view, View::ProjectDependencyMap { .. }) {
-            return Some(Message::CloseProjectDependencyMap);
-        }
         if !matches!(self.view, View::IssueDetail(_)) {
             return None;
         }
@@ -2509,6 +2519,15 @@ impl App {
             Back::Dashboard(_) => Message::BackToDashboard,
             Back::Page(view, team) => Message::Tab(TabMessage::BackToPage(view, team)),
         })
+    }
+
+    /// The open issue's Claude prompt button, after the header breadcrumb.
+    /// Only while a Terminal panel shows, so the prompt has somewhere to go.
+    fn issue_prompt_action(&self) -> Option<Element<'_, Message>> {
+        let View::IssueDetail(id) = &self.view else { return None };
+        self.terminals
+            .panel_showing(self.panel_scope().as_ref())
+            .then(|| issue_detail::claude_prompt_button(id))
     }
 
     /// Empty-state text for My Issues, when there's something to explain.
@@ -9069,7 +9088,7 @@ impl App {
             matches!(self.view, View::Board | View::MyIssues)
             .then(|| self.active_filter_count()),
             self.new_action(),
-            self.back_message(),
+            self.issue_prompt_action(),
             self.update_view_action(),
             )
         };
@@ -9262,11 +9281,6 @@ impl App {
                     &self.issue_detail,
                 ) {
                     (Some(issue), Some(detail)) if detail.issue_id == *issue_id => {
-                        let project_name = issue
-                            .project_id
-                            .as_ref()
-                            .and_then(|pid| self.projects.iter().find(|p| p.id == *pid))
-                            .map(|p| p.name.as_str());
                         let parent = issue
                             .parent_issue_id
                             .as_ref()
@@ -9289,7 +9303,6 @@ impl App {
                             &self.projects,
                             &self.detail_members,
                             &self.detail_comment_authors,
-                            project_name,
                             &self.detail_deps,
                             &self.detail_comments,
                             &self.detail_activity,
@@ -9313,7 +9326,6 @@ impl App {
                             self.config.issue_properties_open,
                             terminal_width,
                             self.more_properties,
-                            self.terminals.panel_showing(panel_scope.as_ref()),
                         )
                     }
                     // Issue removed by a background sync, or state desync → graceful fallback.
@@ -9379,7 +9391,7 @@ impl App {
         // An open create/edit form takes the page, as on the web (JRST-454).
         let (header, main_pane) = match self.form_page_view() {
             Some((crumbs, page)) => (
-                header::view(crumbs, false, "", false, None, None, Some(Message::CloseModal), None),
+                header::view(crumbs, false, "", false, None, None, None, None),
                 page,
             ),
             None => (header, main_pane),
@@ -9896,6 +9908,14 @@ fn breadcrumb(
         }
         View::IssueDetail(id) => {
             if let Some(issue) = issues.iter().find(|i| i.id == *id) {
+                // The issue's project, which opens it.
+                if let Some(p) = issue
+                    .project_id
+                    .as_ref()
+                    .and_then(|pid| projects.iter().find(|p| p.id == *pid))
+                {
+                    crumbs.push(Crumb::new(p.name.clone(), Some(Message::OpenProjectDetail(p.id.clone()))));
+                }
                 let number = issue.team_number.unwrap_or(0);
                 crumbs.push(Crumb::plain(match team {
                     Some(t) => format!("{}-{number}", t.identifier),
@@ -10412,6 +10432,15 @@ mod tests {
             ["JAIT", "Projects", "Proj", "Dependencies"]
         );
         assert!(matches!(map_crumbs[2].on_press, Some(Message::CloseProjectDependencyMap)));
+        // An issue in a project shows the project, which opens it.
+        let mut in_project = issues.clone();
+        in_project[0].project_id = Some("p1".into());
+        let issue_crumbs = breadcrumb(&View::IssueDetail("i1".into()), Some(&jait), &in_project, &projects);
+        assert_eq!(
+            issue_crumbs.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(),
+            ["JAIT", "Proj", "JAIT-184"]
+        );
+        assert!(matches!(&issue_crumbs[1].on_press, Some(Message::OpenProjectDetail(id)) if id == "p1"));
         // A synced project shows its Rails id after the name.
         let mut synced = projects.clone();
         synced[0].remote_id = Some(42);

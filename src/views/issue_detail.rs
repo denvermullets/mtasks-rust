@@ -211,7 +211,6 @@ pub fn view<'a>(
     projects: &'a [Project],
     members: &'a [Member],
     comment_authors: &'a [Member],
-    project_name: Option<&'a str>,
     deps: &'a DependencyGroups,
     comments: &'a [Comment],
     activity: &'a [ActivityItem],
@@ -233,34 +232,7 @@ pub fn view<'a>(
     terminal_width: f32,
     // The inline Properties card shows its "More" fields.
     more_properties: bool,
-    // A Terminal panel is open, so the Claude prompt button has somewhere to type.
-    terminal_showing: bool,
 ) -> Element<'a, Message> {
-    // ---- Breadcrumb: "← Issues › [Project ›] IDENT-#" ----
-    let identifier = issue_identifier(issue, team);
-    let breadcrumb = row![]
-        .width(Length::Fill)
-        .spacing(space::S2)
-        .align_y(Alignment::Center)
-        .push(
-            button(text("← Issues").size(type_scale::SM).color(t::text_secondary()))
-                .on_press(Message::NavigateToView(View::Board))
-                .padding(0)
-                .style(button::text),
-        )
-        .push(text("›").size(type_scale::SM).color(t::text_muted()))
-        .push(project_name.map(|n| text(n).size(type_scale::SM).color(t::text_secondary())))
-        .push(project_name.map(|_| text("›").size(type_scale::SM).color(t::text_muted())))
-        .push(text(identifier).size(type_scale::SM).color(t::text_secondary()))
-        .push(terminal_showing.then(|| claude_prompt_button(&issue.id)))
-        .push(iced::widget::space::horizontal())
-        .push(
-            button(text("Dependencies").size(type_scale::XS).color(t::accent()))
-                .on_press(Message::OpenDependencyMap(issue.id.clone()))
-                .padding(0)
-                .style(button::text),
-        );
-
     // ---- Left column: title, description, activity stub ----
     // ---- Properties: down the right side, or in the header under the title ----
     let placement = properties_placement(properties_open, terminal_width);
@@ -280,7 +252,6 @@ pub fn view<'a>(
 
     let head = column![]
         .spacing(space::S4)
-        .push(breadcrumb)
         .push(recurring_origin.map(|title| origin_line(title, &issue.team_id)))
         .push(
             crate::views::click_outside::click_outside(
@@ -292,6 +263,12 @@ pub fn view<'a>(
                     .style(title_editor_style),
                 detail.outside_click(|now, was| now.title != was.title),
             ),
+        )
+        .push(
+            button(text("Dependencies").size(type_scale::XS).color(t::accent()))
+                .on_press(Message::OpenDependencyMap(issue.id.clone()))
+                .padding(0)
+                .style(button::text),
         )
         .push(
             detail
@@ -509,7 +486,7 @@ fn properties<'a>(
 const ICON_ROBOT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/></svg>"##;
 
 /// Small robot button: types this issue's jait MCP prompt into the focused
-/// Terminal. Used next to the issue view's identifier and on project issue rows.
+/// Terminal. Used after the open issue's header breadcrumb and on project issue rows.
 pub fn claude_prompt_button<'a>(issue_id: &str) -> Element<'a, Message> {
     let tip = container(text("Type this issue's prompt into the Terminal").size(type_scale::XS).color(t::text_strong()))
         .padding([space::S1, space::S2])

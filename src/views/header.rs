@@ -191,6 +191,8 @@ pub fn dashboard_bar<'a>(
 /// is `Some(active_filter_count)` on the board, where Display and Filter apply,
 /// and `None` elsewhere (the buttons are disabled). `show_controls` false drops
 /// Search, Filter, Display and "+ New" entirely (project and issue detail).
+/// `trail_action` sits right after the last crumb (the open issue's Claude
+/// prompt button). There is no Back button: parent crumbs navigate.
 #[allow(clippy::too_many_arguments)]
 pub fn view<'a>(
     crumbs: Vec<Crumb>,
@@ -199,19 +201,17 @@ pub fn view<'a>(
     search_enabled: bool,
     board_controls: Option<usize>,
     new_action: Option<Message>,
-    back: Option<Message>,
+    trail_action: Option<Element<'a, Message>>,
     view_actions: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let mut row_trail = row![].spacing(8).align_y(Alignment::Center);
-    if let Some(msg) = back {
-        row_trail = row_trail.push(
-            button(text("\u{2039} Back").size(13))
-                .on_press(msg)
-                .padding([3, 9])
-                .style(button::secondary),
-        );
-    }
-    let trail = crumb_trail(row_trail, crumbs, 14.0, t::text_secondary(), t::text_primary());
+    let trail = crumb_trail(
+        row![].spacing(8).align_y(Alignment::Center),
+        crumbs,
+        14.0,
+        t::text_secondary(),
+        t::text_primary(),
+    )
+    .push(trail_action);
 
     let search = if search_enabled {
         crate::undo_input::text_input(SEARCH_KEY, "Search…", query, Message::HeaderSearchChanged)
@@ -290,8 +290,12 @@ pub fn view<'a>(
         new_button = new_button.on_press(msg);
     }
 
+    // Always as tall as the "+ New" button, the tallest control, so the bar
+    // keeps its height on pages that hide the controls (issue/project detail).
+    let control_height = 2.0 * t::space::S1_5 + t::type_scale::XS * t::type_scale::LH_XS;
     let mut content = row![]
         .spacing(8)
+        .height(Length::Fixed(control_height))
         .align_y(Alignment::Center)
         .push(trail)
         .push(iced::widget::space::horizontal())
