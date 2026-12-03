@@ -1265,8 +1265,9 @@ impl PaneTree {
 
     /// Which drop target the pointer (panel-body pixels, same space as
     /// `layout`) is over while dragging Terminal `x`; `None` outside every Pane
-    /// (gaps included). At `MAX_PANES` Panes no edges are offered: the whole
-    /// Pane is the centre.
+    /// (gaps included). Edge bands are always offered; one that would make a
+    /// fifth Pane carries `Err(FourPanes)` (the Terminal's own move within four
+    /// Panes stays valid), while centres still swap or show here.
     pub fn hit_test(
         &self,
         size: (f32, f32),
@@ -1274,9 +1275,8 @@ impl PaneTree {
         pointer: (f32, f32),
         x: TerminalId,
     ) -> Option<DropTarget> {
-        let edges = self.pane_count() < MAX_PANES;
         self.layout(size, dock).panes.iter().find_map(|p| {
-            let zone = zone_in(p.rect, pointer.0, pointer.1, edges)?;
+            let zone = zone_in(p.rect, pointer.0, pointer.1, true)?;
             Some(DropTarget { pane: p.index, zone, verdict: self.drop_verdict(x, p.index, zone, dock) })
         })
     }
@@ -2739,17 +2739,23 @@ mod hit_test_tests {
     }
 
     #[test]
-    fn four_panes_offer_no_edges() {
+    fn four_panes_offer_edges_as_refused_and_centres_as_before() {
         let tr = many(4);
-        let layout = tr.layout((400.0, 100.0), Dock::Bottom);
+        let size = (400.0, 100.0);
+        let layout = tr.layout(size, Dock::Bottom);
         for p in &layout.panes {
-            let hit = tr
-                .hit_test((400.0, 100.0), Dock::Bottom, (p.rect.x + 1.0, p.rect.y + 1.0), t(9))
-                .unwrap();
-            assert_eq!(hit.zone, DropZone::Centre);
-            assert_eq!(hit.pane, p.index);
-            assert_eq!(hit.verdict, Ok(DropKind::ShowHere));
+            let at = |x: f32, y: f32| tr.hit_test(size, Dock::Bottom, (x, y), t(9)).unwrap();
+            let centre = at(p.rect.x + p.rect.w / 2.0, p.rect.y + p.rect.h / 2.0);
+            assert_eq!((centre.zone, centre.pane), (DropZone::Centre, p.index));
+            assert_eq!(centre.verdict, Ok(DropKind::ShowHere));
+            let edge = at(p.rect.x + 1.0, p.rect.y + p.rect.h / 2.0);
+            assert_eq!(edge.zone, DropZone::Edge(Edge::Left));
+            assert_eq!(edge.verdict, Err(DropRefusal::FourPanes));
         }
+        // A Terminal already showing can still move to another Pane's edge.
+        let moved = tr.hit_test(size, Dock::Bottom, (layout.panes[3].rect.x + 1.0, 50.0), t(1)).unwrap();
+        assert_eq!(moved.zone, DropZone::Edge(Edge::Left));
+        assert!(moved.verdict.is_ok(), "{:?}", moved.verdict);
     }
 
     #[test]

@@ -335,36 +335,42 @@ fn an_edge_over_the_chips_own_pane_is_refused_too() {
 }
 
 #[test]
-fn with_four_panes_every_pane_is_only_a_centre_zone() {
+fn with_four_panes_every_edge_is_shown_as_refused_and_release_does_nothing() {
+    use crate::terminal::pane_tree::Edge;
     let mut t = full_grid();
+    let before = t.stored_panel();
     let rects = pane_rects(&mut t, "k5");
     assert_eq!(rects.len(), 4);
     press(&mut t, "k5", (500.0, 690.0));
     for r in &rects {
-        for side in [Side::Left, Side::Right, Side::Top, Side::Bottom] {
+        for (side, edge) in [(Side::Left, Edge::Left), (Side::Right, Edge::Right), (Side::Top, Edge::Top), (Side::Bottom, Edge::Bottom)] {
             let at = near(*r, side);
             send(&mut t, M::ChipMove(at.0, at.1));
-            assert_eq!(t.chip_preview().map(|p| p.zone), Some(DropZone::Centre));
+            let p = t.chip_preview().expect("over a Pane");
+            assert_eq!((p.zone, p.verdict), (DropZone::Edge(edge), Err(DropRefusal::FourPanes)));
         }
     }
-    esc(&mut t);
+    let at = near(rects[0], Side::Left);
+    send(&mut t, M::ChipMove(at.0, at.1));
+    send(&mut t, M::ChipEnd);
+    assert_eq!(t.stored_panel(), before, "nothing on release");
 }
 
 #[test]
 fn with_four_panes_swap_and_show_here_still_work() {
     let mut t = full_grid();
-    let at = near(pane_rects(&mut t, "k5")[3], Side::Right);
+    let at = centre(pane_rects(&mut t, "k5")[3]);
     drag_chip_to(&mut t, "k5", at);
     assert_eq!(keys(&t), names(&["k1", "k2", "k3", "k5"]));
-    let at = near(pane_rects(&mut t, "k1")[1], Side::Top);
+    let at = centre(pane_rects(&mut t, "k1")[1]);
     drag_chip_to(&mut t, "k1", at);
     assert_eq!(keys(&t), names(&["k2", "k1", "k3", "k5"]));
 }
 
 #[test]
 fn an_edge_drop_that_would_make_a_fifth_pane_is_refused_by_name() {
-    // The hit test never offers an edge at four Panes, so the preview can't
-    // reach this; the drop itself still refuses it, with the reason it would show.
+    // The preview shows this refusal on every edge at four Panes; the drop
+    // itself refuses it with the same reason.
     let mut t = full_grid();
     let k5 = id(&t, "k5");
     let before = t.stored_panel();
