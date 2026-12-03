@@ -289,6 +289,129 @@ fn apply_drop_is_the_whole_drop_for_other_callers() {
     assert_eq!(t.apply_drop(k3, 0, DropZone::Centre), Err(DropRefusal::AlreadyHere));
 }
 
+// --- dropping on a Pane's edge (JRST-596) ---
+
+use crate::terminal::panel::Dock;
+
+#[derive(Clone, Copy)]
+enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// A point just inside `side` of the Pane at `r`.
+fn near(r: (f32, f32, f32, f32), side: Side) -> (f32, f32) {
+    let (cx, cy) = centre(r);
+    match side {
+        Side::Left => (r.0 + 3.0, cy),
+        Side::Right => (r.0 + r.2 - 3.0, cy),
+        Side::Top => (cx, r.1 + 3.0),
+        Side::Bottom => (cx, r.1 + r.3 - 3.0),
+    }
+}
+
+fn docked(dock: Dock, layout: &str, panes: [Option<&str>; 4]) -> TerminalState {
+    let mut t = TerminalState::new();
+    t.set_dock(dock);
+    t.restore_records(["k1", "k2", "k3", "k4"].map(record).to_vec());
+    t.restore_panel(&StoredPanel {
+        visible: true,
+        height: Some(300.0),
+        layout: layout.into(),
+        panes: panes.map(|k| k.map(str::to_string)),
+        ..StoredPanel::default()
+    });
+    t.sync(Some(&scope()));
+    t
+}
+
+/// Drop k2 on `side` of the only Pane (showing k1) on `dock`: the order of
+/// the two Panes and the axis their split runs on.
+fn split_single(dock: Dock, side: Side) -> (Vec<Option<String>>, &'static str) {
+    let mut t = docked(dock, "single", [Some("k1"), None, None, None]);
+    let at = near(pane_rects(&mut t, "k2")[0], side);
+    drag_chip_to(&mut t, "k2", at);
+    let tree = t.stored_panel().tree.unwrap();
+    let axis = if tree.contains("across") { "across" } else { "along" };
+    (keys(&t), axis)
+}
+
+#[test]
+fn edge_drops_split_on_the_side_shown_on_a_bottom_dock() {
+    assert_eq!(split_single(Dock::Bottom, Side::Right), (names(&["k1", "k2"]), "along"));
+    assert_eq!(split_single(Dock::Bottom, Side::Left), (names(&["k2", "k1"]), "along"));
+    assert_eq!(split_single(Dock::Bottom, Side::Bottom), (names(&["k1", "k2"]), "across"));
+    assert_eq!(split_single(Dock::Bottom, Side::Top), (names(&["k2", "k1"]), "across"));
+}
+
+#[test]
+fn edge_drops_split_on_the_side_shown_on_a_left_dock() {
+    // On a side Dock along runs top to bottom, so the right edge is across.
+    assert_eq!(split_single(Dock::Left, Side::Right), (names(&["k1", "k2"]), "across"));
+    assert_eq!(split_single(Dock::Left, Side::Left), (names(&["k2", "k1"]), "across"));
+    assert_eq!(split_single(Dock::Left, Side::Bottom), (names(&["k1", "k2"]), "along"));
+    assert_eq!(split_single(Dock::Left, Side::Top), (names(&["k2", "k1"]), "along"));
+}
+
+#[test]
+fn edge_drops_split_on_the_side_shown_on_a_right_dock() {
+    assert_eq!(split_single(Dock::Right, Side::Right), (names(&["k1", "k2"]), "across"));
+    assert_eq!(split_single(Dock::Right, Side::Left), (names(&["k2", "k1"]), "across"));
+    assert_eq!(split_single(Dock::Right, Side::Bottom), (names(&["k1", "k2"]), "along"));
+    assert_eq!(split_single(Dock::Right, Side::Top), (names(&["k2", "k1"]), "along"));
+}
+
+#[test]
+fn the_new_pane_takes_half_of_the_target_and_focus() {
+    let mut t = docked(Dock::Bottom, "single", [Some("k1"), None, None, None]);
+    let whole = pane_rects(&mut t, "k2")[0];
+    drag_chip_to(&mut t, "k2", near(whole, Side::Right));
+    assert_eq!(t.focused_key().as_deref(), Some("k2"));
+    let halves = pane_rects(&mut t, "k3");
+    assert_eq!(halves.len(), 2);
+    assert!((halves[0].2 - halves[1].2).abs() < 1.0, "an even split: {halves:?}");
+}
+
+#[test]
+fn dragging_a_showing_chip_to_another_panes_edge_closes_its_old_pane() {
+    let mut t = state_with("columns", [Some("k1"), Some("k2"), None, None]);
+    let at = near(pane_rects(&mut t, "k1")[1], Side::Bottom);
+    drag_chip_to(&mut t, "k1", at);
+    assert_eq!(keys(&t), names(&["k2", "k1"]), "k1 moved under k2, not duplicated");
+    assert!(t.stored_panel().tree.unwrap().contains("across"));
+}
+
+#[test]
+fn an_edge_drop_that_changes_nothing_does_nothing() {
+    // k2 already sits to the right of k1.
+    let mut t = state_with("columns", [Some("k1"), Some("k2"), None, None]);
+    let before = t.stored_panel();
+    let at = near(pane_rects(&mut t, "k2")[0], Side::Right);
+    drag_chip_to(&mut t, "k2", at);
+    assert_eq!(t.stored_panel(), before);
+}
+
+#[test]
+fn an_edge_drop_is_stored_and_resizes_each_terminal_once_on_the_drop() {
+    let mut t = docked(Dock::Bottom, "single", [Some("k1"), None, None, None]);
+    let a = id(&t, "k1");
+    let whole = t.grid_of(a);
+    let at = near(pane_rects(&mut t, "k2")[0], Side::Right);
+    press(&mut t, "k2", (500.0, 690.0));
+    send(&mut t, M::ChipMove(at.0, at.1));
+    t.sync(Some(&scope()));
+    assert_eq!(t.grid_of(a), whole, "nothing resizes mid-drag");
+    send(&mut t, M::ChipEnd);
+    let after = t.grid_of(a);
+    assert!(after.unwrap().0 < whole.unwrap().0, "k1 now has half the width");
+    let mut again = TerminalState::new();
+    again.restore_records(["k1", "k2", "k3", "k4"].map(record).to_vec());
+    again.restore_panel(&t.stored_panel());
+    assert_eq!(keys(&again), names(&["k1", "k2"]));
+}
+
 #[test]
 fn a_dragged_chip_over_a_pane_is_not_the_programs_mouse_input() {
     use crate::terminal::{KeyMods, MouseAction, MouseButton, MouseInput};

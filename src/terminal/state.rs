@@ -1767,14 +1767,7 @@ impl TerminalState {
     fn chip_target(&self) -> Option<DropTarget> {
         let c = self.chip.as_ref().filter(|c| c.moving && c.inside)?;
         let (ox, oy) = self.body_origin();
-        let mut target =
-            self.panel.tree.hit_test(self.body(), self.dock, (c.pos.0 - ox, c.pos.1 - oy), c.id)?;
-        // JRST-595: edges count as the centre until edge drops (JRST-596).
-        if matches!(target.zone, DropZone::Edge(_)) {
-            target.zone = DropZone::Centre;
-            target.verdict = self.panel.tree.drop_verdict(c.id, target.pane, DropZone::Centre, self.dock);
-        }
-        Some(target)
+        self.panel.tree.hit_test(self.body(), self.dock, (c.pos.0 - ox, c.pos.1 - oy), c.id)
     }
 
     /// The preview to draw over the Pane the dragged chip is over, in window
