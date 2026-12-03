@@ -122,6 +122,15 @@ impl Dock {
         }
     }
 
+    /// The two edges other than this one, in menu order (bottom, left, right).
+    pub fn others(self) -> [Dock; 2] {
+        match self {
+            Dock::Bottom => [Dock::Left, Dock::Right],
+            Dock::Left => [Dock::Bottom, Dock::Right],
+            Dock::Right => [Dock::Bottom, Dock::Left],
+        }
+    }
+
     /// The Dock the strip menu's and palette's single toggle row moves to:
     /// bottom, right, left, bottom again.
     pub fn cycled(self) -> Dock {
@@ -256,6 +265,13 @@ mod tests {
     use super::*;
 
     const SIDEBAR: f32 = 220.0;
+
+    #[test]
+    fn others_are_the_two_edges_the_panel_is_not_on() {
+        assert_eq!(Dock::Bottom.others(), [Dock::Left, Dock::Right]);
+        assert_eq!(Dock::Left.others(), [Dock::Bottom, Dock::Right]);
+        assert_eq!(Dock::Right.others(), [Dock::Bottom, Dock::Left]);
+    }
 
     fn inputs(window: (f32, f32), side: SidebarSide, collapsed: bool, dock: Dock) -> Inputs {
         Inputs {
