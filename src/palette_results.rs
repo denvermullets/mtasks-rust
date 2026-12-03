@@ -44,9 +44,8 @@ pub enum PaletteNav {
     /// Switch the project page between always-stacked cards and side by side
     /// when roomy (`Message::ToggleProjectCardsStacked`).
     ToggleProjectCardsStacked,
-    /// Dock the Terminal panel at the bottom or down the right
-    /// (`Message::ToggleTerminalDock`).
-    ToggleTerminalDock,
+    /// Dock the Terminal panel on this edge (`Message::SetTerminalDock`).
+    SetTerminalDock(crate::window_arrangement::Dock),
     /// Focus the open Tab at this position (`TabMessage::Focus`).
     Tab(usize),
     /// Open the Settings modal (`Message::OpenSettings`).
@@ -96,7 +95,7 @@ impl PaletteNav {
             | PaletteNav::HidePanel
             | PaletteNav::ToggleProperties
             | PaletteNav::ToggleProjectCardsStacked
-            | PaletteNav::ToggleTerminalDock
+            | PaletteNav::SetTerminalDock(_)
             | PaletteNav::Settings
             | PaletteNav::WhatsNew
             | PaletteNav::ToggleSidebar
@@ -338,18 +337,19 @@ fn push_commands(needle: &str, data: &PaletteData, rows: &mut Vec<PaletteRow>) {
     }
     if data.terminal_focus != TerminalFocus::Unavailable {
         use crate::window_arrangement::Dock;
-        // One row that cycles bottom, right, left until per-edge rows land.
-        let name = match data.terminal_dock.cycled() {
-            Dock::Bottom => "Dock Terminal panel at the bottom",
-            Dock::Left => "Dock Terminal panel on the left",
-            Dock::Right => "Dock Terminal panel on the right",
-        };
-        if name_matches(needle, name) {
-            rows.push(PaletteRow {
-                primary: name.to_string(),
-                secondary: "Every Tab's panel moves".to_string(),
-                nav: PaletteNav::ToggleTerminalDock,
-            });
+        for edge in data.terminal_dock.others() {
+            let name = match edge {
+                Dock::Bottom => "Dock Terminal panel at the bottom",
+                Dock::Left => "Dock Terminal panel on the left",
+                Dock::Right => "Dock Terminal panel on the right",
+            };
+            if name_matches(needle, name) {
+                rows.push(PaletteRow {
+                    primary: name.to_string(),
+                    secondary: "Every Tab's panel moves".to_string(),
+                    nav: PaletteNav::SetTerminalDock(edge),
+                });
+            }
         }
     }
     match data.terminal_focus {
@@ -1127,17 +1127,22 @@ mod tests {
     }
 
     #[test]
-    fn dock_command_offers_the_next_edge_wherever_a_panel_can_show() {
+    fn dock_commands_offer_each_other_edge_wherever_a_panel_can_show() {
         use crate::window_arrangement::Dock;
-        let bottom = PaletteData { terminal_focus: TerminalFocus::App, ..PaletteData::default() };
-        let rows = palette_results("dock", &bottom);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].primary, "Dock Terminal panel on the right");
-        assert_eq!(rows[0].nav, PaletteNav::ToggleTerminalDock);
-        let right = PaletteData { terminal_dock: Dock::Right, ..bottom.clone() };
-        assert_eq!(palette_results("dock", &right)[0].primary, "Dock Terminal panel on the left");
-        let left = PaletteData { terminal_dock: Dock::Left, ..bottom.clone() };
-        assert_eq!(palette_results("dock", &left)[0].primary, "Dock Terminal panel at the bottom");
+        let rows_for = |dock: Dock| {
+            let data = PaletteData { terminal_focus: TerminalFocus::App, terminal_dock: dock, ..PaletteData::default() };
+            palette_results("dock terminal", &data)
+                .into_iter()
+                .map(|r| (r.primary, r.secondary, r.nav))
+                .collect::<Vec<_>>()
+        };
+        let row = |name: &str, dock: Dock| (name.to_string(), "Every Tab's panel moves".to_string(), PaletteNav::SetTerminalDock(dock));
+        let bottom = row("Dock Terminal panel at the bottom", Dock::Bottom);
+        let left = row("Dock Terminal panel on the left", Dock::Left);
+        let right = row("Dock Terminal panel on the right", Dock::Right);
+        assert_eq!(rows_for(Dock::Bottom), vec![left.clone(), right.clone()]);
+        assert_eq!(rows_for(Dock::Left), vec![bottom.clone(), right]);
+        assert_eq!(rows_for(Dock::Right), vec![bottom, left]);
         assert!(palette_results("dock", &PaletteData::default()).is_empty());
     }
 

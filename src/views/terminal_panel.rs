@@ -1053,14 +1053,15 @@ fn actions_menu<'a>(
     dir_blocked: Option<&'static str>,
     can_clear_dir: bool,
 ) -> Element<'a, Message> {
-    // One row that cycles bottom, right, left until the Dock rows replace it.
-    let next = dock.cycled();
-    let dock_label = match next {
-        Dock::Bottom => "Dock bottom",
-        Dock::Left => "Dock left",
-        Dock::Right => "Dock right",
-    };
-    let mut items = column![menu_row(dock_label, None, Some(Message::SetTerminalDock(next)))].spacing(2);
+    let mut items = column![].spacing(2);
+    for edge in dock.others() {
+        let label = match edge {
+            Dock::Bottom => "Dock bottom",
+            Dock::Left => "Dock left",
+            Dock::Right => "Dock right",
+        };
+        items = items.push(menu_row(label, None, Some(Message::SetTerminalDock(edge))));
+    }
     let folder_detail = match dir_blocked {
         Some(reason) => Some(reason.to_string()),
         None => Some(dir_label.unwrap_or_else(|| "New Terminals start in home".to_string())),

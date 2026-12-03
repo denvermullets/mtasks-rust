@@ -1378,8 +1378,8 @@ impl App {
             PaletteNav::ToggleProjectCardsStacked => {
                 return self.update(Message::ToggleProjectCardsStacked)
             }
-            PaletteNav::ToggleTerminalDock => {
-                return self.update(Message::SetTerminalDock(self.terminals.dock().cycled()))
+            PaletteNav::SetTerminalDock(dock) => {
+                return self.update(Message::SetTerminalDock(dock))
             }
             PaletteNav::FocusTerminal => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::FocusTerminal))
