@@ -9507,8 +9507,8 @@ impl App {
             .height(Length::Fill);
         // Beside the sidebar, its resize handle is the gap.
         let sidebar_right = self.config.sidebar_side == crate::window_arrangement::SidebarSide::Right;
-        let sidebar_gap = if self.drawn_sidebar_width() > 0.0 { 0.0 } else { GUTTER };
-        let (left_gap, right_gap) = if sidebar_right { (GUTTER, sidebar_gap) } else { (sidebar_gap, GUTTER) };
+        let (left_gap, right_gap) =
+            crate::window_arrangement::page_gaps(self.config.sidebar_side, self.drawn_sidebar_width());
         let panels = container(panels)
             .padding(iced::Padding { top: 0.0, right: right_gap, bottom: 0.0, left: left_gap })
             .width(Length::Fill)

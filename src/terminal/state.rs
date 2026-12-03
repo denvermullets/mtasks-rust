@@ -1782,18 +1782,7 @@ impl TerminalState {
     /// Window point of the panel body's top-left corner (the origin of the
     /// Pane rects): the strip sits above it, and the panel's gaps beside it.
     fn body_origin(&self) -> (f32, f32) {
-        let a = self.shown_arrangement();
-        let Some(p) = a.panel else { return (0.0, 0.0) };
-        let gutter = crate::views::panel_card::GUTTER;
-        let right_sidebar = self.sidebar_side == SidebarSide::Right;
-        let left_gap = if right_sidebar || a.sidebar.w <= 0.0 { gutter } else { 0.0 };
-        let right_gap = if right_sidebar && a.sidebar.w > 0.0 { 0.0 } else { gutter };
-        let (w, h) = self.body();
-        match self.dock {
-            Dock::Bottom => (p.x + left_gap, p.bottom() - h),
-            Dock::Left => (p.x + left_gap, p.y + panel::STRIP_HEIGHT),
-            Dock::Right => (p.right() - right_gap - w, p.y + panel::STRIP_HEIGHT),
-        }
+        self.shown_arrangement().panel_body.map_or((0.0, 0.0), |b| (b.x, b.y))
     }
 
     /// What releasing the dragged chip here would do: the Pane under the
@@ -1813,7 +1802,7 @@ impl TerminalState {
         let r = layout.panes.get(target.pane)?.rect;
         let (ox, oy) = self.body_origin();
         Some(terminal_panel::DropPreview {
-            rect: super::pane_tree::Rect { x: r.x + ox, y: r.y + oy, w: r.w, h: r.h },
+            rect: crate::window_arrangement::Rect::new(r.x + ox, r.y + oy, r.w, r.h),
             zone: target.zone,
             verdict: target.verdict,
         })
@@ -2212,11 +2201,11 @@ mod tests {
         t.set_dock(Dock::Left);
         assert_eq!((t.width(), t.panel.height), (Some(500.0), Some(300.0)));
         // The sash is on the right edge: moving it right widens the panel.
-        t.update(TerminalMessage::DragStart, None);
-        t.update(TerminalMessage::DragMove(700.0, 100.0), None);
-        t.update(TerminalMessage::DragMove(750.0, 100.0), None);
+        let _ = t.update(TerminalMessage::DragStart, None);
+        let _ = t.update(TerminalMessage::DragMove(700.0, 100.0), None);
+        let _ = t.update(TerminalMessage::DragMove(750.0, 100.0), None);
         assert_eq!(t.width(), Some(550.0));
-        t.update(TerminalMessage::DragEnd, None);
+        let _ = t.update(TerminalMessage::DragEnd, None);
         assert_eq!(t.panel.height, Some(300.0));
     }
 

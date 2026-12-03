@@ -24,11 +24,9 @@ pub const MIN_TRACK: f32 = 60.0;
 /// Most panes any layout has.
 pub const MAX_PANES: usize = 4;
 
-/// How the panel divides into panes. The dividers between them can be dragged
-/// (`Splits`).
-/// The panel's layout in the old storage format (Single, Columns, Grid). It
-/// survives only as conversion input: a row saved before the Pane tree
-/// becomes a tree through `PaneTree::from_layout`.
+/// The panel's layout in the old storage format (Single, Columns, Grid).
+/// Legacy conversion input: only the input to `PaneTree::from_layout`;
+/// removed with JRST-612.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Layout {
     #[default]
@@ -63,8 +61,10 @@ impl Layout {
     }
 }
 
-/// The Terminal in each slot of an old stored panel. Also what the panel
-/// draws now: slot `n` is the `n`th Pane of the tree (`PanelState::slots`).
+/// The Terminal in each slot. As `PaneTree::from_layout`'s input it is the old
+/// stored format (legacy, removed with JRST-612); as `PanelState::slots` it is
+/// the live tree's Panes in tree order (slot `n` is the `n`th Pane), which the
+/// view and PTY sizing read.
 pub type Panes = [Option<TerminalId>; MAX_PANES];
 
 /// What one Tab remembers about its panel: whether it shows, how tall, the
@@ -130,8 +130,9 @@ impl Group {
     }
 }
 
-/// A weight for each column and each row of an old layout's grid. Survives
-/// only as conversion input (`PaneTree::from_layout`).
+/// A weight for each column and each row of an old layout's grid. Legacy
+/// conversion input: only the input to `PaneTree::from_layout`; removed with
+/// JRST-612.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Splits {
     pub cols: [f32; MAX_PANES],
@@ -522,18 +523,10 @@ pub fn press_leaves_panel(a: &Arrangement, x: f32, y: f32) -> bool {
     !a.panel.is_some_and(|p| p.contains(x, y))
 }
 
-/// Pixels available to the whole panel body (every pane): the panel less its
-/// strip and, along the page, the sash that leads a side panel or the gutters
-/// around a bottom one (a collapsed sidebar leaves its side's gutter to the panel).
+/// Pixels available to the whole panel body (every pane): the arrangement's
+/// panel body rect.
 pub fn pane_pixels(a: &Arrangement) -> (f32, f32) {
-    let Some(panel) = a.panel else { return (0.0, 0.0) };
-    let gutter = crate::views::panel_card::GUTTER;
-    let across = match a.panel_sash {
-        Some(sash) => sash.w,
-        None if a.sidebar.w > 0.0 => gutter,
-        None => 2.0 * gutter,
-    };
-    ((panel.w - across).max(0.0), (panel.h - STRIP_HEIGHT).max(0.0))
+    a.panel_body.map_or((0.0, 0.0), |b| (b.w, b.h))
 }
 
 /// Pixels available to the first pane of `layout` docked at the bottom, even

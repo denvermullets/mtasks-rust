@@ -749,7 +749,7 @@ fn fade(c: Color, by: f32) -> Color {
 /// What to draw over the Pane a dragged chip is over: `rect` is the Pane in
 /// window pixels.
 pub struct DropPreview {
-    pub rect: crate::terminal::pane_tree::Rect,
+    pub rect: crate::window_arrangement::Rect,
     pub zone: crate::terminal::pane_tree::DropZone,
     pub verdict: Result<crate::terminal::pane_tree::DropKind, crate::terminal::pane_tree::DropRefusal>,
 }

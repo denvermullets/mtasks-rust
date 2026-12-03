@@ -15,11 +15,7 @@
 //! - Requested sizes are kept as asked and clamped only here, when drawn.
 //! - Every sash sits on the page-facing edge of its own region, inside it.
 
-// The Left Dock, the right sidebar and `nearest_edge` wait for the tickets that
-// use them (Dock left, sidebar side, panel move).
-#![allow(dead_code)]
-
-use crate::terminal::panel::{MAIN_MIN, MIN_HEIGHT, MIN_WIDTH, STATUS_HEIGHT};
+use crate::terminal::panel::{MAIN_MIN, MIN_HEIGHT, MIN_WIDTH, STATUS_HEIGHT, STRIP_HEIGHT};
 use crate::views::panel_card::GUTTER;
 use crate::views::team_list::MIN_SIDEBAR_WIDTH;
 
@@ -39,7 +35,8 @@ pub const BOTTOM_DEFAULT_SHARE: f32 = 1.0 / 3.0;
 /// edge, so a wide window doesn't favour it.
 pub const BOTTOM_WEIGHT: f32 = 1.2;
 
-/// An axis-aligned rectangle in window points.
+/// An axis-aligned rectangle. Window points unless the use says otherwise
+/// (`terminal::pane_tree` keeps its Pane rects in panel-body pixels).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Rect {
     pub x: f32,
@@ -169,6 +166,10 @@ pub struct Arrangement {
     pub panel: Option<Rect>,
     /// A side panel's grab strip, inside it on its page-facing edge.
     pub panel_sash: Option<Rect>,
+    /// The panel body (every Pane; the strip, sash and the gaps the app pads
+    /// the page area with excluded), in window points. Its origin is the
+    /// origin of the Pane rects.
+    pub panel_body: Option<Rect>,
     /// The status bar: the Tab area's full width.
     pub status_bar: Rect,
 }
@@ -230,7 +231,32 @@ pub fn arrange(i: &Inputs) -> Arrangement {
         (Rect::new(area_x, mid_y, area_w, mid_h), None, None)
     };
 
-    Arrangement { sidebar, sidebar_sash, tab_bar, page, panel, panel_sash, status_bar }
+    let panel_body = panel.map(|p| {
+        let (left_gap, right_gap) = page_gaps(i.sidebar_side, sidebar_w);
+        let h = (p.h - STRIP_HEIGHT).max(0.0);
+        match (i.dock, panel_sash) {
+            (Dock::Left, Some(sash)) => Rect::new(p.x + left_gap, p.y + STRIP_HEIGHT, (p.w - sash.w).max(0.0), h),
+            (_, Some(sash)) => {
+                let w = (p.w - sash.w).max(0.0);
+                Rect::new(p.right() - right_gap - w, p.y + STRIP_HEIGHT, w, h)
+            }
+            (_, None) => Rect::new(p.x + left_gap, p.y + STRIP_HEIGHT, (p.w - left_gap - right_gap).max(0.0), h),
+        }
+    });
+
+    Arrangement { sidebar, sidebar_sash, tab_bar, page, panel, panel_sash, panel_body, status_bar }
+}
+
+/// The gaps (left, right) the app pads the Tab area's page row with. The one
+/// beside the sidebar is the sidebar's own resize handle, so it is only left
+/// open while the sidebar is collapsed (`sidebar_w` 0); the far one is always
+/// there. Both `arrange` and the app's view use this.
+pub fn page_gaps(side: SidebarSide, sidebar_w: f32) -> (f32, f32) {
+    let beside_sidebar = if sidebar_w > 0.0 { 0.0 } else { SASH_WIDTH };
+    match side {
+        SidebarSide::Left => (beside_sidebar, SASH_WIDTH),
+        SidebarSide::Right => (SASH_WIDTH, beside_sidebar),
+    }
 }
 
 /// The window edge a panel dragged to `pointer` docks to: the nearest of left,

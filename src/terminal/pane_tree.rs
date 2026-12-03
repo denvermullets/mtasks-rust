@@ -126,20 +126,10 @@ impl PaneTree {
 
 // --- layout (rects per Dock) ---
 
-/// A rectangle in panel-body pixels, origin at the body's top-left.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Rect {
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-}
-
-impl Rect {
-    pub fn contains(&self, x: f32, y: f32) -> bool {
-        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
-    }
-}
+/// The one rectangle type (`window_arrangement::Rect`). In this module it is in
+/// panel-body pixels, origin at the body's top-left; elsewhere it is in window
+/// points.
+pub use crate::window_arrangement::Rect;
 
 /// A screen direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -740,16 +730,12 @@ fn collapse_split(node: PaneNode) -> Option<PaneNode> {
     let PaneNode::Split { axis, children } = node else {
         return Some(node);
     };
-    let mut out: Vec<Child> = Vec::new();
-    for c in children {
-        let Some(node) = collapse_split(c.node) else { continue };
-        match node {
-            PaneNode::Split { axis: inner, children: grand } if inner == axis => {
-                out.extend(merge_same_axis(c.weight, grand));
-            }
-            node => out.push(Child { weight: c.weight, node }),
-        }
-    }
+    // Collapse each child first (dropping empty splits), then lift same-axis ones.
+    let mut out: Vec<Child> = children
+        .into_iter()
+        .filter_map(|c| collapse_split(c.node).map(|node| Child { weight: c.weight, node }))
+        .collect();
+    flatten_same_axis(axis, &mut out);
     match out.len() {
         0 => None,
         1 => Some(out.remove(0).node),
@@ -914,7 +900,8 @@ fn locate_child(children: &[Child], mut n: usize) -> (usize, usize) {
 }
 
 /// Flatten children that are splits on `axis` into the list, via the shared
-/// `merge_same_axis` (which `collapse_split` in normalize also uses).
+/// `merge_same_axis`. The one same-axis lift loop: remove and `collapse_split`
+/// (normalize) both call it.
 fn flatten_same_axis(axis: SplitAxis, children: &mut Vec<Child>) {
     for c in std::mem::take(children) {
         match c.node {
