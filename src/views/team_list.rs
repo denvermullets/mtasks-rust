@@ -33,29 +33,8 @@ pub struct SidebarState<'a> {
     pub dashboards: &'a [Dashboard],
     /// Local id of the open dashboard (`View::Dashboard`), highlighted in its row.
     pub open_dashboard_id: Option<&'a str>,
-    /// Open Terminals per team id (JRST-407); teams at zero are absent.
-    pub open_terminals: HashMap<String, usize>,
-    /// What a team's Terminals wait on the person for, per team id; teams
-    /// with nothing waiting are absent.
-    pub terminal_needs: HashMap<String, crate::terminal::Need>,
     /// Stored sidebar groups and team order; `None` keeps the single list.
     pub sidebar: Option<&'a StoredSidebar>,
-}
-
-/// What a row shows for its team's open Terminals: nothing at zero, else the
-/// ⌨ glyph (in the symbol font) and the count (in the UI font), and a dot
-/// while one of them waits on the person.
-fn open_terminals_badge<'a>(count: usize, need: Option<crate::terminal::Need>) -> Option<Element<'a, Message>> {
-    (count > 0).then(|| {
-        row![
-            text("\u{2328}").size(11).font(fonts::SYMBOL).color(t::text_muted()),
-            text(count.to_string()).size(11).color(t::text_muted()),
-        ]
-        .push(need.map(crate::views::terminal_panel::attention_dot))
-        .spacing(4)
-        .align_y(iced::Alignment::Center)
-        .into()
-    })
 }
 
 pub fn view<'a>(state: SidebarState<'a>) -> Element<'a, Message> {
@@ -70,8 +49,6 @@ pub fn view<'a>(state: SidebarState<'a>) -> Element<'a, Message> {
         read_only,
         saved_views,
         open_view_id,
-        open_terminals,
-        terminal_needs,
         home,
         dashboards,
         open_dashboard_id,
@@ -156,8 +133,6 @@ pub fn view<'a>(state: SidebarState<'a>) -> Element<'a, Message> {
         team_menu_open,
         saved_views,
         open_view_id,
-        open_terminals: &open_terminals,
-        terminal_needs: &terminal_needs,
         home,
         read_only,
     };
@@ -231,15 +206,13 @@ pub fn view<'a>(state: SidebarState<'a>) -> Element<'a, Message> {
 const SECTION_GAP: f32 = 12.0;
 
 /// Per-row inputs shared by every team in the sidebar.
-struct RowCtx<'a, 'b> {
+struct RowCtx<'a> {
     selected_team_id: Option<&'a str>,
     expanded_teams: &'a HashSet<String>,
     current_view: &'a View,
     team_menu_open: Option<&'a str>,
     saved_views: &'a HashMap<String, Vec<SavedView>>,
     open_view_id: Option<&'a str>,
-    open_terminals: &'b HashMap<String, usize>,
-    terminal_needs: &'b HashMap<String, crate::terminal::Need>,
     home: Option<&'a HomePage>,
     read_only: bool,
 }
@@ -248,7 +221,7 @@ struct RowCtx<'a, 'b> {
 fn team_block<'a>(
     mut col: Column<'a, Message>,
     team: &'a Team,
-    ctx: &RowCtx<'a, '_>,
+    ctx: &RowCtx<'a>,
 ) -> Column<'a, Message> {
     let RowCtx {
         selected_team_id,
@@ -257,8 +230,6 @@ fn team_block<'a>(
         team_menu_open,
         saved_views,
         open_view_id,
-        open_terminals,
-        terminal_needs,
         home,
         read_only,
     } = *ctx;
@@ -297,11 +268,7 @@ fn team_block<'a>(
         .align_y(iced::Alignment::Center)
         .push(team_tile(team, is_home_team(home, team)))
         .push(name_and_chevron)
-        .push(team.shows_admin_badge().then(admin_badge))
-        .push(open_terminals_badge(
-            open_terminals.get(&team.id).copied().unwrap_or(0),
-            terminal_needs.get(&team.id).copied(),
-        ));
+        .push(team.shows_admin_badge().then(admin_badge));
 
     let header_button = button(header_content)
         .on_press(Message::SelectTeamRow(team.id.clone()))
@@ -1121,18 +1088,6 @@ mod tests {
         assert_eq!(badge_label(7).as_deref(), Some("7"));
         assert_eq!(badge_label(99).as_deref(), Some("99"));
         assert_eq!(badge_label(100).as_deref(), Some("99+"));
-    }
-}
-
-#[cfg(test)]
-mod terminal_count_tests {
-    use super::open_terminals_badge;
-
-    #[test]
-    fn the_open_count_is_hidden_at_zero_and_shown_otherwise() {
-        assert!(open_terminals_badge(0, None).is_none());
-        assert!(open_terminals_badge(3, None).is_some());
-        assert!(open_terminals_badge(3, Some(crate::terminal::Need::Done)).is_some());
     }
 }
 

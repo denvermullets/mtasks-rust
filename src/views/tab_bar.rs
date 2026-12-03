@@ -122,9 +122,24 @@ impl canvas::Program<Message> for DragPlaceholder {
     }
 }
 
+/// What a Tab shows for its open Terminals: nothing at zero, else the
+/// keyboard glyph (in the symbol font) and the count (in the UI font).
+fn open_terminals_badge<'a>(count: usize) -> Option<Element<'a, Message>> {
+    (count > 0).then(|| {
+        row![
+            text("\u{2328}").size(11).font(crate::fonts::SYMBOL).color(t::text_muted()),
+            text(count.to_string()).size(11).color(t::text_muted()),
+        ]
+        .spacing(4)
+        .align_y(iced::Alignment::Center)
+        .into()
+    })
+}
+
 /// `dragging` is the position of the Tab being dragged, once the pointer has
 /// passed the threshold: its slot draws as a dashed placeholder. `needs` is,
 /// per Tab, what its Terminals wait on the person for (a dot before the label).
+/// `open` is, per Tab, how many of its Terminals are Open (a count after the label).
 /// `unread` is, per Tab, whether it has unread Notifications (the Inbox Tab);
 /// it shows an accent dot when no Terminal need already takes the slot.
 /// `any_unread` puts a red dot on the expand button that leads the bar while
@@ -134,6 +149,7 @@ impl canvas::Program<Message> for DragPlaceholder {
 pub fn view<'a>(
     tabs: &[(String, bool)],
     needs: &[Option<crate::terminal::Need>],
+    open: &[usize],
     unread: &[bool],
     window_width: f32,
     sidebar_width: f32,
@@ -200,6 +216,7 @@ pub fn view<'a>(
             row![]
                 .push(dot)
                 .push(label_button)
+                .push(open_terminals_badge(open.get(i).copied().unwrap_or(0)))
                 .push(close)
                 .align_y(iced::Alignment::Center),
         )
@@ -394,5 +411,16 @@ mod tests {
         let last = reveal_offset(19, 20, 120.0, 500.0, 0.0);
         assert_eq!(last, content_width(20, 120.0) - 500.0);
         assert_eq!(reveal_offset(0, 3, 120.0, 500.0, 90.0), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod open_count_tests {
+    use super::open_terminals_badge;
+
+    #[test]
+    fn the_open_count_is_hidden_at_zero_and_shown_otherwise() {
+        assert!(open_terminals_badge(0).is_none());
+        assert!(open_terminals_badge(3).is_some());
     }
 }

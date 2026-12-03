@@ -1016,17 +1016,16 @@ impl TerminalState {
     /// A click on a sidebar row has just focused `tab`: show its panel if it
     /// has an open Terminal. The keyboard stays with the app.
     pub fn reveal_for_click(&mut self, tab: TabId) {
-        let open = self
-            .roster
-            .of_tab(tab)
-            .filter(|r| r.shell && !self.terminals.is_exited(r.id))
-            .count();
+        let open = self.tab_open_count(tab);
         self.panel.visible = panel::visible_after_click(open, self.panel.visible);
     }
 
-    /// How many of the team's Terminals, in any Tab, have a live shell.
-    pub fn open_count(&self, team: &str) -> usize {
-        self.terminals.open_count(team)
+    /// How many of the Tab's Terminals have a live shell.
+    pub fn tab_open_count(&self, tab: TabId) -> usize {
+        self.roster
+            .of_tab(tab)
+            .filter(|r| r.shell && !self.terminals.is_exited(r.id))
+            .count()
     }
 
     /// Paste `text` into the focused pane's Terminal (no Enter) and give it the
@@ -1075,11 +1074,6 @@ impl TerminalState {
     /// The most pressing need among one Tab's Terminals.
     pub fn tab_need(&self, tab: TabId) -> Option<Need> {
         attention::strongest(self.roster.of_tab(tab).filter_map(|r| self.attention.get(&r.id).copied()))
-    }
-
-    /// The most pressing need among all of a team's Terminals, its projects' included.
-    pub fn team_need(&self, team: &str) -> Option<Need> {
-        attention::strongest(self.roster.of_team(team).filter_map(|r| self.attention.get(&r.id).copied()))
     }
 
     /// The Tab `id` belongs to, for the app to focus it.
@@ -1495,7 +1489,7 @@ mod tests {
         // The panel is hidden: the person can't see the prompt.
         t.take_signal(id, &status(ProgramState::Blocked(BlockKind::Permission)));
         let blocked = Some(Need::Blocked(BlockKind::Permission));
-        assert_eq!((t.tab_need(Scope::tab_n(1)), t.team_need("a")), (blocked, blocked));
+        assert_eq!(t.tab_need(Scope::tab_n(1)), blocked);
         assert!(t.tab_need(Scope::tab_n(2)).is_none(), "another Tab is not flagged");
         let alerts = t.take_alerts();
         assert_eq!(alerts.len(), 1);
@@ -1535,9 +1529,9 @@ mod tests {
         let id = TerminalId(1);
         t.roster.add(id, &a(), None);
         t.take_signal(id, &super::super::Signal::Bell);
-        assert_eq!(t.team_need("a"), Some(Need::Bell));
+        assert_eq!(t.tab_need(Scope::tab_n(1)), Some(Need::Bell));
         let _ = t.update(TerminalMessage::CloseConfirmed(id), Some(&a()));
-        assert!(t.team_need("a").is_none());
+        assert!(t.tab_need(Scope::tab_n(1)).is_none());
     }
 
     #[test]
