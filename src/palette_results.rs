@@ -63,7 +63,7 @@ pub enum PaletteNav {
 
 impl PaletteNav {
     /// Whether choosing this row goes to a page, which "Open in new Tab"
-    /// (Cmd+Enter, Cmd+click) can open in a Tab of its own. Commands and
+    /// (Cmd+T, Cmd+click) can open in a Tab of its own. Commands and
     /// focusing an open Tab don't.
     pub fn opens_page(&self) -> bool {
         matches!(

@@ -71,7 +71,7 @@ pub fn view(state: &PaletteState) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fixed(scroll::palette_list_height(state.rows.len())));
         content = content.push(list).push(
-            text("\u{21b5} open   \u{2318}\u{21b5} open in new Tab").size(11).color(t::text_muted()),
+            text("\u{21b5} open   \u{2318}T open in new Tab").size(11).color(t::text_muted()),
         );
     }
     if state.rows.is_empty() {

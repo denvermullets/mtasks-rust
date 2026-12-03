@@ -406,6 +406,8 @@ pub enum Message {
     PaletteMove(i32),
     /// Enter in the palette: choose the highlighted row, if any.
     PaletteSubmit,
+    /// Cmd+T in the palette: open the highlighted result in a new Tab.
+    PaletteOpenInNewTab,
     /// The modifier keys changed (Cmd+click opens in a new Tab).
     ModifiersChanged(keyboard::Modifiers),
     /// "Open in new Tab" from a right-click menu: a new Tab, active, there.
@@ -7260,12 +7262,27 @@ impl App {
                     _ => None,
                 };
                 if let Some(nav) = nav {
-                    return self.update(Message::PaletteChoose(nav));
+                    // Enter opens in place, whatever modifiers are held;
+                    // only Cmd+T and Cmd+click open a new Tab.
+                    let held = std::mem::take(&mut self.modifiers);
+                    let task = self.update(Message::PaletteChoose(nav));
+                    self.modifiers = held;
+                    return task;
+                }
+            }
+            Message::PaletteOpenInNewTab => {
+                let nav = match self.modal {
+                    Modal::CommandPalette(ref palette) => palette.chosen(),
+                    _ => None,
+                };
+                if let Some(nav) = nav.filter(|n| n.opens_page()) {
+                    self.modal = Modal::None;
+                    return self.run_in_new_tab(Message::PaletteChoose(nav));
                 }
             }
             Message::PaletteChoose(nav) => {
                 self.modal = Modal::None;
-                // Cmd+Enter or Cmd+click on a result opens it in a new Tab.
+                // Cmd+click on a result opens it in a new Tab.
                 if self.modifiers.command() && nav.opens_page() {
                     return self.run_in_new_tab(Message::PaletteChoose(nav));
                 }
