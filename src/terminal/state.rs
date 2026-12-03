@@ -933,7 +933,7 @@ impl TerminalState {
         self.team_labels = labels;
     }
 
-    /// New shells started at `scope` start in `dir`; running shells don't
+    /// New shells started at `scope` start in `dir`; the live shell of an Open Terminal doesn't
     /// move. A project's folder is its own: clearing it falls back to the
     /// team's, and setting the team's leaves it alone. Records that were
     /// started in an old folder follow it, so their next shell (Restart, or
@@ -1079,7 +1079,7 @@ impl TerminalState {
     }
 
     /// Move `id` from another Tab into the Tab of `scope` (JRST-565). The
-    /// shell keeps running: only its owner changes, so its name, folder,
+    /// Terminal stays Open: only its owner changes, so its name, folder,
     /// scrollback and program stay. It opens in the first empty pane, else
     /// the focused one. The Tab it left drops it from its panel the next time
     /// that panel is shown (`reconcile`). Returns whether it moved.

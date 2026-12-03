@@ -35,7 +35,7 @@ pub enum Change {
     Renamed { key: String, name: String },
     Removed { key: String },
     /// The folder the record's next shell starts in (Restart, or the next
-    /// launch) follows a new strip folder; the running shell does not move.
+    /// launch) follows a new strip folder; the live shell of an Open Terminal does not move.
     Moved { key: String, cwd: Option<PathBuf> },
     /// The Terminal moved to another Tab (JRST-565).
     Retabbed { key: String, tab_id: TabId },

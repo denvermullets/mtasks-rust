@@ -214,7 +214,7 @@ impl Roster {
     /// The folder for Terminals started on (`team`, `project`) changed from
     /// `old` to `new`: every record started there with `old` starts its next
     /// shell (Restart, or the next launch) in `new`, whichever Tab it is in. A
-    /// running shell does not move.
+    /// live shell of an Open Terminal does not move.
     pub fn retarget(&mut self, team: &str, project: Option<&str>, old: Option<&Path>, new: Option<&Path>) {
         for r in self.records.iter_mut() {
             if r.team == team && r.project.as_deref() == project && r.cwd.as_deref() == old {
