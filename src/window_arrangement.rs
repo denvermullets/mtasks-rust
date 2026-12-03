@@ -88,6 +88,34 @@ impl Dock {
     pub fn is_side(self) -> bool {
         self != Dock::Bottom
     }
+
+    /// The name stored in the config's `terminal_dock`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Dock::Bottom => "bottom",
+            Dock::Left => "left",
+            Dock::Right => "right",
+        }
+    }
+
+    /// The Dock stored under `name`; anything unknown is `Bottom`.
+    pub fn from_name(name: &str) -> Dock {
+        match name {
+            "left" => Dock::Left,
+            "right" => Dock::Right,
+            _ => Dock::Bottom,
+        }
+    }
+
+    /// The Dock the strip menu's and palette's single toggle row moves to:
+    /// bottom, right, left, bottom again.
+    pub fn cycled(self) -> Dock {
+        match self {
+            Dock::Bottom => Dock::Right,
+            Dock::Right => Dock::Left,
+            Dock::Left => Dock::Bottom,
+        }
+    }
 }
 
 /// What the arrangement depends on.

@@ -899,7 +899,7 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
     let can_split = p.layout.split().is_some();
     let split_icon = match p.dock {
         Dock::Bottom => ICON_SPLIT_COLUMNS,
-        Dock::Right => ICON_SPLIT_ROWS,
+        Dock::Left | Dock::Right => ICON_SPLIT_ROWS,
     };
     let split = button(strip_icon(split_icon, if can_split { t::text_secondary() } else { t::text_muted() }))
         .padding([3, 5])
@@ -935,7 +935,7 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
             .on_press(Message::Terminal(TerminalMessage::DragStart))
             .interaction(mouse::Interaction::ResizingVertically)
             .into(),
-        Dock::Right => strip.into(),
+        Dock::Left | Dock::Right => strip.into(),
     };
 
     // Panes take their share of the panel by weight; the gaps between them
@@ -960,20 +960,22 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
     let grid = column![].width(Length::Fill).height(Length::Fill).push(menu).push(grid);
     match p.dock {
         Dock::Bottom => column![strip, grid].width(Length::Fill).height(Length::Fixed(p.height)).into(),
-        Dock::Right => {
+        Dock::Left | Dock::Right => {
             // Pane sizes come from the body as laid out: its height depends on
             // the bars above it, which the Terminal state doesn't know.
             let body = crate::views::measure::measure(grid, |size| {
                 Message::Terminal(TerminalMessage::BodySize(size))
             });
-            // The handle is the gap left of the panel.
+            // The handle is the gap on the panel's page-facing edge.
             let handle = crate::views::panel_card::sash(
                 crate::views::panel_card::SashAxis::Vertical,
                 HANDLE_WIDTH,
                 Message::Terminal(TerminalMessage::DragStart),
                 None,
             );
-            row![handle, column![strip, body].width(Length::Fill).height(Length::Fill)]
+            let content = column![strip, body].width(Length::Fill).height(Length::Fill);
+            let sides: Element<'a, Message> = if p.dock == Dock::Left { row![content, handle].into() } else { row![handle, content].into() };
+            container(sides)
                 .width(Length::Fixed(p.width))
                 .height(Length::Fill)
                 .into()
@@ -1051,11 +1053,14 @@ fn actions_menu<'a>(
     dir_blocked: Option<&'static str>,
     can_clear_dir: bool,
 ) -> Element<'a, Message> {
-    let dock_label = match dock {
-        Dock::Bottom => "Dock right",
-        Dock::Right => "Dock bottom",
+    // One row that cycles bottom, right, left until the Dock rows replace it.
+    let next = dock.cycled();
+    let dock_label = match next {
+        Dock::Bottom => "Dock bottom",
+        Dock::Left => "Dock left",
+        Dock::Right => "Dock right",
     };
-    let mut items = column![menu_row(dock_label, None, Some(Message::ToggleTerminalDock))].spacing(2);
+    let mut items = column![menu_row(dock_label, None, Some(Message::SetTerminalDock(next)))].spacing(2);
     let folder_detail = match dir_blocked {
         Some(reason) => Some(reason.to_string()),
         None => Some(dir_label.unwrap_or_else(|| "New Terminals start in home".to_string())),

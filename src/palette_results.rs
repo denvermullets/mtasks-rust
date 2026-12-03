@@ -170,8 +170,8 @@ pub struct PaletteData {
     pub terminal_panel_showing: bool,
     /// The project page stacks its cards at every width.
     pub project_cards_stacked: bool,
-    /// The Terminal panel is docked right (else at the bottom).
-    pub terminal_dock_right: bool,
+    /// Where the Terminal panel is docked.
+    pub terminal_dock: crate::window_arrangement::Dock,
     /// A Staged update is ready to install (`UpdaterView.ready`).
     pub update_ready: bool,
 }
@@ -332,10 +332,12 @@ fn push_commands(needle: &str, data: &PaletteData, rows: &mut Vec<PaletteRow>) {
         }
     }
     if data.terminal_focus != TerminalFocus::Unavailable {
-        let name = if data.terminal_dock_right {
-            "Dock Terminal panel at the bottom"
-        } else {
-            "Dock Terminal panel on the right"
+        use crate::window_arrangement::Dock;
+        // One row that cycles bottom, right, left until per-edge rows land.
+        let name = match data.terminal_dock.cycled() {
+            Dock::Bottom => "Dock Terminal panel at the bottom",
+            Dock::Left => "Dock Terminal panel on the left",
+            Dock::Right => "Dock Terminal panel on the right",
         };
         if name_matches(needle, name) {
             rows.push(PaletteRow {
@@ -1086,14 +1088,17 @@ mod tests {
     }
 
     #[test]
-    fn dock_command_offers_the_other_side_wherever_a_panel_can_show() {
+    fn dock_command_offers_the_next_edge_wherever_a_panel_can_show() {
+        use crate::window_arrangement::Dock;
         let bottom = PaletteData { terminal_focus: TerminalFocus::App, ..PaletteData::default() };
         let rows = palette_results("dock", &bottom);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].primary, "Dock Terminal panel on the right");
         assert_eq!(rows[0].nav, PaletteNav::ToggleTerminalDock);
-        let right = PaletteData { terminal_dock_right: true, ..bottom };
-        assert_eq!(palette_results("dock", &right)[0].primary, "Dock Terminal panel at the bottom");
+        let right = PaletteData { terminal_dock: Dock::Right, ..bottom.clone() };
+        assert_eq!(palette_results("dock", &right)[0].primary, "Dock Terminal panel on the left");
+        let left = PaletteData { terminal_dock: Dock::Left, ..bottom.clone() };
+        assert_eq!(palette_results("dock", &left)[0].primary, "Dock Terminal panel at the bottom");
         assert!(palette_results("dock", &PaletteData::default()).is_empty());
     }
 

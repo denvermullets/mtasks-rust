@@ -114,11 +114,11 @@ pub struct Config {
     /// width. Device-wide and local-only; off means side by side when roomy.
     #[serde(default)]
     pub project_cards_stacked: bool,
-    /// Where the Terminal panel docks: "bottom" or "right" (see
-    /// `terminal::panel::Dock`). Device-wide and local-only.
+    /// Where the Terminal panel docks: "bottom", "left" or "right" (see
+    /// `window_arrangement::Dock`). Device-wide and local-only.
     #[serde(default = "default_terminal_dock")]
     pub terminal_dock: String,
-    /// Width of the right-docked Terminal panel; `None` is the default.
+    /// Width of the left- or right-docked Terminal panel; `None` is the default.
     #[serde(default)]
     pub terminal_panel_width: Option<f32>,
     /// Window background opacity in percent (`theme::MIN_WINDOW_OPACITY..=100`).
@@ -550,6 +550,15 @@ mod tests {
         assert!(back.project_cards_stacked);
         assert_eq!(back.terminal_dock, "right");
         assert_eq!(back.terminal_panel_width, Some(512.0));
+    }
+
+    #[test]
+    fn a_left_dock_round_trips_through_the_config() {
+        use crate::window_arrangement::Dock;
+        let cfg = Config { terminal_dock: Dock::Left.name().into(), ..Default::default() };
+        let back: Config = toml::from_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
+        assert_eq!(back.terminal_dock, "left");
+        assert_eq!(Dock::from_name(&back.terminal_dock), Dock::Left);
     }
 
     #[test]
