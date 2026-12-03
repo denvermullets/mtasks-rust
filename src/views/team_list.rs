@@ -626,7 +626,7 @@ pub const MIN_SIDEBAR_WIDTH: f32 = 160.0;
 pub const MAX_SIDEBAR_WIDTH: f32 = 480.0;
 /// Width of the grab strip on the sidebar's right edge.
 /// The handle is the gap between the sidebar and the page's panel.
-pub const RESIZE_HANDLE_WIDTH: f32 = crate::views::panel_card::GUTTER;
+pub const RESIZE_HANDLE_WIDTH: f32 = crate::window_arrangement::SASH_WIDTH;
 
 /// The sidebar's width for a stored (or dragged-to) `width`: the default
 /// when unset, otherwise kept within the drag limits.

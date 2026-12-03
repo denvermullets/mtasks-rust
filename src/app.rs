@@ -4400,6 +4400,13 @@ impl App {
         }
     }
 
+    /// Width the sidebar is drawn at: its stored width, less whatever a narrow
+    /// window takes from it (see `window_arrangement`). The stored width is
+    /// never changed by the window.
+    pub(crate) fn drawn_sidebar_width(&self) -> f32 {
+        self.terminals.arrangement(self.panel_scope().as_ref()).sidebar.w
+    }
+
     fn save_config_change(&mut self, new_cfg: Config) {
         let saved = config::save(&new_cfg);
         self.config = new_cfg;
@@ -9251,7 +9258,7 @@ impl App {
                             &self.images,
                             &self.config.api_base_url,
                             &self.detail_pending_paths,
-                            self.window_width - self.sidebar_width(),
+                            self.window_width - self.drawn_sidebar_width(),
                             self.config.project_properties_open,
                             self.config.project_cards_stacked,
                             terminal_width,
@@ -9442,7 +9449,7 @@ impl App {
             .width(Length::Fill)
             .height(Length::Fill);
         // Left of the panels, the sidebar's resize handle is the gap.
-        let left_gap = if self.sidebar_width() > 0.0 { 0.0 } else { GUTTER };
+        let left_gap = if self.drawn_sidebar_width() > 0.0 { 0.0 } else { GUTTER };
         let panels = container(panels)
             .padding(iced::Padding { top: 0.0, right: GUTTER, bottom: 0.0, left: left_gap })
             .width(Length::Fill)
@@ -9455,7 +9462,7 @@ impl App {
                 &self.tab_open_counts(),
                 &self.tab_unread(),
                 self.window_width,
-                self.sidebar_width(),
+                self.drawn_sidebar_width(),
                 self.notif_unread_count > 0,
                 self.tab_drag.as_ref().filter(|d| d.moved).map(|d| d.index),
                 !self.closed_tabs.is_empty(),
@@ -9465,7 +9472,7 @@ impl App {
             .width(Length::Fill)
             .height(Length::Fill);
 
-        let sidebar_w = self.sidebar_width();
+        let sidebar_w = self.drawn_sidebar_width();
         // The sidebar sits straight on the window background, no fill of its own.
         let layout = row![]
             .push((sidebar_w > 0.0).then(|| {
