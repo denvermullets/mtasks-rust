@@ -5431,7 +5431,7 @@ impl App {
                 self.modal = Modal::TerminalCloseConfirm(id);
             }
             Message::Terminal(crate::terminal::TerminalMessage::DirPicked(Some(dir))) => {
-                if let Some(scope) = self.panel_scope() {
+                if let Some(scope) = self.panel_scope().filter(|s| s.team != crate::terminal::Scope::NO_TEAM) {
                     let stored = match &scope.project {
                         Some(p) => crate::db::terminal_dirs::set_project(&self.db(), p, &dir),
                         None => crate::db::terminal_dirs::set(&self.db(), &scope.team, &dir),
@@ -5455,7 +5455,7 @@ impl App {
                 }
             }
             Message::Terminal(crate::terminal::TerminalMessage::ClearDir) => {
-                if let Some(scope) = self.panel_scope() {
+                if let Some(scope) = self.panel_scope().filter(|s| s.team != crate::terminal::Scope::NO_TEAM) {
                     let cleared = match &scope.project {
                         Some(p) => crate::db::terminal_dirs::clear_project(&self.db(), p),
                         None => crate::db::terminal_dirs::clear(&self.db(), &scope.team),
