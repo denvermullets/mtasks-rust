@@ -5510,6 +5510,7 @@ impl App {
                 }
             }
             Message::Terminal(crate::terminal::TerminalMessage::ClearDir) => {
+                self.terminals.close_actions_menu();
                 if let Some(scope) = self.panel_scope().filter(|s| s.team != crate::terminal::Scope::NO_TEAM) {
                     let cleared = match &scope.project {
                         Some(p) => crate::db::terminal_dirs::clear_project(&self.db(), p),
@@ -7443,6 +7444,7 @@ impl App {
 
             Message::ToggleTerminalDock => {
                 use crate::terminal::panel::Dock;
+                self.terminals.close_actions_menu();
                 let dock = match self.terminals.dock() {
                     Dock::Bottom => Dock::Right,
                     Dock::Right => Dock::Bottom,

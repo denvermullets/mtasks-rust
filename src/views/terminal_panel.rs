@@ -13,7 +13,8 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::keyboard;
 use iced::mouse::{self, Cursor};
 use iced::widget::canvas::{self, Cache, Canvas, Geometry, Text};
-use iced::widget::{button, column, container, row, scrollable};
+use iced::widget::{button, column, container, row, scrollable, svg};
+use crate::views::dropdown::dropdown;
 use crate::views::text;
 use iced::{font, Color, Element, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Theme};
 
@@ -542,6 +543,8 @@ pub struct PanelView<'a> {
     pub move_groups: Vec<MoveGroup>,
     /// The list is open.
     pub move_open: bool,
+    /// The strip's menu (dock, folder, unsplit) is open.
+    pub actions_open: bool,
     pub layout: Layout,
     /// How the panes share the panel.
     pub splits: Splits,
@@ -630,7 +633,11 @@ fn move_menu<'a>(groups: Vec<MoveGroup>) -> Element<'a, Message> {
 
 /// One Terminal in the strip.
 pub struct StripItem {
+    /// The Terminal the entry is named after: choosing it shows its group,
+    /// and renaming the entry renames it.
     pub id: TerminalId,
+    /// The Terminal the close button closes: the group's focused one.
+    pub close: TerminalId,
     pub name: String,
     /// The Terminal the pane is showing.
     pub active: bool,
@@ -844,7 +851,7 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
     // height drag below, and the buttons capture their own presses.
     let mut names = row![].spacing(6).align_y(iced::Alignment::Center);
     for item in p.items {
-        let id = item.id;
+        let id = item.close;
         let editing = item.editing.is_some();
         names = names.push(strip_button(item));
         if !editing {
@@ -888,67 +895,32 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
         );
     }
     let menu = (p.move_open && !p.move_groups.is_empty()).then(|| move_menu(p.move_groups));
-    for layout in [Layout::Single, Layout::Columns, Layout::Grid] {
-        let label = layout.label(p.dock);
-        let on = layout == p.layout;
-        strip = strip.push(
-            button(text(label).size(11))
-                .padding([2, 6])
-                .on_press(Message::Terminal(TerminalMessage::SetLayout(layout)))
-                .style(move |_theme: &Theme, _status| button::Style {
-                    background: on.then(|| iced::Background::Color(t::bg_card_focused())),
-                    text_color: if on { t::text_primary() } else { t::text_secondary() },
-                    border: iced::Border { radius: 4.0.into(), ..Default::default() },
-                    ..Default::default()
-                }),
-        );
-    }
-    // Dock the panel at the other side (also in the palette). Device-wide.
-    strip = strip.push(
-        button(
-            text(match p.dock {
-                Dock::Bottom => "Dock right",
-                Dock::Right => "Dock bottom",
-            })
-            .size(11),
-        )
-        .padding([2, 8])
-        .on_press(Message::ToggleTerminalDock)
-        .style(button::text),
-    );
-    let folder = button(text(p.dir_label.unwrap_or_else(|| "Folder".to_string())).size(11))
-        .padding([2, 8])
-        .on_press_maybe(p.dir_blocked.is_none().then_some(Message::Terminal(TerminalMessage::PickDir)))
-        .style(button::text);
-    strip = match p.dir_blocked {
-        Some(reason) => strip.push(
-            iced::widget::tooltip(
-                folder,
-                container(text(reason).size(12).color(t::text_strong()))
-                    .padding([4, 8])
-                    .style(|_theme: &Theme| container::Style {
-                        background: Some(iced::Background::Color(t::bg_menu())),
-                        border: iced::Border { color: t::border(), width: 1.0, radius: 4.0.into() },
-                        ..Default::default()
-                    }),
-                iced::widget::tooltip::Position::Top,
-            )
-            .gap(4),
-        ),
-        None => strip.push(folder),
+    // VS Code's split: one more pane, with a new Terminal in it. Docked
+    // right the panes stack, so the icon divides across.
+    let can_split = p.layout.split().is_some();
+    let split_icon = match p.dock {
+        Dock::Bottom => ICON_SPLIT_COLUMNS,
+        Dock::Right => ICON_SPLIT_ROWS,
     };
-    if p.can_clear_dir {
-        // New shells start in the team's folder, or home, again.
-        strip = strip.push(
-            button(text("\u{00d7}").size(13))
-                .padding([0, 4])
-                .on_press(Message::Terminal(TerminalMessage::ClearDir))
-                .style(button::text),
-        );
-    }
-    if p.dock == Dock::Bottom {
-        strip = strip.push(text("Cmd+J").size(11).color(t::text_muted()));
-    }
+    let split = button(strip_icon(split_icon, if can_split { t::text_secondary() } else { t::text_muted() }))
+        .padding([3, 5])
+        .on_press_maybe(can_split.then_some(Message::Terminal(TerminalMessage::Split)))
+        .style(icon_button_style(false));
+    strip = strip.push(hint(split, if can_split { "Split Terminal" } else { "Four panes is the most" }));
+    // Everything else lives in the menu: dock side, folder, unsplit.
+    let open = p.actions_open;
+    let anchor = button(strip_icon(ICON_MENU, t::text_secondary()))
+        .padding([3, 5])
+        .on_press(Message::Terminal(TerminalMessage::ToggleActionsMenu))
+        .style(icon_button_style(open));
+    let actions = open.then(|| actions_menu(p.dock, p.layout, p.dir_label, p.dir_blocked, p.can_clear_dir));
+    strip = strip.push(dropdown(anchor, actions, ACTIONS_MENU_W, Message::Terminal(TerminalMessage::CloseActionsMenu)));
+    // Hide the panel, as Cmd+J does. Every Terminal keeps running.
+    let hide = button(strip_icon(ICON_CLOSE, t::text_secondary()))
+        .padding([3, 5])
+        .on_press(Message::Terminal(TerminalMessage::Hide))
+        .style(icon_button_style(false));
+    strip = strip.push(hint(hide, "Hide panel (Cmd+J)"));
     let strip = container(strip)
         .padding([0, 10])
         .height(STRIP_HEIGHT)
@@ -975,14 +947,13 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
     let (cols, rows) = p.layout.grid(p.dock);
     let col_parts = portions(&p.splits.cols, cols);
     let row_parts = portions(&p.splits.rows, rows);
-    let mut slots = p.slots.into_iter();
     let mut grid = column![].width(Length::Fill).height(Length::Fill);
-    for (r, row_part) in row_parts.iter().enumerate() {
+    for (r, (row_part, panes)) in row_parts.iter().zip(pane_rows(p.slots, cols)).enumerate() {
         if r > 0 {
             grid = grid.push(divider(Axis::Rows, r - 1));
         }
         let mut line = row![].width(Length::Fill).height(Length::FillPortion(*row_part));
-        for (c, (pv, col_part)) in slots.by_ref().zip(col_parts.iter()).enumerate() {
+        for (c, (col_part, pv)) in col_parts.iter().zip(panes).enumerate() {
             if c > 0 {
                 line = line.push(divider(Axis::Cols, c - 1));
             }
@@ -1022,6 +993,128 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
                 .into()
         }
     }
+}
+
+const ICON_SPLIT_COLUMNS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2"><rect x="1.6" y="2.6" width="12.8" height="10.8" rx="2"/><path d="M8 2.6v10.8"/></svg>"##;
+const ICON_SPLIT_ROWS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2"><rect x="1.6" y="2.6" width="12.8" height="10.8" rx="2"/><path d="M1.6 8h12.8"/></svg>"##;
+const ICON_CLOSE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>"##;
+const ICON_MENU: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"><path d="M3 4.5h10M3 8h10M3 11.5h10"/></svg>"##;
+
+/// Width of the strip's menu.
+const ACTIONS_MENU_W: f32 = 240.0;
+
+fn strip_icon<'a>(source: &'static str, color: Color) -> Element<'a, Message> {
+    svg(svg::Handle::from_memory(source.as_bytes()))
+        .width(Length::Fixed(14.0))
+        .height(Length::Fixed(14.0))
+        .style(move |_theme: &Theme, _status| svg::Style { color: Some(color) })
+        .into()
+}
+
+fn icon_button_style(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme: &Theme, status| button::Style {
+        background: (on || matches!(status, button::Status::Hovered))
+            .then(|| iced::Background::Color(t::bg_card_focused())),
+        border: iced::Border { radius: 4.0.into(), ..Default::default() },
+        ..Default::default()
+    }
+}
+
+/// `content` with `tip` shown above it on hover.
+fn hint<'a>(content: impl Into<Element<'a, Message>>, tip: &'a str) -> Element<'a, Message> {
+    iced::widget::tooltip(
+        content,
+        container(text(tip).size(12).color(t::text_strong()))
+            .padding([4, 8])
+            .style(|_theme: &Theme| container::Style {
+                background: Some(iced::Background::Color(t::bg_menu())),
+                border: iced::Border { color: t::border(), width: 1.0, radius: 4.0.into() },
+                ..Default::default()
+            }),
+        iced::widget::tooltip::Position::Top,
+    )
+    .gap(4)
+    .into()
+}
+
+/// One row of the strip's menu: a label, an optional muted line under it,
+/// and disabled when `on_press` is `None`.
+fn menu_row<'a>(label: &'a str, detail: Option<String>, on_press: Option<Message>) -> Element<'a, Message> {
+    let enabled = on_press.is_some();
+    let content = column![text(label).size(12).color(if enabled { t::text_primary() } else { t::text_muted() })]
+        .push(detail.map(|d| text(d).size(11).color(t::text_muted())))
+        .spacing(1);
+    button(content)
+        .width(Length::Fill)
+        .padding([4, 10])
+        .on_press_maybe(on_press)
+        .style(move |_theme: &Theme, status| button::Style {
+            background: (enabled && matches!(status, button::Status::Hovered))
+                .then(|| iced::Background::Color(t::bg_card_focused())),
+            border: iced::Border { radius: 4.0.into(), ..Default::default() },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// The strip's menu: dock side, the starting folder, and unsplit.
+fn actions_menu<'a>(
+    dock: Dock,
+    layout: Layout,
+    dir_label: Option<String>,
+    dir_blocked: Option<&'static str>,
+    can_clear_dir: bool,
+) -> Element<'a, Message> {
+    let dock_label = match dock {
+        Dock::Bottom => "Dock right",
+        Dock::Right => "Dock bottom",
+    };
+    let mut items = column![menu_row(dock_label, None, Some(Message::ToggleTerminalDock))].spacing(2);
+    let folder_detail = match dir_blocked {
+        Some(reason) => Some(reason.to_string()),
+        None => Some(dir_label.unwrap_or_else(|| "New Terminals start in home".to_string())),
+    };
+    items = items.push(menu_row(
+        "Choose folder\u{2026}",
+        folder_detail,
+        dir_blocked.is_none().then_some(Message::Terminal(TerminalMessage::PickDir)),
+    ));
+    if can_clear_dir {
+        // New shells start in the team's folder, or home, again.
+        items = items.push(menu_row("Clear folder", None, Some(Message::Terminal(TerminalMessage::ClearDir))));
+    }
+    if layout != Layout::Single {
+        items = items.push(menu_row(
+            "Unsplit",
+            Some("One pane; the other Terminals stay open".to_string()),
+            Some(Message::Terminal(TerminalMessage::Unsplit)),
+        ));
+    }
+    container(items.padding(4))
+        .width(Length::Fill)
+        .style(|_theme: &Theme| container::Style {
+            background: Some(iced::Background::Color(t::base(t::bg_menu()))),
+            border: iced::Border { color: t::border(), width: 1.0, radius: 6.0.into() },
+            shadow: iced::Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.4),
+                offset: iced::Vector::new(0.0, 4.0),
+                blur_radius: 12.0,
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// The panes in slot order, split into rows of `cols`.
+fn pane_rows<T>(slots: Vec<T>, cols: usize) -> Vec<Vec<T>> {
+    let mut rows: Vec<Vec<T>> = Vec::new();
+    for (i, slot) in slots.into_iter().enumerate() {
+        if i % cols.max(1) == 0 {
+            rows.push(Vec::new());
+        }
+        rows.last_mut().expect("pushed above").push(slot);
+    }
+    rows
 }
 
 /// The first `n` weights as fill portions, which are whole numbers.
@@ -1065,6 +1158,16 @@ fn divider<'a>(axis: Axis, index: usize) -> Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_pane_lands_in_a_row() {
+        // Docked right: one pane per row, none skipped.
+        assert_eq!(pane_rows(vec![0, 1], 1), vec![vec![0], vec![1]]);
+        assert_eq!(pane_rows(vec![0, 1, 2, 3], 1), vec![vec![0], vec![1], vec![2], vec![3]]);
+        // Docked at the bottom: two to a row.
+        assert_eq!(pane_rows(vec![0, 1], 2), vec![vec![0, 1]]);
+        assert_eq!(pane_rows(vec![0, 1, 2, 3], 2), vec![vec![0, 1], vec![2, 3]]);
+    }
 
     #[test]
     fn portions_follow_the_weights_of_the_tracks_shown() {

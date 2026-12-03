@@ -1056,6 +1056,16 @@ const MIGRATIONS: &[Migration] = &[
             CREATE INDEX idx_terminal_records_tab ON terminal_records(tab_id, position);
         ",
     },
+    Migration {
+        version: 48,
+        name: "panel_states_groups",
+        up: "
+            -- A Tab's split groups other than the one showing: a JSON array of
+            -- {layout, panes, focused_pane, splits}, panes by record key as
+            -- in `panes`. NULL is none.
+            ALTER TABLE panel_states ADD COLUMN groups TEXT;
+        ",
+    },
 ];
 
 /// Migrations that rebuild a table other tables reference. They must run with

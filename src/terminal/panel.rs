@@ -2,7 +2,7 @@
 //! shows, and what Cmd+J does. `PanelState` is the active Tab's panel state;
 //! other Tabs park theirs as a `StoredPanel` (keys, not ids).
 use super::TerminalId;
-use crate::db::panel_states::StoredPanel;
+use crate::db::panel_states::{StoredGroup, StoredPanel};
 
 pub const MIN_HEIGHT: f32 = 120.0;
 /// The main area keeps at least this much.
@@ -80,14 +80,13 @@ impl Layout {
         }
     }
 
-    /// The strip's button label for this layout.
-    pub fn label(self, dock: Dock) -> &'static str {
-        match (dock, self) {
-            (_, Layout::Single) => "1",
-            (Dock::Bottom, Layout::Columns) => "1\u{00d7}2",
-            (Dock::Bottom, Layout::Grid) => "2\u{00d7}2",
-            (Dock::Right, Layout::Columns) => "2",
-            (Dock::Right, Layout::Grid) => "4",
+    /// The layout the strip's split button grows this one into, VS Code
+    /// style: one pane becomes two, two become four. `None` at four.
+    pub fn split(self) -> Option<Layout> {
+        match self {
+            Layout::Single => Some(Layout::Columns),
+            Layout::Columns => Some(Layout::Grid),
+            Layout::Grid => None,
         }
     }
 }
@@ -130,6 +129,60 @@ pub struct PanelState {
     pub focused_pane: usize,
     /// How the panes share the panel.
     pub splits: Splits,
+    /// Split groups other than the one showing, as in VS Code: choosing one
+    /// of their Terminals brings the whole split back. A Terminal in no
+    /// group and not showing is alone, and shows in one pane.
+    pub groups: Vec<Group>,
+}
+
+/// One entry of the strip: a group's Terminals, in pane order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StripGroup {
+    /// The member the entry acts on: the focused pane's Terminal. Renaming
+    /// and closing from the strip apply to it.
+    pub focused: TerminalId,
+    pub members: Vec<TerminalId>,
+    /// The group is the one in the panes.
+    pub showing: bool,
+}
+
+/// A split parked while the panel shows another group: two or more
+/// Terminals with their layout, focus and splits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Group {
+    pub layout: Layout,
+    pub panes: Panes,
+    pub focused_pane: usize,
+    pub splits: Splits,
+}
+
+impl Group {
+    fn members(&self) -> impl Iterator<Item = TerminalId> + '_ {
+        self.panes[..self.layout.slots()].iter().flatten().copied()
+    }
+
+    fn to_stored(self, key_of: &impl Fn(TerminalId) -> Option<String>) -> StoredGroup {
+        StoredGroup {
+            layout: self.layout.name().to_string(),
+            panes: std::array::from_fn(|i| self.panes[i].and_then(key_of)),
+            focused_pane: self.focused_pane,
+            splits: self.splits.to_stored(),
+        }
+    }
+
+    fn from_stored(g: &StoredGroup, id_of: &impl Fn(&str) -> Option<TerminalId>) -> Group {
+        let layout = Layout::from_name(&g.layout);
+        let mut panes: Panes = [None; MAX_PANES];
+        for (slot, key) in g.panes.iter().enumerate().take(layout.slots()) {
+            panes[slot] = key.as_deref().and_then(id_of);
+        }
+        Group {
+            layout,
+            panes,
+            focused_pane: g.focused_pane.min(layout.slots() - 1),
+            splits: Splits::from_stored(g.splits),
+        }
+    }
 }
 
 /// A grid direction: the columns (dividers run up and down) or the rows.
@@ -227,6 +280,7 @@ impl PanelState {
             panes: std::array::from_fn(|i| self.panes[i].and_then(&key_of)),
             focused_pane: self.focused_pane,
             splits: self.splits.to_stored(),
+            groups: self.groups.iter().map(|g| g.to_stored(&key_of)).collect(),
         }
     }
 
@@ -242,14 +296,142 @@ impl PanelState {
                 panes[slot] = id;
             }
         }
-        PanelState {
+        let mut state = PanelState {
             visible: p.visible,
             height: p.height,
             layout,
             panes,
             focused_pane: p.focused_pane.min(layout.slots() - 1),
             splits: Splits::from_stored(p.splits),
+            groups: p.groups.iter().map(|g| Group::from_stored(g, &id_of)).collect(),
+        };
+        state.tidy_groups(|_| true);
+        state
+    }
+
+    /// The Terminals showing in the panel's panes.
+    fn shown_members(&self) -> impl Iterator<Item = TerminalId> + '_ {
+        self.panes[..self.layout.slots()].iter().flatten().copied()
+    }
+
+    /// Keep the groups consistent: members `keep` refuses (closed, or now
+    /// another Tab's) and Terminals showing or already in an earlier group
+    /// leave; what's left packs to the front of the smallest layout that
+    /// holds it, and a group of one or none goes (its Terminal is alone).
+    pub fn tidy_groups(&mut self, keep: impl Fn(TerminalId) -> bool) {
+        let mut seen: Vec<TerminalId> = self.shown_members().collect();
+        let groups = std::mem::take(&mut self.groups);
+        for g in groups {
+            let focused = g.panes[g.focused_pane];
+            let mut panes = g.panes;
+            for p in panes.iter_mut().skip(g.layout.slots()) {
+                *p = None;
+            }
+            for p in &mut panes {
+                if p.is_some_and(|id| !keep(id) || seen.contains(&id)) {
+                    *p = None;
+                }
+            }
+            let (panes, layout, splits) = match collapsed(&panes, g.layout) {
+                Some((panes, layout)) => (panes, layout, Splits::default()),
+                None => (panes, g.layout, g.splits),
+            };
+            if layout == Layout::Single {
+                continue;
+            }
+            seen.extend(panes.iter().flatten());
+            let focused_pane = focused.and_then(|f| panes.iter().position(|p| *p == Some(f))).unwrap_or(0);
+            self.groups.push(Group { layout, panes, focused_pane, splits });
         }
+    }
+
+    /// Park the group showing when it is a split, so it can come back.
+    /// A single pane is a Terminal alone and needs no group.
+    fn park_shown(&mut self) {
+        if self.shown_members().count() < 2 {
+            return;
+        }
+        let mut panes = self.panes;
+        for p in panes.iter_mut().skip(self.layout.slots()) {
+            *p = None;
+        }
+        self.groups.push(Group { layout: self.layout, panes, focused_pane: self.focused_pane, splits: self.splits });
+    }
+
+    /// Show the group `id` belongs to, focused on `id`'s pane: the split it
+    /// is part of, or `id` alone in one pane. The group showing is parked
+    /// when it is a split. A Terminal already showing just takes focus.
+    pub fn show(&mut self, id: TerminalId) {
+        if let Some(slot) = self.panes[..self.layout.slots()].iter().position(|p| *p == Some(id)) {
+            self.focused_pane = slot;
+            return;
+        }
+        let from = self.groups.iter().position(|g| g.members().any(|m| m == id));
+        self.park_shown();
+        match from.map(|i| self.groups.remove(i)) {
+            Some(g) => {
+                self.layout = g.layout;
+                self.panes = g.panes;
+                self.splits = g.splits;
+                self.focused_pane = g.panes.iter().position(|p| *p == Some(id)).unwrap_or(0);
+            }
+            None => self.show_alone(Some(id)),
+        }
+    }
+
+    /// One pane showing `id` (or nothing, for a new Terminal to fill). The
+    /// split showing is parked first.
+    pub fn show_new_group(&mut self) {
+        self.park_shown();
+        self.show_alone(None);
+    }
+
+    fn show_alone(&mut self, id: Option<TerminalId>) {
+        self.layout = Layout::Single;
+        self.panes = [id, None, None, None];
+        self.splits = Splits::default();
+        self.focused_pane = 0;
+    }
+
+    /// The strip's entries: one per group, in the order of each group's
+    /// first Terminal in `order` (the Tab's Terminals). A split is one
+    /// entry; a Terminal in no split is an entry of its own.
+    pub fn strip_groups(&self, order: &[TerminalId]) -> Vec<StripGroup> {
+        let shown: Vec<TerminalId> = self.shown_members().collect();
+        let mut out: Vec<StripGroup> = Vec::new();
+        let mut done: Vec<TerminalId> = Vec::new();
+        for &id in order {
+            if done.contains(&id) {
+                continue;
+            }
+            let group = if shown.contains(&id) {
+                let focused = self.focused_terminal().filter(|f| shown.contains(f)).unwrap_or(id);
+                StripGroup { focused, members: shown.clone(), showing: true }
+            } else if let Some(g) = self.groups.iter().find(|g| g.members().any(|m| m == id)) {
+                let members: Vec<TerminalId> = g.members().collect();
+                StripGroup { focused: g.panes[g.focused_pane].unwrap_or(id), members, showing: false }
+            } else {
+                StripGroup { focused: id, members: vec![id], showing: false }
+            };
+            done.extend(group.members.iter().copied());
+            out.push(group);
+        }
+        out
+    }
+
+    /// `old` got a new id (a restart, a restored shell starting): every pane
+    /// and group showing it follows.
+    pub fn replace_id(&mut self, old: TerminalId, new: TerminalId) {
+        let panes = std::iter::once(&mut self.panes).chain(self.groups.iter_mut().map(|g| &mut g.panes));
+        for p in panes.flatten().filter(|p| **p == Some(old)) {
+            *p = Some(new);
+        }
+    }
+
+    /// `id` joins the group showing (an empty pane picked it): it leaves
+    /// any parked group.
+    pub fn leave_groups(&mut self, id: TerminalId) {
+        self.tidy_groups(|m| m != id);
     }
 
     /// Choose a layout. Its panes start out even.
@@ -261,7 +443,7 @@ impl PanelState {
     }
 
     /// Move focus to the next (`1`) or previous (`-1`) pane, wrapping.
-    /// This is what Cmd+] and Cmd+[ call. Empty panes are skipped.
+    /// This is what Cmd+Shift+] and Cmd+Shift+[ call. Empty panes are skipped.
     pub fn cycle_focus(&mut self, delta: i32) {
         self.focused_pane = next_pane(&self.panes, self.layout, self.focused_pane, delta);
     }
@@ -295,6 +477,27 @@ pub fn reconcile(panes: &Panes, owned_by_team: &[TerminalId], layout: Layout) ->
         }
     }
     out
+}
+
+/// After a Terminal shown in a pane closed: the panes packed to the front
+/// and the smallest layout that still shows every one of them, when that is
+/// smaller than `layout` (two left of four is two panes; one left is one).
+/// `None` keeps the layout. Closing a split pane unsplits it, as in VS Code.
+pub fn collapsed(panes: &Panes, layout: Layout) -> Option<(Panes, Layout)> {
+    let filled: Vec<TerminalId> = panes[..layout.slots()].iter().flatten().copied().collect();
+    let target = match filled.len() {
+        0 | 1 => Layout::Single,
+        2 => Layout::Columns,
+        _ => Layout::Grid,
+    };
+    if target.slots() >= layout.slots() {
+        return None;
+    }
+    let mut out: Panes = [None; MAX_PANES];
+    for (slot, id) in filled.into_iter().enumerate() {
+        out[slot] = Some(id);
+    }
+    Some((out, target))
 }
 
 /// The team's Terminals no visible pane shows: what an empty pane offers.
@@ -646,6 +849,7 @@ mod tests {
             panes: [Some(TerminalId(7)), None, Some(TerminalId(3)), None],
             focused_pane: 2,
             splits: Splits { cols: [2.0, 1.0, 1.0, 1.0], rows: [1.0, 0.5, 1.0, 1.0] },
+            groups: Vec::new(),
         };
         let stored = state.to_stored(key_of);
         assert_eq!(stored.layout, "grid");
@@ -866,6 +1070,96 @@ mod tests {
         let mut panes: Panes = [Some(a), None, None, Some(b)];
         assign(&mut panes, 2, b);
         assert_eq!(panes, [Some(a), None, Some(b), None]);
+    }
+
+    fn split(a: TerminalId, b: TerminalId) -> PanelState {
+        PanelState { layout: Layout::Columns, panes: [Some(a), Some(b), None, None], ..PanelState::default() }
+    }
+
+    #[test]
+    fn choosing_a_lone_terminal_shows_it_alone_and_the_split_comes_back() {
+        let (a, b, c) = ids();
+        let mut p = split(a, b);
+        p.focused_pane = 1;
+        p.show(c);
+        assert_eq!((p.layout, p.panes), (Layout::Single, [Some(c), None, None, None]));
+        // Either member brings the whole split back, focused on that member.
+        p.show(a);
+        assert_eq!((p.layout, p.panes, p.focused_pane), (Layout::Columns, [Some(a), Some(b), None, None], 0));
+        assert!(p.groups.is_empty(), "c was alone, so nothing is parked for it");
+        p.show(c);
+        p.show(b);
+        assert_eq!((p.layout, p.panes, p.focused_pane), (Layout::Columns, [Some(a), Some(b), None, None], 1));
+    }
+
+    #[test]
+    fn choosing_a_terminal_already_showing_only_moves_focus() {
+        let (a, b, _) = ids();
+        let mut p = split(a, b);
+        p.show(b);
+        assert_eq!((p.panes, p.focused_pane), ([Some(a), Some(b), None, None], 1));
+        assert!(p.groups.is_empty());
+    }
+
+    #[test]
+    fn a_parked_split_that_loses_a_member_breaks_up_and_survives_storage() {
+        let (a, b, c) = ids();
+        let mut p = split(a, b);
+        p.show(c);
+        let key = |id: TerminalId| Some(id.0.to_string());
+        let id_of = |k: &str| k.parse().ok().map(TerminalId);
+        assert_eq!(PanelState::from_stored(&p.to_stored(key), id_of), p);
+        p.tidy_groups(|id| id != b);
+        assert!(p.groups.is_empty(), "a is alone now");
+        p.show(a);
+        assert_eq!((p.layout, p.panes), (Layout::Single, [Some(a), None, None, None]));
+    }
+
+    #[test]
+    fn a_split_is_one_strip_entry_and_lone_terminals_are_one_each() {
+        let (a, b, c) = ids();
+        let d = TerminalId(4);
+        // a and b alone, then c|d split and showing, focused on d.
+        let mut p = split(c, d);
+        p.focused_pane = 1;
+        let strip = p.strip_groups(&[a, b, c, d]);
+        assert_eq!(strip.len(), 3);
+        assert_eq!(strip[2], StripGroup { focused: d, members: vec![c, d], showing: true });
+        // Parked, it is still one entry.
+        p.show(a);
+        let strip = p.strip_groups(&[a, b, c, d]);
+        assert_eq!(strip.iter().map(|g| g.members.clone()).collect::<Vec<_>>(), vec![vec![a], vec![b], vec![c, d]]);
+        assert_eq!((strip[0].showing, strip[2].showing, strip[2].focused), (true, false, d));
+    }
+
+    #[test]
+    fn a_new_group_parks_the_split_showing() {
+        let (a, b, _) = ids();
+        let mut p = split(a, b);
+        p.show_new_group();
+        assert_eq!((p.layout, p.panes), (Layout::Single, [None; MAX_PANES]));
+        p.show(b);
+        assert_eq!(p.layout, Layout::Columns);
+    }
+
+    #[test]
+    fn split_grows_one_pane_to_two_and_two_to_four() {
+        assert_eq!(Layout::Single.split(), Some(Layout::Columns));
+        assert_eq!(Layout::Columns.split(), Some(Layout::Grid));
+        assert_eq!(Layout::Grid.split(), None);
+    }
+
+    #[test]
+    fn closing_a_split_pane_shrinks_to_the_panes_left() {
+        let (a, b, _) = ids();
+        assert_eq!(collapsed(&[None, Some(b), None, None], Layout::Columns), Some(([Some(b), None, None, None], Layout::Single)));
+        assert_eq!(
+            collapsed(&[Some(a), None, None, Some(b)], Layout::Grid),
+            Some(([Some(a), Some(b), None, None], Layout::Columns))
+        );
+        assert_eq!(collapsed(&[Some(a), None, None, None], Layout::Grid), Some(([Some(a), None, None, None], Layout::Single)));
+        assert_eq!(collapsed(&[Some(a), None, Some(b), Some(TerminalId(9))], Layout::Grid), None);
+        assert_eq!(collapsed(&[Some(a), None, None, None], Layout::Single), None);
     }
 
     #[test]

@@ -59,6 +59,10 @@ pub fn handle_key_press(
             "," if plain => Some(Message::OpenSettings),
             "?" | "/" if modifiers.shift() || plain => Some(Message::ToggleHelp),
 
+            // Cmd+[ and Cmd+] walk the Tabs, as Cmd+Option+Left/Right do.
+            "[" if modifiers.command() && !modifiers.shift() => Some(Message::Tab(TabMessage::Cycle(-1))),
+            "]" if modifiers.command() && !modifiers.shift() => Some(Message::Tab(TabMessage::Cycle(1))),
+
             // Cmd+1-9 focuses the Nth Tab (a missing one does nothing; the
             // modal case already returned above).
             d if modifiers.command() && tab_position(d).is_some() => {
@@ -611,6 +615,20 @@ mod tests {
         ));
         assert!(press_with("w", Modifiers::empty(), false).is_none());
         assert!(press_with("w", Modifiers::COMMAND, true).is_none());
+    }
+
+    #[test]
+    fn cmd_brackets_cycle_tabs() {
+        for on_board in [false, true] {
+            assert!(matches!(
+                handle_key_press(Key::Character("[".into()), Modifiers::COMMAND, false, false, on_board),
+                Some(Message::Tab(TabMessage::Cycle(-1)))
+            ));
+            assert!(matches!(
+                handle_key_press(Key::Character("]".into()), Modifiers::COMMAND, false, false, on_board),
+                Some(Message::Tab(TabMessage::Cycle(1)))
+            ));
+        }
     }
 
     #[test]

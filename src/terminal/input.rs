@@ -22,11 +22,12 @@ pub enum Route {
     NewTab,
     /// Cmd+Shift+T: reopen the most recently closed Tab.
     ReopenTab,
-    /// Cmd+Option+Right (1) / Left (-1): focus the next or previous Tab.
+    /// Cmd+] or Cmd+Option+Right (1), Cmd+[ or Cmd+Option+Left (-1): focus
+    /// the next or previous Tab.
     CycleTab(isize),
     /// Cmd+B: collapse or expand the app's teams sidebar.
     ToggleSidebar,
-    /// Cmd+] (1) and Cmd+[ (-1): focus the next or previous pane.
+    /// Cmd+Shift+] (1) and Cmd+Shift+[ (-1): focus the next or previous pane.
     CyclePane(i32),
     /// Cmd+Shift+J: hide the panel. Terminals keep running.
     Hide,
@@ -35,7 +36,7 @@ pub enum Route {
 }
 
 /// What a key does while a Terminal has focus. Command keys never reach the
-/// shell: Cmd+J, Cmd+Shift+J, Cmd+T, Cmd+Shift+T, Cmd+Option+Left/Right, B, K, C, V, W, [, ] and 1 to 9 are the app's, and Cmd+Q is reserved
+/// shell: Cmd+J, Cmd+Shift+J, Cmd+T, Cmd+Shift+T, Cmd+Option+Left/Right, B, K, C, V, W, [, ], Shift+[, Shift+] and 1 to 9 are the app's, and Cmd+Q is reserved
 /// (Quit is the native menu item; other Command chords do nothing here, so no
 /// program ever sees one).
 pub fn route(code: Code, mods: Modifiers, text: Option<&str>) -> Route {
@@ -48,8 +49,10 @@ pub fn route(code: Code, mods: Modifiers, text: Option<&str>) -> Route {
             Code::KeyJ => Route::ToggleFocus,
             Code::KeyK => Route::Palette,
             Code::KeyV => Route::Paste,
-            Code::BracketRight => Route::CyclePane(1),
-            Code::BracketLeft => Route::CyclePane(-1),
+            Code::BracketRight if mods.shift() => Route::CyclePane(1),
+            Code::BracketLeft if mods.shift() => Route::CyclePane(-1),
+            Code::BracketRight => Route::CycleTab(1),
+            Code::BracketLeft => Route::CycleTab(-1),
             Code::KeyC => Route::Copy,
             Code::KeyW => Route::CloseTab,
             Code::KeyT if !mods.shift() => Route::NewTab,
@@ -282,8 +285,11 @@ mod tests {
 
     #[test]
     fn cmd_brackets_cycle_panes_and_never_reach_the_shell() {
-        assert_eq!(route(Code::BracketRight, Modifiers::LOGO, Some("]")), Route::CyclePane(1));
-        assert_eq!(route(Code::BracketLeft, Modifiers::LOGO, Some("[")), Route::CyclePane(-1));
+        assert_eq!(route(Code::BracketRight, Modifiers::LOGO, Some("]")), Route::CycleTab(1));
+        assert_eq!(route(Code::BracketLeft, Modifiers::LOGO, Some("[")), Route::CycleTab(-1));
+        let shift = Modifiers::LOGO | Modifiers::SHIFT;
+        assert_eq!(route(Code::BracketRight, shift, Some("}")), Route::CyclePane(1));
+        assert_eq!(route(Code::BracketLeft, shift, Some("{")), Route::CyclePane(-1));
         assert!(matches!(route(Code::BracketLeft, Modifiers::empty(), Some("[")), Route::Send(_)));
     }
 

@@ -31,6 +31,19 @@ pub struct StoredPanel {
     /// `terminal::panel::Splits`). Zeros, as in a row saved before splits
     /// were stored, read as even.
     pub splits: [[f32; PANES]; 2],
+    /// The Tab's split groups other than the one showing (VS Code's
+    /// terminal groups). A Terminal not in any group, or showing, is alone.
+    pub groups: Vec<StoredGroup>,
+}
+
+/// A split group parked while another shows: the same fields as the panel's
+/// own layout, panes, focused pane and splits.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct StoredGroup {
+    pub layout: String,
+    pub panes: [Option<String>; PANES],
+    pub focused_pane: usize,
+    pub splits: [[f32; PANES]; 2],
 }
 
 /// Replace every stored panel with `rows`. One transaction, so a crash leaves
@@ -42,10 +55,11 @@ pub fn save(conn: &Connection, rows: &[(Option<TabId>, StoredPanel)]) -> Result<
         let tab_id = tab.map(|id| id.to_string()).unwrap_or_default();
         let panes = serde_json::to_string(&p.panes).unwrap_or_else(|_| "[]".into());
         let splits = serde_json::to_string(&p.splits).unwrap_or_else(|_| "[]".into());
+        let groups = serde_json::to_string(&p.groups).unwrap_or_else(|_| "[]".into());
         tx.execute(
             "INSERT OR IGNORE INTO panel_states
-                 (tab_id, visible, height, layout, panes, focused_pane, splits)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 (tab_id, visible, height, layout, panes, focused_pane, splits, groups)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 tab_id,
                 p.visible as i64,
@@ -53,7 +67,8 @@ pub fn save(conn: &Connection, rows: &[(Option<TabId>, StoredPanel)]) -> Result<
                 p.layout,
                 panes,
                 p.focused_pane as i64,
-                splits
+                splits,
+                groups
             ],
         )?;
     }
@@ -64,7 +79,7 @@ pub fn save(conn: &Connection, rows: &[(Option<TabId>, StoredPanel)]) -> Result<
 /// and a damaged `panes` value reads as empty panes.
 pub fn load(conn: &Connection) -> Result<Vec<(Option<TabId>, StoredPanel)>> {
     let mut stmt = conn.prepare(
-        "SELECT tab_id, visible, height, layout, panes, focused_pane, splits FROM panel_states",
+        "SELECT tab_id, visible, height, layout, panes, focused_pane, splits, groups FROM panel_states",
     )?;
     let rows = stmt.query_map([], |r| {
         let tab_id: String = r.get(0)?;
@@ -78,6 +93,11 @@ pub fn load(conn: &Connection) -> Result<Vec<(Option<TabId>, StoredPanel)>> {
             .get::<_, Option<String>>(6)?
             .and_then(|s| serde_json::from_str::<[[f32; PANES]; 2]>(&s).ok())
             .unwrap_or_default();
+        // Missing (a row saved before groups) or damaged: no parked groups.
+        let groups = r
+            .get::<_, Option<String>>(7)?
+            .and_then(|s| serde_json::from_str::<Vec<StoredGroup>>(&s).ok())
+            .unwrap_or_default();
         Ok((
             tab_id,
             StoredPanel {
@@ -87,6 +107,7 @@ pub fn load(conn: &Connection) -> Result<Vec<(Option<TabId>, StoredPanel)>> {
                 panes: slots,
                 focused_pane: r.get::<_, i64>(5)?.max(0) as usize,
                 splits,
+                groups,
             },
         ))
     })?;
@@ -121,7 +142,22 @@ mod tests {
             panes: panes.map(|k| k.map(str::to_string)),
             focused_pane: 1,
             splits: [[1.5, 0.5, 1.0, 1.0], [0.75, 1.25, 1.0, 1.0]],
+            groups: Vec::new(),
         }
+    }
+
+    #[test]
+    fn parked_split_groups_round_trip() {
+        let conn = mem();
+        let group = StoredGroup {
+            layout: "columns".into(),
+            panes: [Some("k3".into()), Some("k4".into()), None, None],
+            focused_pane: 1,
+            splits: [[1.5, 0.5, 1.0, 1.0], [1.0; PANES]],
+        };
+        let p = StoredPanel { groups: vec![group], ..panel("single", [Some("k1"), None, None, None]) };
+        save(&conn, &[(None, p.clone())]).unwrap();
+        assert_eq!(load(&conn).unwrap(), vec![(None, p)]);
     }
 
     #[test]
