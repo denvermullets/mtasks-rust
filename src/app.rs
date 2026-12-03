@@ -9018,7 +9018,7 @@ impl App {
         // Properties, so the page view takes it.
         let panel_scope = self.panel_scope();
         let dock_right = self.terminals.dock() == crate::terminal::panel::Dock::Right;
-        let mut terminal_panel = self.terminals.panel_view(panel_scope.as_ref());
+        let mut terminal_panel = self.terminals.panel_view(panel_scope.as_ref(), &self.tab_titles());
         let terminal_width = self.terminals.right_width(panel_scope.as_ref());
         let mut right_panel = if dock_right { terminal_panel.take() } else { None };
 
