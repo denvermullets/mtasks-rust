@@ -1,6 +1,5 @@
-//! Each strip's Terminals (a team's own, or a project's: `Scope`): names and order, with no
-//! engine. A name is the user's, never the program's title (JRST-399).
-//! JRST-413 stores one record per entry: team, name, working directory.
+//! Each Tab's Terminals (`Scope::tab`): names and order, with no engine. A name is the user's, never the program's title (JRST-399).
+//! JRST-413 stores one record per entry: Tab, name, working directory.
 //!
 //! The roster reports each change to the strip (`take_changes`) and the app
 //! stores them (`db::terminal_records::apply`), so the roster itself knows
@@ -9,14 +8,18 @@ use std::path::{Path, PathBuf};
 
 use super::{Scope, TerminalId};
 use crate::db::terminal_records::{Change, Stored};
+use crate::tabs::TabId;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Record {
     /// The stored record's id: stable across launches and restarts, unlike `id`.
     pub key: String,
     pub id: TerminalId,
+    /// The Tab it belongs to.
+    pub tab: TabId,
+    /// The team the Tab was on when it started. Kept when the Tab moves on.
     pub team: String,
-    /// The project whose strip it is in; `None` is the team's own strip.
+    /// The project the Tab was on when it started, if any. Kept likewise.
     pub project: Option<String>,
     pub name: String,
     /// The directory the shell was started in; Restart reuses it.
@@ -54,7 +57,7 @@ pub fn default_name(label: Option<&str>, taken: &[&str]) -> String {
 }
 
 impl Roster {
-    /// Add a Terminal to the strip of `scope`; returns the default name it got.
+    /// Add a Terminal to the Tab of `scope`; returns the default name it got.
     pub fn add(&mut self, id: TerminalId, scope: &Scope, cwd: Option<PathBuf>) -> String {
         self.add_labeled(id, scope, cwd, None)
     }
@@ -68,12 +71,13 @@ impl Roster {
         label: Option<&str>,
     ) -> String {
         let name = {
-            let taken: Vec<&str> = self.of_scope(scope).map(|r| r.name.as_str()).collect();
+            let taken: Vec<&str> = self.of_tab(scope.tab).map(|r| r.name.as_str()).collect();
             default_name(label, &taken)
         };
         let key = uuid::Uuid::new_v4().to_string();
         self.changes.push(Change::Added(Stored {
             key: key.clone(),
+            tab_id: scope.tab,
             team_id: scope.team.clone(),
             project_id: scope.project.clone(),
             name: name.clone(),
@@ -82,6 +86,7 @@ impl Roster {
         self.records.push(Record {
             key,
             id,
+            tab: scope.tab,
             team: scope.team.clone(),
             project: scope.project.clone(),
             name: name.clone(),
@@ -101,6 +106,7 @@ impl Roster {
             self.records.push(Record {
                 key: s.key,
                 id,
+                tab: s.tab_id,
                 team: s.team_id,
                 project: s.project_id,
                 name: s.name,
@@ -123,6 +129,24 @@ impl Roster {
         self.records.retain(|r| r.id != id);
     }
 
+    /// The Terminal's shell ended with its Tab but its record stays: it is
+    /// unstarted again, under a new placeholder id. Returns that id.
+    pub fn stop(&mut self, id: TerminalId) -> Option<TerminalId> {
+        let new = TerminalId(self.next_placeholder);
+        let r = self.records.iter_mut().find(|r| r.id == id)?;
+        self.next_placeholder -= 1;
+        r.id = new;
+        r.shell = false;
+        Some(new)
+    }
+
+    /// Delete every record of a Tab for good.
+    pub fn forget_tab(&mut self, tab: TabId) {
+        for id in self.ids_of_tab(tab) {
+            self.remove(id);
+        }
+    }
+
     /// The changes since the last call, in order, for the app to store.
     pub fn take_changes(&mut self) -> Vec<Change> {
         std::mem::take(&mut self.changes)
@@ -142,22 +166,23 @@ impl Roster {
         self.records.iter().find(|r| r.key == key).map(|r| r.id)
     }
 
-    /// Every Terminal of the team, its projects' included.
+    /// Every Terminal started on the team, in any Tab.
     pub fn of_team<'a>(&'a self, team: &'a str) -> impl Iterator<Item = &'a Record> {
         self.records.iter().filter(move |r| r.team == team)
     }
 
+    /// The Terminals of one Tab, in the order they were added.
+    pub fn of_tab(&self, tab: TabId) -> impl Iterator<Item = &Record> {
+        self.records.iter().filter(move |r| r.tab == tab)
+    }
+
+    #[cfg(test)]
     pub fn ids_of_team(&self, team: &str) -> Vec<TerminalId> {
         self.of_team(team).map(|r| r.id).collect()
     }
 
-    /// The Terminals in one strip: the team's own, or one project's.
-    pub fn of_scope<'a>(&'a self, scope: &'a Scope) -> impl Iterator<Item = &'a Record> {
-        self.records.iter().filter(move |r| r.team == scope.team && r.project == scope.project)
-    }
-
-    pub fn ids_of_scope(&self, scope: &Scope) -> Vec<TerminalId> {
-        self.of_scope(scope).map(|r| r.id).collect()
+    pub fn ids_of_tab(&self, tab: TabId) -> Vec<TerminalId> {
+        self.of_tab(tab).map(|r| r.id).collect()
     }
 
     /// Rename; an empty (or blank) name is refused and the old one kept.
@@ -174,27 +199,42 @@ impl Roster {
         }
     }
 
-    /// The strips of `team` that have Terminals: its own and its projects'.
-    pub fn scopes_of_team(&self, team: &str) -> Vec<Scope> {
-        let mut scopes: Vec<Scope> = Vec::new();
+    /// Where Terminals on `team` were started: the team's own (`None`) and
+    /// each project of it, in any Tab.
+    pub fn starts_of_team(&self, team: &str) -> Vec<Option<String>> {
+        let mut starts: Vec<Option<String>> = Vec::new();
         for r in self.of_team(team) {
-            let s = Scope { team: r.team.clone(), project: r.project.clone() };
-            if !scopes.contains(&s) {
-                scopes.push(s);
+            if !starts.contains(&r.project) {
+                starts.push(r.project.clone());
             }
         }
-        scopes
+        starts
     }
 
-    /// The strip's folder changed from `old` to `new`: every record of the
-    /// strip that was started in `old` starts its next shell (Restart, or the
-    /// next launch) in `new`. A running shell does not move.
-    pub fn retarget(&mut self, scope: &Scope, old: Option<&Path>, new: Option<&Path>) {
+    /// The folder for Terminals started on (`team`, `project`) changed from
+    /// `old` to `new`: every record started there with `old` starts its next
+    /// shell (Restart, or the next launch) in `new`, whichever Tab it is in. A
+    /// live shell of an Open Terminal does not move.
+    pub fn retarget(&mut self, team: &str, project: Option<&str>, old: Option<&Path>, new: Option<&Path>) {
         for r in self.records.iter_mut() {
-            if r.team == scope.team && r.project == scope.project && r.cwd.as_deref() == old {
+            if r.team == team && r.project.as_deref() == project && r.cwd.as_deref() == old {
                 r.cwd = new.map(Path::to_path_buf);
                 self.changes.push(Change::Moved { key: r.key.clone(), cwd: r.cwd.clone() });
             }
+        }
+    }
+
+    /// Hand a Terminal to another Tab: it keeps its shell, name, folder and
+    /// start context. Returns whether it moved (false for an unknown id or
+    /// the Tab it is already in).
+    pub fn reassign(&mut self, id: TerminalId, tab: TabId) -> bool {
+        match self.records.iter_mut().find(|r| r.id == id && r.tab != tab) {
+            Some(r) => {
+                r.tab = tab;
+                self.changes.push(Change::Retabbed { key: r.key.clone(), tab_id: tab });
+                true
+            }
+            None => false,
         }
     }
 
@@ -216,27 +256,27 @@ mod tests {
     }
 
     #[test]
-    fn retargeting_moves_only_the_strips_records_that_followed_the_old_folder() {
+    fn retargeting_moves_only_the_records_that_followed_the_old_folder() {
         let mut r = Roster::default();
         let a = Scope::team("a");
         r.add(id(1), &a, None);
         r.add(id(2), &a, Some("/elsewhere".into()));
         r.add(id(3), &Scope::project("a", "p"), None);
         r.take_changes();
-        r.retarget(&a, None, Some(Path::new("/work")));
+        r.retarget("a", None, None, Some(Path::new("/work")));
         assert_eq!(r.get(id(1)).unwrap().cwd, Some("/work".into()));
         assert_eq!(r.get(id(2)).unwrap().cwd, Some("/elsewhere".into()));
-        assert_eq!(r.get(id(3)).unwrap().cwd, None, "another strip is untouched");
+        assert_eq!(r.get(id(3)).unwrap().cwd, None, "a project's folder is its own");
         let key = r.key_of(id(1)).unwrap();
         assert_eq!(r.take_changes(), vec![Change::Moved { key, cwd: Some("/work".into()) }]);
     }
 
     #[test]
-    fn names_count_up_per_team() {
+    fn names_count_up_per_tab() {
         let mut r = Roster::default();
         assert_eq!(r.add(id(1), &Scope::team("a"), None), "Terminal 1");
         assert_eq!(r.add(id(2), &Scope::team("a"), None), "Terminal 2");
-        assert_eq!(r.add(id(3), &Scope::team("b"), None), "Terminal 1");
+        assert_eq!(r.add(id(3), &Scope::new(Scope::tab_n(2), "b", None), None), "Terminal 1");
     }
 
     #[test]
@@ -313,6 +353,21 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_terminal_keeps_its_record_unstarted() {
+        let mut r = Roster::default();
+        r.add(id(1), &Scope::team("a"), Some("/tmp".into()));
+        r.rename(id(1), "api");
+        r.take_changes();
+        let new = r.stop(id(1)).unwrap();
+        assert!(r.get(id(1)).is_none());
+        let rec = r.unstarted(new).unwrap();
+        assert_eq!((rec.name.as_str(), rec.cwd.clone()), ("api", Some("/tmp".into())));
+        assert!(r.take_changes().is_empty(), "nothing is deleted from the store");
+        r.forget_tab(Scope::tab_n(1));
+        assert!(matches!(&r.take_changes()[..], [Change::Removed { .. }]));
+    }
+
+    #[test]
     fn a_restart_keeps_the_stored_record() {
         let mut r = Roster::default();
         r.add(id(1), &Scope::team("a"), None);
@@ -324,32 +379,76 @@ mod tests {
     }
 
     fn stored(key: &str, team: &str, name: &str, cwd: Option<&str>) -> Stored {
-        Stored { key: key.into(), team_id: team.into(), project_id: None, name: name.into(), cwd: cwd.map(Into::into) }
+        Stored {
+            key: key.into(),
+            tab_id: Scope::tab_n(1),
+            team_id: team.into(),
+            project_id: None,
+            name: name.into(),
+            cwd: cwd.map(Into::into),
+        }
+    }
+
+    fn in_tab(n: u128, team: &str, project: Option<&str>) -> Scope {
+        Scope::new(Scope::tab_n(n), team, project.map(Into::into))
     }
 
     #[test]
-    fn a_project_strip_is_apart_from_its_teams_but_both_count_for_the_team() {
+    fn a_tabs_terminals_are_its_own_whatever_team_or_project_they_started_on() {
         let mut r = Roster::default();
-        let team = Scope::team("a");
-        let proj = Scope::project("a", "p");
-        assert_eq!(r.add(id(1), &team, None), "Terminal 1");
-        assert_eq!(r.add(id(2), &proj, None), "Terminal 1");
-        assert_eq!(r.add(id(3), &Scope::project("a", "q"), None), "Terminal 1");
-        assert_eq!(r.ids_of_scope(&team), vec![id(1)]);
-        assert_eq!(r.ids_of_scope(&proj), vec![id(2)]);
-        assert_eq!(r.ids_of_team("a"), vec![id(1), id(2), id(3)]);
+        let tab1 = Scope::tab_n(1);
+        let tab2 = Scope::tab_n(2);
+        assert_eq!(r.add(id(1), &in_tab(1, "a", None), None), "Terminal 1");
+        assert_eq!(r.add(id(2), &in_tab(1, "a", Some("p")), None), "Terminal 2");
+        assert_eq!(r.add(id(3), &in_tab(1, "b", None), None), "Terminal 3");
+        assert_eq!(r.add(id(4), &in_tab(2, "a", None), None), "Terminal 1", "names count up per Tab");
+        assert_eq!(r.ids_of_tab(tab1), vec![id(1), id(2), id(3)]);
+        assert_eq!(r.ids_of_tab(tab2), vec![id(4)]);
         match &r.take_changes()[1] {
-            Change::Added(s) => assert_eq!(s.project_id.as_deref(), Some("p")),
+            Change::Added(s) => {
+                assert_eq!((s.tab_id, s.team_id.as_str(), s.project_id.as_deref()), (tab1, "a", Some("p")));
+            }
             other => panic!("unexpected change {other:?}"),
         }
     }
 
     #[test]
-    fn a_restored_project_record_goes_back_in_its_projects_strip() {
+    fn a_restored_record_goes_back_in_its_tab() {
         let mut r = Roster::default();
-        r.restore(vec![Stored { project_id: Some("p".into()), ..stored("k1", "a", "api", None) }]);
-        assert_eq!(r.of_scope(&Scope::project("a", "p")).count(), 1);
-        assert_eq!(r.of_scope(&Scope::team("a")).count(), 0);
+        r.restore(vec![
+            Stored { tab_id: Scope::tab_n(5), project_id: Some("p".into()), ..stored("k1", "a", "api", None) },
+            stored("k2", "a", "other", None),
+        ]);
+        assert_eq!(r.ids_of_tab(Scope::tab_n(5)).len(), 1);
+        assert_eq!(r.of_tab(Scope::tab_n(1)).next().unwrap().name, "other");
+    }
+
+    #[test]
+    fn a_terminal_keeps_where_it_started_as_the_folder_for_that_place_changes() {
+        let mut r = Roster::default();
+        r.add(id(1), &in_tab(1, "a", None), None);
+        r.add(id(2), &in_tab(2, "a", None), None);
+        r.add(id(3), &in_tab(1, "a", Some("p")), None);
+        assert_eq!(r.starts_of_team("a"), vec![None, Some("p".to_string())]);
+        r.take_changes();
+        r.retarget("a", None, None, Some(Path::new("/work")));
+        assert_eq!(r.get(id(1)).unwrap().cwd, Some("/work".into()));
+        assert_eq!(r.get(id(2)).unwrap().cwd, Some("/work".into()), "whichever Tab it is in");
+        assert_eq!(r.get(id(3)).unwrap().cwd, None, "another place is untouched");
+    }
+
+    #[test]
+    fn reassigning_keeps_the_record_and_reports_the_new_tab() {
+        let mut r = Roster::default();
+        r.add(id(1), &in_tab(1, "a", None), Some("/w".into()));
+        r.take_changes();
+        assert!(r.reassign(id(1), Scope::tab_n(2)));
+        assert!(!r.reassign(id(1), Scope::tab_n(2)), "already there");
+        assert!(!r.reassign(id(9), Scope::tab_n(2)), "unknown");
+        let rec = r.get(id(1)).unwrap();
+        assert_eq!((rec.tab, rec.cwd.clone(), rec.shell), (Scope::tab_n(2), Some("/w".into()), true));
+        let key = rec.key.clone();
+        assert_eq!(r.take_changes(), vec![Change::Retabbed { key, tab_id: Scope::tab_n(2) }]);
     }
 
     #[test]

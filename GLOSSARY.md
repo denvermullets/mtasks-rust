@@ -29,7 +29,7 @@ An open Saved view whose display or filters the user has changed but not yet wri
 _Avoid_: Dirty view, unsaved view
 
 **Tab**:
-An open place in the main area: a team, a project, or a cross-team page such as My Issues, Inbox or a Dashboard. Each team, project or page has at most one tab, and moving around inside a team stays in its tab. At least one tab is always open.
+An open place in the main area, with its own Terminals and a current page: a team's page, a project, or a cross-team page such as My Issues, Inbox or a Dashboard. All navigation happens in the active tab, to another team included; a new tab opens only when the user asks for one, and several tabs can be on the same page. At least one tab is always open (ADR 0004).
 _Avoid_: Workspace, window, session
 
 **Home page**:
@@ -130,11 +130,11 @@ _Avoid_: Disabled, inactive, stopped
 ### Terminals
 
 **Terminal**:
-An interactive shell session that runs only on this device, and whose contents never reach the server. It belongs to a team, in that team's own strip or in one of its projects' strips: one started on a project (in the project's tab, or on its page in a team tab) stays with that project. A project's tab shows only that project's Terminals, and a team tab shows the team's own, or a project's while that project's page is open (ADR 0003).
+An interactive shell session that runs only on this device, and whose contents never reach the server. It belongs to the tab it was started in and stays with that tab wherever the tab goes, until it is moved to another tab or closed (ADR 0004).
 _Avoid_: Console, shell, agent session
 
 **Open**:
-The state of a Terminal whose shell is still alive, even if it's sitting at a prompt. A team's sidebar row counts its open Terminals, its projects' included.
+The state of a Terminal whose shell is still alive, even if it's sitting at a prompt. A tab counts its open Terminals.
 _Avoid_: Running, active
 
 **Busy**:
@@ -142,7 +142,7 @@ The state of an open Terminal with a program other than the shell in the foregro
 _Avoid_: Running, active
 
 **Stopped**:
-The state of a Terminal that isn't Open: its shell has exited, or it was restored on launch and hasn't started yet. It stays in its strip and keeps its name and working directory. A restored Terminal starts when a pane first shows it, and Restart starts a new shell in an exited one.
+The state of a Terminal that isn't Open: its shell has exited, or it was restored on launch and hasn't started yet. It stays in its tab and keeps its name and working directory. A restored Terminal starts when a pane first shows it, and Restart starts a new shell in an exited one.
 _Avoid_: Closed (closing removes the Terminal), Dead (a Rust-side failure of the Terminal itself), Not started (only one way to be stopped)
 
 ### Updates

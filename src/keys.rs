@@ -19,6 +19,13 @@ pub fn handle_key_press(
             Key::Named(keyboard::key::Named::ArrowUp) if palette_open => {
                 Some(Message::PaletteMove(-1))
             }
+            // Cmd+T in the palette opens the highlighted result in a new Tab
+            // (and is not the global Cmd+T, which would add a second one).
+            Key::Character(ref c)
+                if palette_open && modifiers.command() && !modifiers.shift() && c.eq_ignore_ascii_case("t") =>
+            {
+                Some(Message::PaletteOpenInNewTab)
+            }
             _ => None,
         };
     }
@@ -34,6 +41,7 @@ pub fn handle_key_press(
             "f" | "F" if modifiers.command() => Some(Message::FocusSearch),
             "k" if modifiers.command() => Some(Message::OpenCommandPalette),
             "w" if modifiers.command() => Some(Message::Tab(TabMessage::CloseActive)),
+            "t" if modifiers.command() && !modifiers.shift() => Some(Message::Tab(TabMessage::New)),
             "t" | "T" if modifiers.command() && modifiers.shift() => {
                 Some(Message::Tab(TabMessage::ReopenClosed))
             }
@@ -257,6 +265,21 @@ pub fn handle_lightbox_key(key: &Key, modifiers: Modifiers) -> Option<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cmd_t_in_the_palette_opens_the_result_in_a_new_tab() {
+        let t = || Key::Character("t".into());
+        assert!(matches!(
+            handle_key_press(t(), Modifiers::COMMAND, true, true, true),
+            Some(Message::PaletteOpenInNewTab)
+        ));
+        // In other modals it does nothing; outside modals it is the global new Tab.
+        assert!(handle_key_press(t(), Modifiers::COMMAND, true, false, true).is_none());
+        assert!(matches!(
+            handle_key_press(t(), Modifiers::COMMAND, false, false, true),
+            Some(Message::Tab(TabMessage::New))
+        ));
+    }
 
     #[test]
     fn cmd_b_toggles_the_sidebar() {
@@ -605,6 +628,15 @@ mod tests {
             ));
         }
         assert!(handle_key_press(Key::Named(Named::ArrowRight), mods, true, false, false).is_none());
+    }
+
+    #[test]
+    fn cmd_t_opens_a_new_tab() {
+        assert!(matches!(
+            press_with("t", Modifiers::COMMAND, false),
+            Some(Message::Tab(TabMessage::New))
+        ));
+        assert!(press_with("t", Modifiers::COMMAND, true).is_none());
     }
 
     #[test]

@@ -62,6 +62,21 @@ pub enum PaletteNav {
 }
 
 impl PaletteNav {
+    /// Whether choosing this row goes to a page, which "Open in new Tab"
+    /// (Cmd+T, Cmd+click) can open in a Tab of its own. Commands and
+    /// focusing an open Tab don't.
+    pub fn opens_page(&self) -> bool {
+        matches!(
+            self,
+            PaletteNav::View(_)
+                | PaletteNav::Team { .. }
+                | PaletteNav::Issue(_)
+                | PaletteNav::Project { .. }
+                | PaletteNav::SavedView(_)
+                | PaletteNav::Dashboard(_)
+        )
+    }
+
     /// The kind label shown on a row, so rows can be scanned by kind.
     pub fn label(&self) -> &'static str {
         match self {

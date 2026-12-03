@@ -958,6 +958,104 @@ const MIGRATIONS: &[Migration] = &[
             ALTER TABLE panel_states ADD COLUMN splits TEXT;
         ",
     },
+    Migration {
+        version: 46,
+        name: "stable_tab_ids",
+        up: "
+            -- A Tab has its own id (ADR 0004), so two Tabs can be on the same
+            -- page. Existing rows get one each: 32 hex digits, which is a UUID
+            -- without hyphens and reads back as one.
+            ALTER TABLE open_tabs ADD COLUMN tab_id TEXT;
+            UPDATE open_tabs SET tab_id = lower(hex(randomblob(16)));
+            CREATE UNIQUE INDEX idx_open_tabs_tab_id ON open_tabs(tab_id);
+            -- panel_states follows: one row per Tab id, '' for the implicit
+            -- panel saved before Tabs had their own. A panel whose Tab isn't
+            -- open is dropped; nothing could read it back.
+            CREATE TABLE panel_states_v2 (
+                tab_id TEXT PRIMARY KEY,
+                visible INTEGER NOT NULL,
+                height REAL,
+                layout TEXT NOT NULL,
+                panes TEXT NOT NULL,
+                focused_pane INTEGER NOT NULL,
+                splits TEXT
+            );
+            INSERT OR IGNORE INTO panel_states_v2
+                (tab_id, visible, height, layout, panes, focused_pane, splits)
+            SELECT o.tab_id, p.visible, p.height, p.layout, p.panes, p.focused_pane, p.splits
+            FROM panel_states p
+            JOIN open_tabs o ON o.kind = p.tab_kind AND COALESCE(o.ref_id, '') = p.tab_ref;
+            INSERT OR IGNORE INTO panel_states_v2
+                (tab_id, visible, height, layout, panes, focused_pane, splits)
+            SELECT '', visible, height, layout, panes, focused_pane, splits
+            FROM panel_states WHERE tab_kind = 'implicit';
+            DROP TABLE panel_states;
+            ALTER TABLE panel_states_v2 RENAME TO panel_states;
+        ",
+    },
+    Migration {
+        version: 47,
+        name: "terminal_records_tab",
+        up: "
+            -- A Terminal belongs to the Tab it was started in (ADR 0004), not to a
+            -- team or project. team_id and project_id stay as where it started;
+            -- the team foreign key goes, since removing a team no longer removes
+            -- its Terminals (their Tab moves to Home and keeps them).
+            CREATE TABLE terminal_records_v2 (
+                id TEXT PRIMARY KEY,
+                team_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                cwd TEXT,
+                position INTEGER NOT NULL,
+                project_id TEXT,
+                tab_id TEXT NOT NULL DEFAULT ''
+            );
+            -- Each record goes to the open Tab for its project, else the open
+            -- Tab for its team. A project Tab is a 'project' row until JRST-560
+            -- folds that kind away.
+            INSERT INTO terminal_records_v2 (id, team_id, name, cwd, position, project_id, tab_id)
+            SELECT r.id, r.team_id, r.name, r.cwd, r.position, r.project_id,
+                   COALESCE(
+                       (SELECT o.tab_id FROM open_tabs o
+                         WHERE o.kind = 'project' AND o.ref_id = r.project_id
+                         ORDER BY o.position LIMIT 1),
+                       (SELECT o.tab_id FROM open_tabs o
+                         WHERE o.kind = 'team' AND o.ref_id = r.team_id
+                         ORDER BY o.position LIMIT 1),
+                       ''
+                   )
+            FROM terminal_records r;
+            -- Any left over get a new Tab opened on their project, else their
+            -- team: one per page, at the end of the bar, not active.
+            CREATE TEMP TABLE new_terminal_tabs (
+                n INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                ref_id TEXT NOT NULL,
+                tab_id TEXT NOT NULL
+            );
+            INSERT INTO new_terminal_tabs (kind, ref_id, tab_id)
+            SELECT kind, ref_id, lower(hex(randomblob(16))) FROM (
+                SELECT DISTINCT
+                       CASE WHEN project_id IS NULL THEN 'team' ELSE 'project' END AS kind,
+                       COALESCE(project_id, team_id) AS ref_id
+                FROM terminal_records_v2 WHERE tab_id = ''
+                ORDER BY 1, 2
+            );
+            INSERT INTO open_tabs (position, kind, ref_id, is_active, tab_id)
+            SELECT (SELECT COALESCE(MAX(position) + 1, 0) FROM open_tabs) + n - 1,
+                   kind, ref_id, 0, tab_id
+            FROM new_terminal_tabs;
+            UPDATE terminal_records_v2 SET tab_id = (
+                SELECT n.tab_id FROM new_terminal_tabs n
+                WHERE n.kind = CASE WHEN terminal_records_v2.project_id IS NULL THEN 'team' ELSE 'project' END
+                  AND n.ref_id = COALESCE(terminal_records_v2.project_id, terminal_records_v2.team_id)
+            ) WHERE tab_id = '';
+            DROP TABLE new_terminal_tabs;
+            DROP TABLE terminal_records;
+            ALTER TABLE terminal_records_v2 RENAME TO terminal_records;
+            CREATE INDEX idx_terminal_records_tab ON terminal_records(tab_id, position);
+        ",
+    },
 ];
 
 /// Migrations that rebuild a table other tables reference. They must run with
@@ -1608,6 +1706,107 @@ mod tests {
         assert!(table_exists(&conn, "panel_states"));
         let teams: i64 = conn.query_row("SELECT COUNT(*) FROM teams", [], |r| r.get(0)).unwrap();
         assert_eq!(teams, 1);
+    }
+
+    #[test]
+    fn upgrade_from_v45_gives_each_open_tab_an_id_and_moves_panels_onto_them() {
+        let conn = open_mem();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
+        )
+        .unwrap();
+        for m in MIGRATIONS.iter().filter(|m| m.version < 46) {
+            conn.execute_batch(m.up).unwrap();
+            conn.execute("INSERT INTO schema_migrations VALUES (?1, 'x')", rusqlite::params![m.version]).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO open_tabs (position, kind, ref_id, is_active) VALUES
+               (0, 'team', 't1', 1), (1, 'inbox', NULL, 0);
+             INSERT INTO panel_states (tab_kind, tab_ref, visible, layout, panes, focused_pane)
+               VALUES ('team', 't1', 1, 'grid', '[]', 0),
+                      ('team', 'closed', 1, 'single', '[]', 0),
+                      ('implicit', '', 0, 'columns', '[]', 0);",
+        )
+        .unwrap();
+
+        run(&conn).unwrap();
+
+        let ids: Vec<String> = conn
+            .prepare("SELECT tab_id FROM open_tabs ORDER BY position")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_>>()
+            .unwrap();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+        assert!(ids.iter().all(|id| id.len() == 32));
+        let layout_of = |id: &str| -> Option<String> {
+            conn.query_row("SELECT layout FROM panel_states WHERE tab_id = ?1", [id], |r| r.get(0)).ok()
+        };
+        assert_eq!(layout_of(&ids[0]).as_deref(), Some("grid"));
+        assert_eq!(layout_of("").as_deref(), Some("columns"));
+        let rows: i64 = conn.query_row("SELECT COUNT(*) FROM panel_states", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 2, "the panel of a Tab that isn't open is dropped");
+    }
+
+    #[test]
+    fn upgrade_from_v46_puts_each_terminal_record_in_the_tab_for_its_project_else_its_team_else_a_new_one() {
+        let conn = open_mem();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
+        )
+        .unwrap();
+        for m in MIGRATIONS.iter().filter(|m| m.version < 47) {
+            conn.execute_batch(m.up).unwrap();
+            conn.execute("INSERT INTO schema_migrations VALUES (?1, 'x')", rusqlite::params![m.version]).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO teams (id, name, identifier, created_at, updated_at) VALUES
+               ('t1', 'T1', 'T1', 'x', 'x'), ('t2', 'T2', 'T2', 'x', 'x'), ('t3', 'T3', 'T3', 'x', 'x');
+             INSERT INTO open_tabs (position, kind, ref_id, is_active, tab_id) VALUES
+               (0, 'team', 't1', 1, 'tab-team-1'), (1, 'project', 'p1', 0, 'tab-project-1'),
+               (2, 'team', 't2', 0, 'tab-team-2');
+             INSERT INTO terminal_records (id, team_id, name, cwd, position, project_id) VALUES
+               ('r-team', 't1', 'a', NULL, 0, NULL),
+               ('r-project', 't1', 'b', NULL, 1, 'p1'),
+               ('r-project-no-tab-team-has', 't2', 'c', '/w', 2, 'p9'),
+               ('r-new-team', 't3', 'd', NULL, 3, NULL),
+               ('r-new-team-2', 't3', 'e', NULL, 4, NULL),
+               ('r-new-project', 't3', 'f', NULL, 5, 'p7');",
+        )
+        .unwrap();
+
+        run(&conn).unwrap();
+
+        let tab_of = |key: &str| -> String {
+            conn.query_row("SELECT tab_id FROM terminal_records WHERE id = ?1", [key], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(tab_of("r-team"), "tab-team-1");
+        assert_eq!(tab_of("r-project"), "tab-project-1");
+        assert_eq!(tab_of("r-project-no-tab-team-has"), "tab-team-2");
+        assert_eq!(tab_of("r-new-team"), tab_of("r-new-team-2"), "records for one page share the new Tab");
+        assert_ne!(tab_of("r-new-team"), tab_of("r-new-project"));
+        let new_tab = |tab: &str| -> (String, Option<String>, i64) {
+            conn.query_row(
+                "SELECT kind, ref_id, is_active FROM open_tabs WHERE tab_id = ?1",
+                [tab],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(new_tab(&tab_of("r-new-team")), ("team".into(), Some("t3".into()), 0));
+        assert_eq!(new_tab(&tab_of("r-new-project")), ("project".into(), Some("p7".into()), 0));
+        let tabs: i64 = conn.query_row("SELECT COUNT(*) FROM open_tabs", [], |r| r.get(0)).unwrap();
+        assert_eq!(tabs, 5, "two Tabs were opened");
+        // Every other column survives, and a record no longer goes with its team.
+        let cwd: Option<String> = conn
+            .query_row("SELECT cwd FROM terminal_records WHERE id = 'r-project-no-tab-team-has'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(cwd.as_deref(), Some("/w"));
+        conn.execute("DELETE FROM teams WHERE id = 't3'", []).unwrap();
+        let left: i64 = conn.query_row("SELECT COUNT(*) FROM terminal_records", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 6);
     }
 
     #[test]

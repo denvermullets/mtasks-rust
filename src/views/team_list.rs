@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use iced::widget::{button, column, container, row, Column};
 use crate::views::text;
-use iced::{Border, Element, Length, Theme};
+use iced::{Border, Color, Element, Length, Theme};
 
 use crate::app::{Message, TeamWebSection, View};
 use crate::db::dashboards::Dashboard;
@@ -12,7 +12,9 @@ use crate::db::sidebar_layout::StoredSidebar;
 use crate::db::saved_views::SavedView;
 use crate::fonts;
 use crate::sidebar_layout::{sidebar_layout, SectionKind};
-use crate::theme as t;
+use crate::theme::{self as t, radius, space, type_scale};
+use crate::views::context_menu::context_menu;
+use crate::views::new_tab_menu::with_new_tab_menu;
 use crate::views::truncated::truncated;
 
 /// Everything the sidebar reads, bundled so `view` takes one argument.
@@ -32,29 +34,8 @@ pub struct SidebarState<'a> {
     pub dashboards: &'a [Dashboard],
     /// Local id of the open dashboard (`View::Dashboard`), highlighted in its row.
     pub open_dashboard_id: Option<&'a str>,
-    /// Open Terminals per team id (JRST-407); teams at zero are absent.
-    pub open_terminals: HashMap<String, usize>,
-    /// What a team's Terminals wait on the person for, per team id; teams
-    /// with nothing waiting are absent.
-    pub terminal_needs: HashMap<String, crate::terminal::Need>,
     /// Stored sidebar groups and team order; `None` keeps the single list.
     pub sidebar: Option<&'a StoredSidebar>,
-}
-
-/// What a row shows for its team's open Terminals: nothing at zero, else the
-/// ⌨ glyph (in the symbol font) and the count (in the UI font), and a dot
-/// while one of them waits on the person.
-fn open_terminals_badge<'a>(count: usize, need: Option<crate::terminal::Need>) -> Option<Element<'a, Message>> {
-    (count > 0).then(|| {
-        row![
-            text("\u{2328}").size(11).font(fonts::SYMBOL).color(t::text_muted()),
-            text(count.to_string()).size(11).color(t::text_muted()),
-        ]
-        .push(need.map(crate::views::terminal_panel::attention_dot))
-        .spacing(4)
-        .align_y(iced::Alignment::Center)
-        .into()
-    })
 }
 
 pub fn view<'a>(state: SidebarState<'a>) -> Element<'a, Message> {
@@ -69,8 +50,6 @@ pub fn view<'a>(state: SidebarState<'a>) -> Element<'a, Message> {
         read_only,
         saved_views,
         open_view_id,
-        open_terminals,
-        terminal_needs,
         home,
         dashboards,
         open_dashboard_id,
@@ -82,7 +61,7 @@ pub fn view<'a>(state: SidebarState<'a>) -> Element<'a, Message> {
     col = col.push(
         row![]
             .align_y(iced::Alignment::Center)
-            .push(section_header("WORKSPACE"))
+            .push(section_header("Workspace"))
             .push(iced::widget::space::horizontal())
             .push(sidebar_toggle(false, false)),
     );
@@ -100,7 +79,7 @@ pub fn view<'a>(state: SidebarState<'a>) -> Element<'a, Message> {
     col = col.push(
         row![]
             .align_y(iced::Alignment::Center)
-            .push(section_header("DASHBOARDS"))
+            .push(section_header("Dashboards"))
             .push(iced::widget::space::horizontal())
             .push(
                 button(text("+").size(14).color(t::text_muted()))
@@ -143,7 +122,7 @@ pub fn view<'a>(state: SidebarState<'a>) -> Element<'a, Message> {
     }
 
     // Teams: the stored layout's sections (groups, owned, joined, archived),
-    // or one "YOUR TEAMS" list when no layout is stored. The archived toggle
+    // or one "Your teams" list when no layout is stored. The archived toggle
     // only appears once there's something archived to reveal, on the first
     // section header.
     let has_archived = teams.iter().any(|t| t.archived_at.is_some());
@@ -155,28 +134,35 @@ pub fn view<'a>(state: SidebarState<'a>) -> Element<'a, Message> {
         team_menu_open,
         saved_views,
         open_view_id,
-        open_terminals: &open_terminals,
-        terminal_needs: &terminal_needs,
         home,
         read_only,
     };
     let layout = sidebar_layout(teams, sidebar, show_archived);
+    let mut prev_collapsed_group = false;
     for section in &layout.sections {
         let toggle = std::mem::take(&mut archived_toggle)
             .then(|| archived_toggle_button(show_archived));
         // Breathing room between sections, like the web's `p-2 mt-1` blocks.
-        col = col.push(iced::widget::space::vertical().height(SECTION_GAP));
+        // A run of collapsed groups stacks tight: their headers' own padding
+        // is enough to separate them.
+        let is_group = matches!(section.kind, SectionKind::Group { .. });
+        if !(prev_collapsed_group && is_group) {
+            col = col.push(iced::widget::space::vertical().height(SECTION_GAP));
+        }
         let collapsed = match &section.kind {
             SectionKind::Group { id, name, collapsed } => {
-                col = col.push(group_header(id, name, *collapsed, toggle));
+                let tight = prev_collapsed_group;
+                col = col.push(group_header(id, name, *collapsed, tight, toggle));
+                prev_collapsed_group = *collapsed;
                 *collapsed
             }
             kind => {
+                prev_collapsed_group = false;
                 let label = match kind {
-                    SectionKind::Owned => "TEAMS YOU OWN",
-                    SectionKind::Joined => "TEAMS YOU'VE JOINED",
-                    SectionKind::Archived => "ARCHIVED",
-                    _ => "YOUR TEAMS",
+                    SectionKind::Owned => "Teams you own",
+                    SectionKind::Joined => "Teams you've joined",
+                    SectionKind::Archived => "Archived",
+                    _ => "Your teams",
                 };
                 col = col.push(
                     row![]
@@ -221,15 +207,13 @@ pub fn view<'a>(state: SidebarState<'a>) -> Element<'a, Message> {
 const SECTION_GAP: f32 = 12.0;
 
 /// Per-row inputs shared by every team in the sidebar.
-struct RowCtx<'a, 'b> {
+struct RowCtx<'a> {
     selected_team_id: Option<&'a str>,
     expanded_teams: &'a HashSet<String>,
     current_view: &'a View,
     team_menu_open: Option<&'a str>,
     saved_views: &'a HashMap<String, Vec<SavedView>>,
     open_view_id: Option<&'a str>,
-    open_terminals: &'b HashMap<String, usize>,
-    terminal_needs: &'b HashMap<String, crate::terminal::Need>,
     home: Option<&'a HomePage>,
     read_only: bool,
 }
@@ -238,7 +222,7 @@ struct RowCtx<'a, 'b> {
 fn team_block<'a>(
     mut col: Column<'a, Message>,
     team: &'a Team,
-    ctx: &RowCtx<'a, '_>,
+    ctx: &RowCtx<'a>,
 ) -> Column<'a, Message> {
     let RowCtx {
         selected_team_id,
@@ -247,191 +231,343 @@ fn team_block<'a>(
         team_menu_open,
         saved_views,
         open_view_id,
-        open_terminals,
-        terminal_needs,
         home,
         read_only,
     } = *ctx;
 
-        let is_archived = team.archived_at.is_some();
-        let is_selected = selected_team_id == Some(team.id.as_str());
-        let is_expanded = expanded_teams.contains(&team.id);
+    let is_selected = selected_team_id == Some(team.id.as_str());
+    let is_expanded = expanded_teams.contains(&team.id);
 
-        // Collapsible team header (chevron + identifier badge + name).
-        let chevron = text(if is_expanded {
-            "\u{25BE}" // ▾
-        } else {
-            "\u{25B8}" // ▸
-        })
-        .size(10)
-        .font(fonts::SYMBOL)
-        .color(t::text_muted());
+    // Header: colored tile, name, then the chevron right after the name
+    // (Linear's `Design agency ▾`); admin and Terminal badges at the right.
+    // The chevron alone collapses or expands; the rest of the row expands the
+    // team and focuses (or opens) its Tab.
+    let chevron = button(
+        text(if is_expanded { "\u{25BE}" } else { "\u{25B8}" }) // ▾ / ▸
+            .size(9)
+            .font(fonts::SYMBOL)
+            .color(t::text_muted()),
+    )
+    .on_press(Message::ToggleTeamExpanded(team.id.clone()))
+    .padding([2, 4])
+    .style(bare_button_style);
 
-        let identifier_badge = container(text(&team.identifier).size(11).color(if is_selected {
-            t::accent()
-        } else {
-            t::text_muted()
-        }))
-        .padding([2, 4]);
+    let name_color = if is_selected { t::text_strong() } else { t::text_primary() };
+    // The name stays on one line and truncates to whatever width the other
+    // items leave (web `truncate`), keeping room for the chevron after it, so
+    // every team row is the same height and a long name never pushes the
+    // badges out.
+    let name_and_chevron = container(
+        row![truncated(team.name.clone(), 14.0, name_color).reserve(CHEVRON_RESERVE), chevron]
+            .spacing(2)
+            .align_y(iced::Alignment::Center),
+    )
+    .width(Length::Fill);
 
-        let name_color = if is_selected { t::text_primary() } else { t::text_secondary() };
-        // The name stays on one line and truncates to whatever width the
-        // other items leave (web `truncate`), so every team row is the same
-        // height and a long name never pushes the badges out.
-        let show_admin = team.shows_admin_badge();
-        let name_text: Element<'a, Message> =
-            container(truncated(team.name.clone(), 14.0, name_color)).width(Length::Fill).into();
+    let header_content = row![]
+        .spacing(TILE_GAP)
+        .align_y(iced::Alignment::Center)
+        .push(team_tile(team, is_home_team(home, team)))
+        .push(name_and_chevron)
+        .push(team.shows_admin_badge().then(admin_badge));
 
-        let header_content = row![]
-            .spacing(8)
-            .align_y(iced::Alignment::Center)
-            .push(identifier_badge)
-            .push(name_text)
-            .push(show_admin.then(admin_badge))
-            .push(is_home_team(home, team).then(home_marker))
-            .push(is_archived.then(|| text("archived").size(10).color(t::text_muted())))
-            .push(open_terminals_badge(
-                open_terminals.get(&team.id).copied().unwrap_or(0),
-                terminal_needs.get(&team.id).copied(),
-            ));
+    let header_button = button(header_content)
+        .on_press(Message::SelectTeamRow(team.id.clone()))
+        .padding(iced::Padding { top: 7.0, right: 14.0, bottom: 7.0, left: ROW_PAD })
+        .width(Length::Fill)
+        .style(plain_row_style);
+    let header_button =
+        with_new_tab_menu(header_button, crate::app::NewTabTarget::Team(team.id.clone()));
 
-        // The chevron alone collapses or expands; the rest of the row expands
-        // the team and focuses (or opens) its Tab.
-        let chevron_button = button(chevron)
-            .on_press(Message::ToggleTeamExpanded(team.id.clone()))
-            .padding(iced::Padding { top: 8.0, right: 4.0, bottom: 8.0, left: 14.0 })
-            .style(plain_row_style);
-        let name_button = button(header_content)
-            .on_press(Message::SelectTeamRow(team.id.clone()))
-            .padding(iced::Padding { top: 8.0, right: 14.0, bottom: 8.0, left: 4.0 })
-            .width(Length::Fill)
-            .style(plain_row_style);
-        let header_button = row![chevron_button, name_button].align_y(iced::Alignment::Center);
-
-        // The kebab only shows on the expanded team header (iced 0.13 has no
-        // cheap hover state for a sidebar row).
-        let menu_open = team_menu_open == Some(team.id.as_str());
-        if is_expanded {
-            col = col.push(
-                row![]
-                    .align_y(iced::Alignment::Center)
-                    .push(header_button)
-                    .push(
-                        button(text("\u{22EF}").size(14).font(fonts::SYMBOL).color(if menu_open {
-                            t::text_primary()
-                        } else {
-                            t::text_muted()
-                        }))
-                        .on_press(Message::ToggleTeamMenu(team.id.clone()))
-                        .padding([6, 10])
-                        .style(plain_row_style),
-                    ),
-            );
-        } else {
-            col = col.push(header_button);
-        }
-
-        // Team menu. Members is read from the local mirror; settings and lanes
-        // are Rails-managed (no API write endpoints), so they open the web app.
-        if is_expanded && menu_open {
-            let synced = team.remote_id.is_some();
-            let web_row = |label: &'a str, section: TeamWebSection| {
-                menu_row(
-                    label,
-                    synced.then(|| Message::OpenTeamWebSettings(team.id.clone(), section)),
-                )
-            };
-            let is_home = is_home_team(home, team);
-            let home_label = if is_home { "Home page \u{2713}" } else { "Set as home" };
-            let can_set_home = synced && !read_only && !is_home;
-            col = col
-                .push(menu_row(
-                    home_label,
-                    can_set_home.then(|| Message::SetTeamAsHome(team.id.clone())),
-                ))
-                .push(menu_row(
-                    "Members",
-                    Some(Message::OpenTeamMembers(team.id.clone())),
-                ))
-                .push(menu_row(
-                    "Import CSV",
-                    Some(Message::PickCsvImport(team.id.clone())),
-                ))
-                .push(web_row("Team settings \u{2197}", TeamWebSection::General))
-                .push(web_row("Lane management \u{2197}", TeamWebSection::Lanes));
-        }
-
-        // Sub-rows for the expanded team.
-        if is_expanded {
-            let sub_rows: [(&str, View); 4] = [
-                ("Issues", View::Board),
-                ("Projects", View::ProjectList),
-                ("Roadmap", View::Roadmap),
-                ("Recurring issues", View::RecurringIssues),
-            ];
-            for (label, view) in sub_rows {
-                let active =
-                    is_selected && sidebar_row_view(current_view) == Some(view.clone()) && open_view_id.is_none();
-                col = col.push(nav_row(
-                    label,
-                    active,
-                    Message::SelectTeamView(team.id.clone(), view),
-                    28,
-                ));
-            }
-            for sv in saved_views.get(&team.id).into_iter().flatten() {
-                let active = open_view_id == Some(sv.id.as_str());
-                let open_btn = button(
-                    row![text(&sv.name).size(13).color(if active {
+    // The kebab only shows on the expanded team header (iced 0.13 has no
+    // cheap hover state for a sidebar row).
+    let menu_open = team_menu_open == Some(team.id.as_str());
+    if is_expanded {
+        col = col.push(
+            row![]
+                .align_y(iced::Alignment::Center)
+                .push(header_button)
+                .push(
+                    button(text("\u{22EF}").size(14).font(fonts::SYMBOL).color(if menu_open {
                         t::text_primary()
                     } else {
-                        t::text_secondary()
-                    })]
-                    .spacing(6)
-                    .align_y(iced::Alignment::Center)
-                    .push(is_home_view(home, sv).then(home_marker)),
-                )
-                .on_press(Message::OpenSavedView(sv.id.clone()))
-                .padding([6, 28])
-                .width(Length::Fill)
-                .style(move |_theme: &Theme, _status| selected_row_style(active));
-                // Set-as-home needs a writable token and is a no-op on the
-                // current home; disabled (muted) otherwise.
-                let is_home = is_home_view(home, sv);
-                let home_btn = icon_btn(
-                    "\u{2302}",
-                    12,
-                    [6, 8],
-                    (!read_only && !is_home).then(|| Message::SetSavedViewAsHome(sv.id.clone())),
-                );
-                // Delete needs a writable token; disabled (muted) otherwise.
-                let delete_btn = icon_btn(
-                    "\u{2715}",
-                    11,
-                    [6, 8],
-                    (!read_only).then(|| Message::ConfirmDeleteSavedView(sv.id.clone())),
-                );
-                let rename_btn = icon_btn(
-                    "\u{270E}",
-                    11,
-                    [6, 4],
-                    (!read_only).then(|| Message::OpenRenameSavedView(sv.id.clone())),
-                );
-                col = col.push(
-                    row![open_btn, home_btn, rename_btn, delete_btn]
-                        .align_y(iced::Alignment::Center),
-                );
+                        t::text_muted()
+                    }))
+                    .on_press(Message::ToggleTeamMenu(team.id.clone()))
+                    .padding([6, 10])
+                    .style(plain_row_style),
+                ),
+        );
+    } else {
+        col = col.push(header_button);
+    }
+
+    if !is_expanded {
+        return col;
+    }
+
+    // Team menu. Members is read from the local mirror; settings and lanes
+    // are Rails-managed (no API write endpoints), so they open the web app.
+    if menu_open {
+        let synced = team.remote_id.is_some();
+        let web_row = |label: &'a str, section: TeamWebSection| {
+            menu_row(label, synced.then(|| Message::OpenTeamWebSettings(team.id.clone(), section)))
+        };
+        let is_home = is_home_team(home, team);
+        let home_label = if is_home { "Home page \u{2713}" } else { "Set as home" };
+        let can_set_home = synced && !read_only && !is_home;
+        col = col
+            .push(menu_row(home_label, can_set_home.then(|| Message::SetTeamAsHome(team.id.clone()))))
+            .push(menu_row("Members", Some(Message::OpenTeamMembers(team.id.clone()))))
+            .push(menu_row("Import CSV", Some(Message::PickCsvImport(team.id.clone()))))
+            .push(web_row("Team settings \u{2197}", TeamWebSection::General))
+            .push(web_row("Lane management \u{2197}", TeamWebSection::Lanes));
+    }
+
+    // Sub-rows, with the team's Saved views nested under Issues (Linear's
+    // Active / Backlog), all hanging off one guide line under the tile.
+    let mut subs = column![].spacing(0).width(Length::Fill);
+    let sub_rows: [(&'static str, &str, View); 4] = [
+        (ICON_ISSUES, "Issues", View::Board),
+        (crate::views::card_layout::ICON_PROJECT, "Projects", View::ProjectList),
+        (ICON_ROADMAP, "Roadmap", View::Roadmap),
+        (ICON_RECURRING, "Recurring issues", View::RecurringIssues),
+    ];
+    for (icon, label, view) in sub_rows {
+        let is_issues = view == View::Board;
+        let active =
+            is_selected && sidebar_row_view(current_view) == Some(view.clone()) && open_view_id.is_none();
+        let row = sub_row(icon, label, active, Message::SelectTeamView(team.id.clone(), view.clone()));
+        subs = subs.push(with_new_tab_menu(row, crate::app::NewTabTarget::TeamPage(team.id.clone(), view)));
+        if is_issues {
+            for sv in saved_views.get(&team.id).into_iter().flatten() {
+                subs = subs.push(saved_view_row(sv, open_view_id, home, read_only));
             }
         }
-    col
+    }
+    let guide = container(
+        container(iced::widget::Space::new().width(1).height(Length::Fill)).style(|_theme: &Theme| {
+            container::Style {
+                background: Some(iced::Background::Color(t::border())),
+                ..Default::default()
+            }
+        }),
+    )
+    .padding(iced::Padding { left: GUIDE_X, top: 2.0, bottom: 2.0, ..Default::default() })
+    .height(Length::Fill);
+    col = col.push(iced::widget::stack![subs, guide]);
+    // A little room under an expanded team, so each reads as its own block.
+    col.push(iced::widget::space::vertical().height(6))
+}
+
+/// Left padding of team header rows (the tile's left edge).
+const ROW_PAD: f32 = 14.0;
+/// Size of the team tile; wide enough for a 4-character identifier.
+const TILE_W: f32 = 30.0;
+const TILE_H: f32 = 18.0;
+/// Gap between the tile and the team name.
+const TILE_GAP: f32 = 8.0;
+/// Width kept after the name for the chevron (glyph, padding, spacing).
+const CHEVRON_RESERVE: f32 = 20.0;
+/// Sub-row icon size and the gap after it.
+const SUB_ICON: f32 = 14.0;
+const SUB_ICON_GAP: f32 = 8.0;
+/// Where sub-row icons start: their labels then line up with the team name.
+const SUB_PAD: f32 = ROW_PAD + TILE_W + TILE_GAP - SUB_ICON - SUB_ICON_GAP;
+/// Where nested rows (Saved views, team menu) start: under the sub-row labels.
+const NESTED_PAD: f32 = ROW_PAD + TILE_W + TILE_GAP + 8.0;
+/// The guide line's x: under the tile's left third, leaving a clear gap
+/// before the sub-row icons.
+const GUIDE_X: f32 = SUB_PAD - 9.0;
+
+/// Tile colors, picked per team by hashing its identifier, so a team keeps
+/// its color across launches and machines. The tile is a soft tint of the
+/// hue over the theme's menu background, labelled in the hue (see `t::tint`).
+const TILE_COLORS: [Color; 10] = [
+    hex(0x6366f1), // indigo
+    hex(0x0ea5e9), // sky
+    hex(0x14b8a6), // teal
+    hex(0x22c55e), // green
+    hex(0x84cc16), // lime
+    hex(0xeab308), // yellow
+    hex(0xf97316), // orange
+    hex(0xef4444), // red
+    hex(0xec4899), // pink
+    hex(0xa855f7), // purple
+];
+
+const fn hex(rgb: u32) -> Color {
+    Color::from_rgb(
+        ((rgb >> 16) & 0xff) as f32 / 255.0,
+        ((rgb >> 8) & 0xff) as f32 / 255.0,
+        (rgb & 0xff) as f32 / 255.0,
+    )
+}
+
+/// The tile color index for an identifier (FNV-1a, so it is stable).
+fn tile_color_index(identifier: &str) -> usize {
+    let hash = identifier
+        .bytes()
+        .fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    hash as usize % TILE_COLORS.len()
+}
+
+/// The team's colored identifier tile. An archived team's tile is greyed
+/// out; the Home page team's carries an accent dot on its corner.
+fn team_tile<'a>(team: &Team, is_home: bool) -> Element<'a, Message> {
+    let archived = team.archived_at.is_some();
+    let (fill, label_color) = if archived {
+        (t::border(), t::text_muted())
+    } else {
+        t::tint(TILE_COLORS[tile_color_index(&team.identifier)])
+    };
+    let tile = container(
+        text(team.identifier.clone())
+            .size(9)
+            .font(fonts::bold(fonts::active()))
+            .color(label_color),
+    )
+    .width(Length::Fixed(TILE_W))
+    .height(Length::Fixed(TILE_H))
+    .align_x(iced::alignment::Horizontal::Center)
+    .align_y(iced::alignment::Vertical::Center)
+    .style(move |_theme: &Theme| container::Style {
+        background: Some(iced::Background::Color(fill)),
+        border: Border { radius: 4.0.into(), ..Default::default() },
+        ..Default::default()
+    });
+    if !is_home {
+        return tile.into();
+    }
+    let dot = container(iced::widget::Space::new().width(HOME_DOT).height(HOME_DOT)).style(|_theme: &Theme| {
+        container::Style {
+            background: Some(iced::Background::Color(t::accent())),
+            border: Border { color: t::bg_menu(), width: 1.5, radius: (HOME_DOT / 2.0).into() },
+            ..Default::default()
+        }
+    });
+    let corner = container(dot)
+        .width(Length::Fixed(TILE_W + 3.0))
+        .height(Length::Fixed(TILE_H))
+        .align_x(iced::alignment::Horizontal::Right)
+        .align_y(iced::alignment::Vertical::Top);
+    iced::widget::stack![tile, corner].into()
+}
+
+/// Diameter of the Home page dot on a team tile.
+const HOME_DOT: f32 = 8.0;
+
+/// A team sub-row: muted icon, then the label (aligned with the team name).
+fn sub_row<'a>(icon: &'static str, label: &'a str, active: bool, on_press: Message) -> Element<'a, Message> {
+    let color = if active { t::text_primary() } else { t::text_secondary() };
+    button(
+        row![
+            crate::views::form_page::icon(icon, SUB_ICON, if active { t::text_secondary() } else { t::text_muted() }),
+            text(label).size(13).color(color),
+        ]
+        .spacing(SUB_ICON_GAP)
+        .align_y(iced::Alignment::Center),
+    )
+    .on_press(on_press)
+    .padding(iced::Padding { top: 5.0, right: 14.0, bottom: 5.0, left: SUB_PAD })
+    .width(Length::Fill)
+    .style(move |_theme: &Theme, _status| selected_row_style(active))
+    .into()
+}
+
+/// A Saved view row under Issues. Set as home, Rename and Delete live in its
+/// right-click menu (disabled without a writable token).
+fn saved_view_row<'a>(
+    sv: &'a SavedView,
+    open_view_id: Option<&str>,
+    home: Option<&HomePage>,
+    read_only: bool,
+) -> Element<'a, Message> {
+    let active = open_view_id == Some(sv.id.as_str());
+    let is_home = is_home_view(home, sv);
+    let open_btn = button(
+        row![text(&sv.name).size(13).color(if active { t::text_primary() } else { t::text_secondary() })]
+            .spacing(6)
+            .align_y(iced::Alignment::Center)
+            .push(is_home.then(home_marker)),
+    )
+    .on_press(Message::OpenSavedView(sv.id.clone()))
+    .padding(iced::Padding { top: 5.0, right: 14.0, bottom: 5.0, left: NESTED_PAD })
+    .width(Length::Fill)
+    .style(move |_theme: &Theme, _status| selected_row_style(active));
+    let writable = !read_only;
+    let menu = container(
+        column![
+            context_item(
+                if is_home { "Home page \u{2713}" } else { "Set as home" },
+                false,
+                (writable && !is_home).then(|| Message::SetSavedViewAsHome(sv.id.clone())),
+            ),
+            context_item("Rename", false, writable.then(|| Message::OpenRenameSavedView(sv.id.clone()))),
+            context_item("Delete", true, writable.then(|| Message::ConfirmDeleteSavedView(sv.id.clone()))),
+        ]
+        .spacing(0),
+    )
+    .width(Length::Fill)
+    .padding(space::S1)
+    .style(|_theme: &Theme| container::Style {
+        background: Some(iced::Background::Color(t::bg_secondary())),
+        border: Border { color: t::border(), width: 1.0, radius: radius::MD.into() },
+        shadow: iced::Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.4),
+            offset: iced::Vector::new(0.0, space::S1),
+            blur_radius: space::S3,
+        },
+        ..Default::default()
+    });
+    context_menu(open_btn, menu, SAVED_VIEW_MENU_WIDTH).into()
+}
+
+/// Width of a Saved view's right-click menu.
+pub(super) const SAVED_VIEW_MENU_WIDTH: f32 = 180.0;
+
+/// A right-click menu item; `on_press: None` shows it disabled.
+pub(super) fn context_item<'a>(label: &'static str, danger: bool, on_press: Option<Message>) -> Element<'a, Message> {
+    let enabled = on_press.is_some();
+    button(text(label).size(type_scale::SM))
+        .on_press_maybe(on_press)
+        .width(Length::Fill)
+        .padding([space::S2, space::S4])
+        .style(move |_theme: &Theme, status| button::Style {
+            background: matches!(status, button::Status::Hovered)
+                .then(|| iced::Background::Color(t::bg_card_focused())),
+            text_color: if !enabled {
+                t::text_muted()
+            } else if danger {
+                t::danger()
+            } else {
+                t::text_body()
+            },
+            border: Border { radius: radius::MD.into(), ..Default::default() },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// Sidebar icons (heroicons outline).
+const ICON_ISSUES: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="#000" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/></svg>"##;
+const ICON_ROADMAP: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="#000" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7"/></svg>"##;
+const ICON_RECURRING: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="#000" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99"/></svg>"##;
+
+/// A transparent button (for a control nested inside a row's own button).
+fn bare_button_style(_theme: &Theme, _status: button::Status) -> button::Style {
+    button::Style { background: None, text_color: t::text_primary(), ..Default::default() }
 }
 
 /// A group's header: muted chevron and name; clicking toggles its collapsed
-/// state locally. The archived toggle rides on the first header.
+/// state locally. The archived toggle rides on the first header. `tight`
+/// (the group above is collapsed) trims the top padding so a run of
+/// collapsed groups stacks like team rows.
 fn group_header<'a>(
     id: &str,
     name: &str,
     collapsed: bool,
+    tight: bool,
     toggle: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let label = row![
@@ -448,7 +584,12 @@ fn group_header<'a>(
         .push(
             button(label)
                 .on_press(Message::ToggleSidebarGroup(id.to_string()))
-                .padding([10, 14])
+                .padding(iced::Padding {
+                    top: if tight { 2.0 } else { 10.0 },
+                    right: 14.0,
+                    bottom: 10.0,
+                    left: 14.0,
+                })
                 .style(plain_row_style),
         )
         .push(toggle.is_some().then(iced::widget::space::horizontal))
@@ -590,18 +731,6 @@ fn unread_corner_dot<'a>() -> Element<'a, Message> {
         .into()
 }
 
-/// A muted glyph-only sidebar button; disabled when `msg` is `None`.
-fn icon_btn<'a>(glyph: &'static str, size: u16, padding: [u16; 2], msg: Option<Message>) -> Element<'a, Message> {
-    button(text(glyph).size(f32::from(size)).font(fonts::SYMBOL).color(t::text_muted()))
-        .on_press_maybe(msg)
-        .padding(padding)
-        .style(|_theme: &Theme, _status| button::Style {
-            background: None,
-            ..Default::default()
-        })
-        .into()
-}
-
 /// The ADMIN label after an admin's team name (about 10px, accent colour).
 fn admin_badge<'a>() -> Element<'a, Message> {
     text("ADMIN").size(10).color(t::accent()).into()
@@ -681,9 +810,9 @@ fn settings_row<'a>(dot: bool) -> Element<'a, Message> {
         .into()
 }
 
-/// A muted uppercase section label.
+/// A muted sentence-case section label (Linear's "Your teams").
 fn section_header<'a>(label: &'a str) -> Element<'a, Message> {
-    container(text(label).size(11).color(t::text_muted()))
+    container(text(label).size(12).color(t::text_muted()))
         .padding([14, 14])
         .into()
 }
@@ -698,7 +827,7 @@ fn menu_row<'a>(label: &'a str, on_press: Option<Message>) -> Element<'a, Messag
         t::text_muted()
     }))
     .on_press_maybe(on_press)
-    .padding([5, 28])
+    .padding(iced::Padding { top: 5.0, right: 14.0, bottom: 5.0, left: NESTED_PAD })
     .width(Length::Fill)
     .style(plain_row_style)
     .into()
@@ -967,13 +1096,15 @@ mod tests {
 }
 
 #[cfg(test)]
-mod terminal_count_tests {
-    use super::open_terminals_badge;
+mod tile_tests {
+    use super::{tile_color_index, TILE_COLORS};
 
     #[test]
-    fn the_open_count_is_hidden_at_zero_and_shown_otherwise() {
-        assert!(open_terminals_badge(0, None).is_none());
-        assert!(open_terminals_badge(3, None).is_some());
-        assert!(open_terminals_badge(3, Some(crate::terminal::Need::Done)).is_some());
+    fn a_team_keeps_its_tile_color_and_teams_spread_across_the_palette() {
+        assert_eq!(tile_color_index("JRST"), tile_color_index("JRST"));
+        assert!(tile_color_index("").lt(&TILE_COLORS.len()));
+        let used: std::collections::HashSet<usize> =
+            ["JRST", "JAIT", "99S", "PROJ", "OPS", "WEB", "MOB", "API"].iter().map(|i| tile_color_index(i)).collect();
+        assert!(used.len() >= 4, "{used:?}");
     }
 }

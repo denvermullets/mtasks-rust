@@ -18,6 +18,8 @@ pub enum Route {
     Tab(usize),
     /// Cmd+W: close the active Tab (its Terminals with it).
     CloseTab,
+    /// Cmd+T: a new Tab on the active Tab's page.
+    NewTab,
     /// Cmd+Shift+T: reopen the most recently closed Tab.
     ReopenTab,
     /// Cmd+Option+Right (1) / Left (-1): focus the next or previous Tab.
@@ -33,7 +35,7 @@ pub enum Route {
 }
 
 /// What a key does while a Terminal has focus. Command keys never reach the
-/// shell: Cmd+J, Cmd+Shift+J, Cmd+Shift+T, Cmd+Option+Left/Right, B, K, C, V, W, [, ] and 1 to 9 are the app's, and Cmd+Q is reserved
+/// shell: Cmd+J, Cmd+Shift+J, Cmd+T, Cmd+Shift+T, Cmd+Option+Left/Right, B, K, C, V, W, [, ] and 1 to 9 are the app's, and Cmd+Q is reserved
 /// (Quit is the native menu item; other Command chords do nothing here, so no
 /// program ever sees one).
 pub fn route(code: Code, mods: Modifiers, text: Option<&str>) -> Route {
@@ -50,6 +52,7 @@ pub fn route(code: Code, mods: Modifiers, text: Option<&str>) -> Route {
             Code::BracketLeft => Route::CyclePane(-1),
             Code::KeyC => Route::Copy,
             Code::KeyW => Route::CloseTab,
+            Code::KeyT if !mods.shift() => Route::NewTab,
             Code::KeyT if mods.shift() => Route::ReopenTab,
             Code::ArrowLeft if mods.alt() => Route::CycleTab(-1),
             Code::ArrowRight if mods.alt() => Route::CycleTab(1),
@@ -175,6 +178,23 @@ pub fn term_key(code: Code) -> Option<TermKey> {
         Code::Quote => ch('\''),
         Code::Semicolon => ch(';'),
         Code::Slash => ch('/'),
+        Code::Numpad0 => ch('0'),
+        Code::Numpad1 => ch('1'),
+        Code::Numpad2 => ch('2'),
+        Code::Numpad3 => ch('3'),
+        Code::Numpad4 => ch('4'),
+        Code::Numpad5 => ch('5'),
+        Code::Numpad6 => ch('6'),
+        Code::Numpad7 => ch('7'),
+        Code::Numpad8 => ch('8'),
+        Code::Numpad9 => ch('9'),
+        Code::NumpadDecimal => ch('.'),
+        Code::NumpadComma => ch(','),
+        Code::NumpadAdd => ch('+'),
+        Code::NumpadSubtract => ch('-'),
+        Code::NumpadMultiply => ch('*'),
+        Code::NumpadDivide => ch('/'),
+        Code::NumpadEqual => ch('='),
         Code::Space => Some(K::Space),
         Code::Enter | Code::NumpadEnter => Some(K::Enter),
         Code::Escape => Some(K::Escape),
@@ -253,6 +273,7 @@ mod tests {
         assert_eq!(route(Code::Digit0, Modifiers::LOGO, Some("0")), Route::Ignore);
         assert_eq!(route(Code::KeyQ, Modifiers::LOGO, None), Route::Ignore);
         assert_eq!(route(Code::KeyW, Modifiers::LOGO, None), Route::CloseTab);
+        assert_eq!(route(Code::KeyT, Modifiers::LOGO, None), Route::NewTab);
         assert_eq!(route(Code::KeyT, Modifiers::LOGO | Modifiers::SHIFT, None), Route::ReopenTab);
         assert_eq!(route(Code::ArrowLeft, Modifiers::LOGO | Modifiers::ALT, None), Route::CycleTab(-1));
         assert_eq!(route(Code::ArrowRight, Modifiers::LOGO | Modifiers::ALT, None), Route::CycleTab(1));
@@ -305,6 +326,33 @@ mod tests {
             panic!();
         };
         assert_eq!((k.key, k.mods.alt), (TermKey::Backspace, true));
+    }
+
+    #[test]
+    fn numpad_keys_reach_the_shell_as_their_characters() {
+        let cases = [
+            (Code::Numpad0, '0'),
+            (Code::Numpad5, '5'),
+            (Code::Numpad9, '9'),
+            (Code::NumpadDecimal, '.'),
+            (Code::NumpadAdd, '+'),
+            (Code::NumpadSubtract, '-'),
+            (Code::NumpadMultiply, '*'),
+            (Code::NumpadDivide, '/'),
+            (Code::NumpadEqual, '='),
+        ];
+        for (code, c) in cases {
+            let text = c.to_string();
+            let Route::Send(k) = route(code, Modifiers::empty(), Some(&text)) else {
+                panic!("{code:?} must reach the shell");
+            };
+            assert_eq!(k.key, TermKey::Char(c));
+            assert_eq!(k.text.as_deref(), Some(text.as_str()));
+        }
+        let Route::Send(k) = route(Code::NumpadEnter, Modifiers::empty(), Some("\r")) else {
+            panic!("numpad Enter must be sent");
+        };
+        assert_eq!(k.key, TermKey::Enter);
     }
 
     #[test]

@@ -400,6 +400,33 @@ pub fn on_fill_for(t: &Tokens, fill: Color) -> Color {
     }
 }
 
+/// `a` moved `amount` (0.0 to 1.0) of the way toward `b`; opaque.
+fn mix(a: Color, b: Color, amount: f32) -> Color {
+    let l = |x: f32, y: f32| x + (y - x) * amount;
+    Color::from_rgb(l(a.r, b.r), l(a.g, b.g), l(a.b, b.b))
+}
+
+/// How much of a tint's hue goes into its fill over the menu background.
+const TINT_FILL: f32 = 0.22;
+
+/// A soft tile of `hue` that sits quietly on the menu background, and a
+/// label color for it: the hue moved toward `text_strong` (`gray[0]`) just
+/// far enough to read at 4.5:1 on the fill. A dark hue on a dark theme gets
+/// a lighter label, a light hue on a light theme a darker one.
+pub fn tint_for(t: &Tokens, hue: Color) -> (Color, Color) {
+    let fill = mix(t.menu, hue, TINT_FILL);
+    let label = (0..=20)
+        .map(|step| mix(hue, t.gray[0], step as f32 / 20.0))
+        .find(|c| contrast_ratio(*c, fill) >= 4.5)
+        .unwrap_or_else(|| on_fill_for(t, fill));
+    (fill, label)
+}
+
+/// `tint_for` in the current theme: a (fill, label) pair for `hue`.
+pub fn tint(hue: Color) -> (Color, Color) {
+    tint_for(tok(), hue)
+}
+
 /// Label color on the accent fill (`hovered`: on `accent_hover`).
 pub fn on_accent_for(t: &Tokens, hovered: bool) -> Color {
     on_fill_for(t, if hovered { t.accent_hover } else { t.accent })
@@ -721,6 +748,34 @@ mod tests {
 
     fn tokens_for(key: &str) -> &'static Tokens {
         THEMES.iter().find(|t| t.key == key).unwrap()
+    }
+
+    #[test]
+    fn tint_label_meets_4_5_to_1_for_any_hue() {
+        let hues = [
+            hx(0x6366f1), hx(0x0ea5e9), hx(0x14b8a6), hx(0x22c55e), hx(0x84cc16),
+            hx(0xeab308), hx(0xf97316), hx(0xef4444), hx(0xec4899), hx(0xa855f7),
+            hx(0x000000), hx(0xffffff), hx(0x1e1b4b), hx(0xfef9c3),
+        ];
+        for t in THEMES.iter() {
+            for hue in hues {
+                let (fill, label) = tint_for(t, hue);
+                assert!(
+                    contrast_ratio(label, fill) >= 4.5,
+                    "{} hue {hue:?}: {:.2}",
+                    t.key,
+                    contrast_ratio(label, fill)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tint_fill_stays_close_to_the_menu_background() {
+        for t in THEMES.iter() {
+            let (fill, _) = tint_for(t, hx(0xef4444));
+            assert!(contrast_ratio(fill, t.menu) < 2.0, "{}", t.key);
+        }
     }
 
     #[test]

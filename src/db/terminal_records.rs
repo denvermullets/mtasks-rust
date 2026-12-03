@@ -1,8 +1,9 @@
-//! The Terminals in each team's strip, saved locally so a later launch can list
-//! them again (JRST-414). A record started on a project carries its
-//! `project_id` and lists in that project's strip only (ADR 0003). A record is a name and a working directory: never a
-//! process or scrollback. A local table only: nothing here is ever enqueued
-//! for Data sync, and a team's records go with the team.
+//! The Terminals of each Tab, saved locally so a later launch can list them
+//! again (JRST-414). A record belongs to the Tab it was started in (`tab_id`,
+//! ADR 0004); its `team_id` and `project_id` are only where that Tab was when
+//! it started. A record is a name and a working directory: never a process or
+//! scrollback. A local table only: nothing here is ever enqueued for Data
+//! sync, and a team's removal leaves its records alone.
 //!
 //! `key` is the record's own id, stable across launches. It is not the
 //! engine's `TerminalId`, which is new on every spawn and every restart.
@@ -11,12 +12,17 @@ use std::path::PathBuf;
 
 use rusqlite::{params, Connection, Result};
 
+use crate::tabs::TabId;
+
 /// One stored Terminal.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stored {
     pub key: String,
+    /// The Tab it belongs to.
+    pub tab_id: TabId,
+    /// The team the Tab was on when it started.
     pub team_id: String,
-    /// The project it was started on (local id); `None` is the team's own.
+    /// The project the Tab was on when it started (local id), if any.
     pub project_id: Option<String>,
     pub name: String,
     pub cwd: Option<PathBuf>,
@@ -29,29 +35,30 @@ pub enum Change {
     Renamed { key: String, name: String },
     Removed { key: String },
     /// The folder the record's next shell starts in (Restart, or the next
-    /// launch) follows a new strip folder; the running shell does not move.
+    /// launch) follows a new strip folder; the live shell of an Open Terminal does not move.
     Moved { key: String, cwd: Option<PathBuf> },
+    /// The Terminal moved to another Tab (JRST-565).
+    Retabbed { key: String, tab_id: TabId },
 }
 
-/// Store `changes` in order, in one transaction. Changes to a record that is
-/// gone (its team was purged while the Terminal kept running) do nothing; an
-/// add for a team that is gone is dropped.
+/// Store `changes` in order, in one transaction. A change to a record that is
+/// gone does nothing.
 pub fn apply(conn: &Connection, changes: &[Change]) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     for change in changes {
         match change {
             Change::Added(s) => {
                 tx.execute(
-                    "INSERT OR IGNORE INTO terminal_records (id, team_id, name, cwd, position, project_id)
-                     SELECT ?1, id, ?3, ?4,
-                            (SELECT COALESCE(MAX(position) + 1, 0) FROM terminal_records), ?5
-                     FROM teams WHERE id = ?2",
+                    "INSERT OR IGNORE INTO terminal_records (id, team_id, name, cwd, position, project_id, tab_id)
+                     VALUES (?1, ?2, ?3, ?4,
+                             (SELECT COALESCE(MAX(position) + 1, 0) FROM terminal_records), ?5, ?6)",
                     params![
                         s.key,
                         s.team_id,
                         s.name,
                         s.cwd.as_ref().map(|p| p.to_string_lossy()),
-                        s.project_id
+                        s.project_id,
+                        s.tab_id.to_string()
                     ],
                 )?;
             }
@@ -60,6 +67,12 @@ pub fn apply(conn: &Connection, changes: &[Change]) -> Result<()> {
             }
             Change::Removed { key } => {
                 tx.execute("DELETE FROM terminal_records WHERE id = ?1", params![key])?;
+            }
+            Change::Retabbed { key, tab_id } => {
+                tx.execute(
+                    "UPDATE terminal_records SET tab_id = ?2 WHERE id = ?1",
+                    params![key, tab_id.to_string()],
+                )?;
             }
             Change::Moved { key, cwd } => {
                 tx.execute(
@@ -75,7 +88,7 @@ pub fn apply(conn: &Connection, changes: &[Change]) -> Result<()> {
 /// Every stored Terminal, in the order they were added. Read at launch.
 pub fn all(conn: &Connection) -> Result<Vec<Stored>> {
     let mut stmt = conn
-        .prepare("SELECT id, team_id, name, cwd, project_id FROM terminal_records ORDER BY position, id")?;
+        .prepare("SELECT id, team_id, name, cwd, project_id, tab_id FROM terminal_records ORDER BY position, id")?;
     let rows = stmt.query_map([], |r| {
         Ok(Stored {
             key: r.get(0)?,
@@ -83,9 +96,33 @@ pub fn all(conn: &Connection) -> Result<Vec<Stored>> {
             name: r.get(2)?,
             cwd: r.get::<_, Option<String>>(3)?.map(PathBuf::from),
             project_id: r.get(4)?,
+            tab_id: TabId::parse(&r.get::<_, String>(5)?).unwrap_or_default(),
         })
     })?;
     rows.collect()
+}
+
+/// Delete the records of Tabs that are not in `open_tabs`: the reopen history
+/// is in memory, so on launch every closed Tab has left it. With no saved
+/// Tabs at all nothing is deleted. Returns how many records went.
+pub fn purge_closed_tabs(conn: &Connection) -> Result<usize> {
+    let open: Vec<TabId> = conn
+        .prepare("SELECT tab_id FROM open_tabs")?
+        .query_map([], |r| r.get::<_, Option<String>>(0))?
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .filter_map(|t| t.as_deref().and_then(TabId::parse))
+        .collect();
+    if open.is_empty() {
+        return Ok(0);
+    }
+    let mut gone = 0;
+    for rec in all(conn)? {
+        if !open.contains(&rec.tab_id) {
+            gone += conn.execute("DELETE FROM terminal_records WHERE id = ?1", params![rec.key])?;
+        }
+    }
+    Ok(gone)
 }
 
 #[cfg(test)]
@@ -109,14 +146,45 @@ mod tests {
         .unwrap();
     }
 
+    fn tab(n: u128) -> TabId {
+        TabId::parse(&format!("{n:032x}")).unwrap()
+    }
+
     fn stored(key: &str, team: &str, name: &str, cwd: Option<&str>) -> Stored {
         Stored {
             key: key.into(),
+            tab_id: tab(1),
             team_id: team.into(),
             project_id: None,
             name: name.into(),
             cwd: cwd.map(PathBuf::from),
         }
+    }
+
+    #[test]
+    fn launch_purges_records_of_tabs_that_are_not_open() {
+        let c = mem();
+        team(&c, "t1");
+        c.execute(
+            "INSERT INTO open_tabs (position, kind, ref_id, is_active, page, tab_id) VALUES (0, 'team', 't1', 1, NULL, ?1)",
+            params![tab(1).to_string()],
+        )
+        .unwrap();
+        let open = stored("k1", "t1", "Terminal 1", None);
+        let closed = Stored { tab_id: tab(2), ..stored("k2", "t1", "Terminal 1", None) };
+        apply(&c, &[Change::Added(open.clone()), Change::Added(closed)]).unwrap();
+        assert_eq!(purge_closed_tabs(&c).unwrap(), 1);
+        assert_eq!(all(&c).unwrap(), vec![open]);
+    }
+
+    #[test]
+    fn a_retabbed_record_comes_back_in_its_new_tab() {
+        let c = mem();
+        team(&c, "t1");
+        apply(&c, &[Change::Added(stored("k1", "t1", "Terminal 1", Some("/w")))]).unwrap();
+        apply(&c, &[Change::Retabbed { key: "k1".into(), tab_id: tab(2) }]).unwrap();
+        let got = all(&c).unwrap();
+        assert_eq!((got[0].tab_id, got[0].name.as_str(), got[0].cwd.clone()), (tab(2), "Terminal 1", Some("/w".into())));
     }
 
     #[test]
@@ -184,9 +252,9 @@ mod tests {
         apply(
             &c,
             &[
-                Change::Added(stored("k1", "no-such-team", "Terminal 1", None)),
                 Change::Renamed { key: "k1".into(), name: "x".into() },
                 Change::Removed { key: "k1".into() },
+                Change::Moved { key: "k1".into(), cwd: None },
             ],
         )
         .unwrap();
@@ -194,20 +262,14 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_team_removes_its_records_and_only_its_own() {
+    fn a_record_keeps_its_tab_and_outlives_its_team() {
         let c = mem();
         team(&c, "gone");
-        team(&c, "kept");
-        apply(
-            &c,
-            &[
-                Change::Added(stored("k1", "gone", "Terminal 1", None)),
-                Change::Added(stored("k2", "kept", "Terminal 1", None)),
-            ],
-        )
-        .unwrap();
+        let a = Stored { tab_id: tab(7), ..stored("k1", "gone", "Terminal 1", None) };
+        let b = Stored { tab_id: tab(8), ..stored("k2", "gone", "Terminal 2", None) };
+        apply(&c, &[Change::Added(a.clone()), Change::Added(b.clone())]).unwrap();
         c.execute("DELETE FROM teams WHERE id = 'gone'", []).unwrap();
-        assert_eq!(all(&c).unwrap(), vec![stored("k2", "kept", "Terminal 1", None)]);
+        assert_eq!(all(&c).unwrap(), vec![a, b]);
     }
 
     #[test]

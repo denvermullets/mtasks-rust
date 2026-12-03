@@ -600,9 +600,12 @@ fn issue_card<'a>(
         });
 
     let card = crate::views::row_hover::row_hover(
-        mouse_area(card)
-            .on_press(Message::CardPressed(lane_idx, issue_idx))
-            .interaction(iced::mouse::Interaction::Pointer),
+        crate::views::new_tab_menu::with_new_tab_menu(
+            mouse_area(card)
+                .on_press(Message::CardPressed(lane_idx, issue_idx))
+                .interaction(iced::mouse::Interaction::Pointer),
+            crate::app::NewTabTarget::Issue(issue.id.clone()),
+        ),
         issue.id.clone(),
         Message::CardHover,
     );

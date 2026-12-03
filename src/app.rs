@@ -37,7 +37,7 @@ use crate::views::{
 mod form_keys;
 mod tab_update;
 mod updater_wiring;
-pub use tab_update::TabMessage;
+pub use tab_update::{NewTabTarget, TabMessage};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -406,6 +406,12 @@ pub enum Message {
     PaletteMove(i32),
     /// Enter in the palette: choose the highlighted row, if any.
     PaletteSubmit,
+    /// Cmd+T in the palette: open the highlighted result in a new Tab.
+    PaletteOpenInNewTab,
+    /// The modifier keys changed (Cmd+click opens in a new Tab).
+    ModifiersChanged(keyboard::Modifiers),
+    /// "Open in new Tab" from a right-click menu: a new Tab, active, there.
+    OpenInNewTab(NewTabTarget),
     /// Rails' `s`/`p`/`j`/`l`: open the status/priority/project/labels
     /// popover on the key target (see `key_target`).
     OpenPropertyPicker(property_picker::Field),
@@ -745,7 +751,7 @@ pub enum Modal {
     /// confirm's sibling; Not now keeps the install-on-quit plan.
     RestartConfirm(semver::Version),
     /// Ask before closing a Tab whose Terminal strip has a busy Terminal.
-    TabCloseConfirm(crate::tabs::TabKey),
+    TabCloseConfirm(crate::tabs::TabId),
     /// The update chip's popover (versions, Release notes, Restart now).
     UpdatePopover,
     Settings,
@@ -1097,11 +1103,11 @@ pub struct App {
     saved_tabs: Option<(crate::tabs::TabSet, Vec<crate::tabs::Page>)>,
     /// Pages restored at launch for Tabs not focused yet; a Tab takes its
     /// entry the first time it becomes live.
-    restored_pages: HashMap<crate::tabs::TabKey, crate::tabs::Page>,
+    restored_pages: HashMap<crate::tabs::TabId, crate::tabs::Page>,
     /// The panels last written to the local database, so a change is saved once.
-    saved_panels: Option<Vec<(Option<crate::tabs::TabKey>, crate::db::panel_states::StoredPanel)>>,
+    saved_panels: Option<Vec<(Option<crate::tabs::TabId>, crate::db::panel_states::StoredPanel)>>,
     /// Panels stored for Tabs restored at launch, until each is first focused.
-    restored_panels: HashMap<crate::tabs::TabKey, crate::db::panel_states::StoredPanel>,
+    restored_panels: HashMap<crate::tabs::TabId, crate::db::panel_states::StoredPanel>,
     /// Window width and the tab bar's sideways scroll, for keeping the active
     /// Tab in view. Neither is per Tab.
     window_width: f32,
@@ -1109,6 +1115,8 @@ pub struct App {
     tab_bar_offset: f32,
     /// A Tab pressed in the bar, until the pointer is released.
     tab_drag: Option<tab_update::TabDrag>,
+    /// Modifier keys held now, for Cmd+click ("Open in new Tab").
+    modifiers: keyboard::Modifiers,
     /// Whether the sidebar's right edge is being dragged (its live width is
     /// `config.sidebar_width`, saved on release).
     sidebar_drag: bool,
@@ -1183,6 +1191,8 @@ pub struct App {
     detail_from_dashboard: Option<String>,
     /// The team-level page a team Tab's open issue was opened from (Back).
     detail_from_page: Option<View>,
+    /// The team `detail_from_page` belongs to, so Back survives a team change.
+    detail_from_page_team: Option<String>,
     /// A dependency map opened from a board card (JRST-452): the view to
     /// return to on Back. `None` for every other entry (issue detail,
     /// palette), which return to the issue detail. Parked per Tab.
@@ -2420,13 +2430,13 @@ impl App {
             inbox: self.detail_from_inbox,
             dashboard: self.detail_from_dashboard.clone(),
             page: self.detail_from_page.clone(),
+            page_team: self.detail_from_page_team.clone(),
         };
         Some(match back_target(self.active_tab_key()?, &from)? {
             Back::MyIssues => Message::BackToMyIssues,
             Back::Inbox => Message::BackToInbox,
             Back::Dashboard(_) => Message::BackToDashboard,
-            Back::TabRoot => Message::Tab(TabMessage::BackToRoot),
-            Back::Page(view) => Message::Tab(TabMessage::BackToPage(view)),
+            Back::Page(view, team) => Message::Tab(TabMessage::BackToPage(view, team)),
         })
     }
 
@@ -2979,17 +2989,27 @@ impl App {
     }
 
     fn open_focused_issue(&mut self, issue: Issue) -> Task<Message> {
-        // A team or project Tab only shows its own team: another team's
-        // issue opens in that team's Tab (`tabs::issue_open_target`).
-        let target = self.active_tab_key().and_then(|active| {
-            crate::tabs::issue_open_target(active, self.active_tab_team().as_deref(), &issue.team_id)
-        });
-        if let Some(key) = target {
-            if let crate::tabs::TabKey::Team(id) = &key {
-                self.expanded_teams.insert(id.clone());
-            }
-            let focus = self.focus_tab(key);
-            return Task::batch([focus, self.open_issue_detail(&issue)]);
+        // Navigation stays in the active Tab (ADR 0004): another team's issue
+        // moves a team Tab onto that team (it follows after this message), and
+        // Back still goes to the page it came from, on its team.
+        let team_tab = self.active_tab_key().is_some_and(|k| !k.is_cross_team());
+        if team_tab && self.selected_team_id.as_deref() != Some(issue.team_id.as_str()) {
+            let origin = if self.view.issue_id().is_some() {
+                (self.detail_from_page.clone(), self.detail_from_page_team.clone())
+            } else {
+                (Some(self.view.clone()), self.selected_team_id.clone())
+            };
+            self.commit_issue_detail();
+            self.commit_project_detail();
+            self.expanded_teams.insert(issue.team_id.clone());
+            self.selected_team_id = Some(issue.team_id.clone());
+            self.focused_lane = 0;
+            self.focused_issue = 0;
+            self.view = View::Board;
+            self.reload_data();
+            let task = self.open_issue_detail(&issue);
+            (self.detail_from_page, self.detail_from_page_team) = origin;
+            return task;
         }
         if let View::Dashboard(dashboard_id) = self.view.clone() {
             return self.open_issue_from_dashboard(dashboard_id, issue);
@@ -3075,6 +3095,7 @@ impl App {
         // Returning from the dependency map isn't leaving a page.
         if self.view.issue_id().is_none() {
             self.detail_from_page = Some(self.view.clone());
+            self.detail_from_page_team = self.selected_team_id.clone();
         }
         self.commit_issue_detail();
         self.commit_project_detail();
@@ -4029,6 +4050,7 @@ impl App {
             detail_from_inbox: false,
             detail_from_dashboard: None,
             detail_from_page: None,
+            detail_from_page_team: None,
             map_return: None,
             detail_comments: Vec::new(),
             detail_comment_authors: Vec::new(),
@@ -4096,6 +4118,7 @@ impl App {
             window_height: 700.0,
             tab_bar_offset: 0.0,
             tab_drag: None,
+            modifiers: keyboard::Modifiers::default(),
             sidebar_drag: false,
             closed_tabs: Vec::new(),
             tab_projects: HashMap::new(),
@@ -4108,7 +4131,10 @@ impl App {
                 if let Ok(dirs) = connection::open().and_then(|c| crate::db::terminal_dirs::all_projects(&c)) {
                     terminals.set_project_dirs(dirs);
                 }
-                match connection::open().and_then(|c| crate::db::terminal_records::all(&c)) {
+                match connection::open().and_then(|c| {
+                    crate::db::terminal_records::purge_closed_tabs(&c)?;
+                    crate::db::terminal_records::all(&c)
+                }) {
                     Ok(stored) => terminals.restore_records(stored),
                     Err(e) => eprintln!("could not load Terminal records: {e}"),
                 }
@@ -4320,7 +4346,7 @@ impl App {
         match &self.modal {
             Modal::QuitConfirm => Some(Message::QuitConfirmed),
             Modal::RestartConfirm(_) => Some(Message::RestartConfirmed),
-            Modal::TabCloseConfirm(key) => Some(Message::Tab(TabMessage::CloseConfirmed(key.clone()))),
+            Modal::TabCloseConfirm(key) => Some(Message::Tab(TabMessage::CloseConfirmed(*key))),
             Modal::TerminalCloseConfirm(id) => Some(Message::Terminal(
                 crate::terminal::TerminalMessage::CloseConfirmed(*id),
             )),
@@ -4355,6 +4381,9 @@ impl App {
             }
             iced::Event::Window(iced::window::Event::FileDropped(path)) => {
                 Some(Message::FileDropped(path))
+            }
+            iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => {
+                Some(Message::ModifiersChanged(m))
             }
             iced::Event::Window(iced::window::Event::Focused) => Some(Message::WindowFocused),
             iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::WindowUnfocused),
@@ -4591,6 +4620,8 @@ impl App {
         let team_nav = matches!(message, Message::SelectTeamView(..));
         let terminal_keys_before = self.terminals.takes_keys(self.modal != Modal::None);
         let mut task = self.update_inner(message);
+        // Navigation stays in the active Tab, which follows where it went.
+        self.follow_active_tab();
         if form_page_before
             && self.form_page_open()
             && (team_nav
@@ -4617,12 +4648,11 @@ impl App {
         self.stash_dashboard_session();
         self.retain_open_view();
         self.discard_dead_composers();
-        self.save_tabs();
-        self.save_terminal_records();
+        let tabs_saved = self.save_tabs();
+        self.save_terminal_records(tabs_saved);
         self.save_panel();
         self.save_panel_width();
         let panel_scope = self.panel_scope();
-        self.terminals.set_pinned(self.removed_team_tab());
         self.terminals.sync(panel_scope.as_ref());
         // A Terminal taking the keyboard takes it from the app's text fields
         // too: an editor left focused (a comment composer, say) would
@@ -4670,23 +4700,15 @@ impl App {
         );
     }
 
-    /// Open the Tab whose strip has Terminal `id`, then show it and give it
-    /// the keyboard. A team Tab on a project's page goes back to the Board,
-    /// whose strip is the team's own.
+    /// Focus the Tab Terminal `id` belongs to, then show it and give it the
+    /// keyboard. The Tab keeps whatever page it is on.
     fn reveal_terminal(&mut self, id: crate::terminal::TerminalId) -> Task<Message> {
-        let Some(scope) = self.terminals.scope_of(id) else {
+        let Some(tab) = self.terminals.tab_of(id) else {
             return Task::none();
         };
-        let task = match &scope.project {
-            Some(project) => self.update(Message::OpenProjectDetail(project.clone())),
-            None => {
-                let task = self.focus_team_tab(&scope.team);
-                if self.panel_scope().as_ref() == Some(&scope) {
-                    task
-                } else {
-                    Task::batch([task, self.update(Message::SelectTeamView(scope.team.clone(), View::Board))])
-                }
-            }
+        let task = match self.tab_set.as_ref().and_then(|set| set.index_of(tab)) {
+            Some(index) => self.update_tab(TabMessage::Focus(index)),
+            None => Task::none(),
         };
         let now = self.panel_scope();
         self.terminals.reveal(id, now.as_ref());
@@ -4716,11 +4738,11 @@ impl App {
     }
 
     /// Store what changed in the Terminal strips since the last message.
-    fn save_terminal_records(&mut self) {
+    fn save_terminal_records(&mut self, tabs_saved: bool) {
         for note in self.terminals.take_notices() {
             self.push_toast(note, ToastKind::Error, false);
         }
-        let changes = self.terminals.take_record_changes();
+        let changes = self.terminals.take_record_changes_if_tabs_saved(tabs_saved);
         if changes.is_empty() {
             return;
         }
@@ -4743,12 +4765,24 @@ impl App {
         {
             return Task::none();
         }
-        // A removed team's Tab holds only its Terminals: no board or issue
-        // action may act on the team that is gone.
-        if tab_update::blocked_on_removed_team(&message) && self.removed_team_tab() {
-            return Task::none();
+        // Cmd+click is "Open in new Tab" for whatever the click would open
+        // (a browser habit): the same entry as the right-click menu.
+        if self.modifiers.command() {
+            if let Some(target) = self.new_tab_target_for_click(&message) {
+                return self.update_inner(Message::OpenInNewTab(target));
+            }
         }
         match message {
+            Message::ModifiersChanged(modifiers) => self.modifiers = modifiers,
+            Message::OpenInNewTab(target) => {
+                let go = match target {
+                    NewTabTarget::Team(id) => Message::SelectTeamRow(id),
+                    NewTabTarget::TeamPage(id, view) => Message::SelectTeamView(id, view),
+                    NewTabTarget::Project(id) => Message::OpenProjectDetail(id),
+                    NewTabTarget::Issue(id) => Message::OpenIssueDetail(id),
+                };
+                return self.run_in_new_tab(go);
+            }
             Message::TextInputEdited(edit) => {
                 let message = self.text_undo.record(edit);
                 return self.update(message);
@@ -4894,13 +4928,23 @@ impl App {
 
             Message::SelectTeamRow(team_id) => {
                 self.expanded_teams.insert(team_id.clone());
-                // Focus the Tab as it was left. A team's Tab never shows a
-                // cross-team page (those are Tabs of their own), so there is
-                // always something of the team's to return to.
-                let task = self.focus_team_tab(&team_id);
+                // The active Tab goes to the team's Board; on the team's own
+                // list pages it stays where it is.
+                let on_team_page = self.selected_team_id.as_deref() == Some(team_id.as_str())
+                    && matches!(
+                        self.view,
+                        View::Board | View::ProjectList | View::Roadmap | View::RecurringIssues
+                    );
+                let task = if on_team_page {
+                    Task::none()
+                } else {
+                    self.update_inner(Message::SelectTeamView(team_id.clone(), View::Board))
+                };
                 // Open Terminals are why a click may need to show the panel:
                 // this row is the way back to shells with no Tab open.
-                self.terminals.reveal_for_click(&team_id);
+                if let Some(tab) = self.active_tab_id() {
+                    self.terminals.reveal_for_click(tab);
+                }
                 return task;
             }
 
@@ -5442,7 +5486,7 @@ impl App {
                 self.modal = Modal::TerminalCloseConfirm(id);
             }
             Message::Terminal(crate::terminal::TerminalMessage::DirPicked(Some(dir))) => {
-                if let Some(scope) = self.panel_scope() {
+                if let Some(scope) = self.panel_scope().filter(|s| s.team != crate::terminal::Scope::NO_TEAM) {
                     let stored = match &scope.project {
                         Some(p) => crate::db::terminal_dirs::set_project(&self.db(), p, &dir),
                         None => crate::db::terminal_dirs::set(&self.db(), &scope.team, &dir),
@@ -5466,7 +5510,7 @@ impl App {
                 }
             }
             Message::Terminal(crate::terminal::TerminalMessage::ClearDir) => {
-                if let Some(scope) = self.panel_scope() {
+                if let Some(scope) = self.panel_scope().filter(|s| s.team != crate::terminal::Scope::NO_TEAM) {
                     let cleared = match &scope.project {
                         Some(p) => crate::db::terminal_dirs::clear_project(&self.db(), p),
                         None => crate::db::terminal_dirs::clear(&self.db(), &scope.team),
@@ -5482,35 +5526,20 @@ impl App {
                     self.modal = Modal::None;
                 }
                 let scope = self.panel_scope();
-                // Closing a removed team's last Terminal closes its Tab.
-                let closes = matches!(
-                    m,
-                    crate::terminal::TerminalMessage::Close(_)
-                        | crate::terminal::TerminalMessage::CloseConfirmed(_)
-                );
                 self.terminals.set_team_labels(
                     self.teams.iter().map(|t| (t.id.clone(), t.identifier.clone())).collect(),
                 );
                 let task = self.terminals.update(m, scope.as_ref());
                 self.post_terminal_alerts();
-                return if closes {
-                    Task::batch([task, self.close_removed_tabs()])
-                } else {
-                    task
-                };
+                return task;
             }
 
             Message::SelectTeamView(team_id, view) => {
-                let before = self.tab_set.as_ref().map(|s| s.active().clone());
-                let scroll = self.focus_team_tab(&team_id);
-                let moved = before != self.tab_set.as_ref().map(|s| s.active().clone());
-                // Going to a team's own pages leaves any open Saved view. A
-                // switch of Tab doesn't: the Tab's Modified view came back
-                // with it, and `retain_open_view` below drops it if the
-                // page asked for isn't its board.
-                if !moved {
-                    self.open_view = None;
-                }
+                // The active Tab goes to the team (it follows after this
+                // message), whatever page it was on. Going to a team's own
+                // pages leaves any open Saved view.
+                self.ensure_tab_set();
+                self.open_view = None;
                 self.commit_issue_detail();
                 self.commit_project_detail();
                 self.detail_from_my_issues = false;
@@ -5530,7 +5559,7 @@ impl App {
                     let conn = self.db();
                     self.reload_recurring(&conn);
                 }
-                return scroll;
+                return Task::none();
             }
 
             Message::InboxMove(delta) => {
@@ -5607,7 +5636,6 @@ impl App {
                 self.detail_from_my_issues = false;
                 self.detail_from_inbox = false;
                 self.detail_from_dashboard = None;
-                let focus = Task::batch([focus, self.focus_tab(crate::tabs::TabKey::Inbox)]);
                 self.switch_view(View::Inbox);
                 let crate::db::notifications::BannerTarget::Notification(remote_id) = target else {
                     return Task::batch([focus, self.scroll_inbox_to_selection()]);
@@ -5678,15 +5706,12 @@ impl App {
             }
 
             Message::OpenDashboard(id) => {
-                // Each Dashboard has its own Tab.
-                let scroll = self.focus_tab(crate::tabs::TabKey::Dashboard(id.clone()));
                 self.commit_issue_detail();
                 self.commit_project_detail();
                 self.detail_from_my_issues = false;
                 self.detail_from_inbox = false;
                 self.detail_from_dashboard = None;
                 self.switch_view(View::Dashboard(id));
-                return scroll;
             }
 
             Message::ResetDashboard => {
@@ -5748,23 +5773,17 @@ impl App {
             }
 
             Message::NavigateToView(view) => {
-                // A team page asked for from a Tab that isn't a team's goes
-                // to that team's Tab, so a Tab never leaves its own root.
-                if let Some(team_id) = self.team_tab_for_navigation(&view) {
+                // A team page asked for from a cross-team page goes to a team:
+                // the Tab follows (ADR 0004), it doesn't leave for another.
+                if let Some(team_id) = self.team_for_navigation(&view) {
                     return self.update_inner(Message::SelectTeamView(team_id, view));
                 }
-                // Cross-team pages each have their own Tab.
-                let scroll = match crate::tab_state::cross_team_key(&view) {
-                    Some(key) => self.focus_tab(key),
-                    None => Task::none(),
-                };
                 self.commit_issue_detail();
                 self.commit_project_detail();
                 self.detail_from_my_issues = false;
                 self.detail_from_inbox = false;
                 self.detail_from_dashboard = None;
                 self.switch_view(view);
-                return scroll;
             }
 
             Message::ToggleTeamMenu(team_id) => {
@@ -7243,11 +7262,30 @@ impl App {
                     _ => None,
                 };
                 if let Some(nav) = nav {
-                    return self.update(Message::PaletteChoose(nav));
+                    // Enter opens in place, whatever modifiers are held;
+                    // only Cmd+T and Cmd+click open a new Tab.
+                    let held = std::mem::take(&mut self.modifiers);
+                    let task = self.update(Message::PaletteChoose(nav));
+                    self.modifiers = held;
+                    return task;
+                }
+            }
+            Message::PaletteOpenInNewTab => {
+                let nav = match self.modal {
+                    Modal::CommandPalette(ref palette) => palette.chosen(),
+                    _ => None,
+                };
+                if let Some(nav) = nav.filter(|n| n.opens_page()) {
+                    self.modal = Modal::None;
+                    return self.run_in_new_tab(Message::PaletteChoose(nav));
                 }
             }
             Message::PaletteChoose(nav) => {
                 self.modal = Modal::None;
+                // Cmd+click on a result opens it in a new Tab.
+                if self.modifiers.command() && nav.opens_page() {
+                    return self.run_in_new_tab(Message::PaletteChoose(nav));
+                }
                 match nav {
                     // Same path as any other view navigation: commits open
                     // issue/project detail edits first.
@@ -7300,13 +7338,12 @@ impl App {
                         let Ok(Some(issue)) = queries::get_issue(&self.db(), &id) else {
                             return Task::none();
                         };
-                        // The same rule as every other open path: the issue's
-                        // team Tab from a team or project Tab, the current
-                        // Tab from a cross-team one. Commits open edits first.
+                        // The same rule as every other open path: in the
+                        // active Tab. Commits open edits first.
                         return self.open_focused_issue(issue);
                     }
                     PaletteNav::Project { project_id, .. } => {
-                        // The project's Tab loads its own team's data.
+                        // The active Tab moves onto the project's team.
                         return self.update(Message::OpenProjectDetail(project_id));
                     }
                 }
@@ -8015,10 +8052,13 @@ impl App {
                 self.window_height = size.height;
             }
             Message::WindowFocused => {
+                // A modifier released while another app had focus never arrived.
+                self.modifiers = keyboard::Modifiers::default();
                 self.terminals.set_window_focused(true);
                 return self.drive_sync(SchedEvent::FocusGained);
             }
             Message::WindowUnfocused => {
+                self.modifiers = keyboard::Modifiers::default();
                 self.terminals.set_window_focused(false);
                 return self.drive_sync(SchedEvent::FocusLost);
             }
@@ -8277,12 +8317,28 @@ impl App {
 
             // --- Projects table (list view) ---
             Message::OpenProjectDetail(project_id) => {
-                // The project's own Tab: focused if open, else opened.
+                // In the active Tab, which follows onto the project's team.
                 let Ok(Some(project)) = queries::get_project(&self.db(), &project_id) else {
                     return Task::none();
                 };
-                let scroll = self.focus_tab(crate::tabs::TabKey::Project(project_id));
-                return Task::batch([scroll, self.open_project_detail(&project)]);
+                self.ensure_tab_set();
+                self.commit_issue_detail();
+                self.commit_project_detail();
+                self.detail_from_my_issues = false;
+                self.detail_from_inbox = false;
+                self.detail_from_dashboard = None;
+                if self.selected_team_id.as_deref() != Some(project.team_id.as_str())
+                    || self.view.is_cross_team()
+                {
+                    self.expanded_teams.insert(project.team_id.clone());
+                    self.selected_team_id = Some(project.team_id.clone());
+                    self.focused_lane = 0;
+                    self.focused_issue = 0;
+                    self.open_view = None;
+                    self.view = View::Board;
+                    self.reload_data();
+                }
+                return self.open_project_detail(&project);
             }
             Message::ProjectSortChanged(sort) => {
                 if self.project_sort == sort {
@@ -8951,20 +9007,7 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let open_terminals: HashMap<String, usize> = self
-            .teams
-            .iter()
-            .map(|t| (t.id.clone(), self.terminals.open_count(&t.id)))
-            .filter(|(_, n)| *n > 0)
-            .collect();
-        let terminal_needs: HashMap<String, crate::terminal::Need> = self
-            .teams
-            .iter()
-            .filter_map(|t| Some((t.id.clone(), self.terminals.team_need(&t.id)?)))
-            .collect();
         let team_sidebar = team_list::view(team_list::SidebarState {
-            open_terminals,
-            terminal_needs,
             teams: &self.teams,
             selected_team_id: self.selected_team_id.as_deref(),
             expanded_teams: &self.expanded_teams,
@@ -9039,7 +9082,7 @@ impl App {
         // Properties, so the page view takes it.
         let panel_scope = self.panel_scope();
         let dock_right = self.terminals.dock() == crate::terminal::panel::Dock::Right;
-        let mut terminal_panel = self.terminals.panel_view(panel_scope.as_ref());
+        let mut terminal_panel = self.terminals.panel_view(panel_scope.as_ref(), &self.tab_titles());
         let terminal_width = self.terminals.right_width(panel_scope.as_ref());
         let mut right_panel = if dock_right { terminal_panel.take() } else { None };
 
@@ -9142,8 +9185,8 @@ impl App {
                     (Some(project), Some(detail)) if detail.project_id == *project_id => {
                         project_detail::view(
                             project,
-                            // A project Tab's root is the project: no Back.
-                            !matches!(self.active_tab_key(), Some(crate::tabs::TabKey::Project(_))),
+                            // Always a way back to the team's Projects.
+                            true,
                             detail,
                             self.detail_team(),
                             &self.detail_members,
@@ -9334,21 +9377,6 @@ impl App {
             None => (header, main_pane),
         };
 
-        let main_pane = if self.removed_team_tab() {
-            iced::widget::container(
-                crate::views::text(
-                    "This team is no longer available. Its Terminals keep running below until you close them.",
-                )
-                .size(14)
-                .color(t::text_muted()),
-            )
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .into()
-        } else {
-            main_pane
-        };
-
         // The main pane is one of the window's base layers (see `theme::base`);
         // the sidebar, bars, Terminal panel and status bar are the others.
         let main_pane: Element<'_, Message> = iced::widget::container(main_pane)
@@ -9369,6 +9397,7 @@ impl App {
             .push(tab_bar::view(
                 &self.tab_labels(),
                 &self.tab_needs(),
+                &self.tab_open_counts(),
                 &self.tab_unread(),
                 self.window_width,
                 self.sidebar_width(),
@@ -9376,7 +9405,7 @@ impl App {
                 self.tab_drag.as_ref().filter(|d| d.moved).map(|d| d.index),
                 !self.closed_tabs.is_empty(),
             ))
-            .push((!self.removed_team_tab()).then_some(header))
+            .push(header)
             .push(main_pane)
             .push(terminal_panel)
             .push(status)
@@ -9488,10 +9517,7 @@ impl App {
                 iced::widget::stack![base, confirm].into()
             }
             Modal::TabCloseConfirm(key) => {
-                let names = self
-                    .tab_terminal_scope(key)
-                    .map(|s| self.terminals.busy_names(&s))
-                    .unwrap_or_default();
+                let names = self.terminals.busy_names(*key);
                 let body = match names.as_slice() {
                     [one] => format!("A program is still running in \"{one}\". Closing this Tab will stop it."),
                     many => format!(
@@ -9503,7 +9529,7 @@ impl App {
                     "Close Tab?",
                     body,
                     "Close",
-                    Message::Tab(TabMessage::CloseConfirmed(key.clone())),
+                    Message::Tab(TabMessage::CloseConfirmed(*key)),
                 );
                 iced::widget::stack![base, confirm].into()
             }

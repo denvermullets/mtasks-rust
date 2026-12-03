@@ -13,7 +13,7 @@ use crate::db::attachments::Attachment;
 use crate::db::panel_states::StoredPanel;
 use crate::saved_view::OpenView;
 use crate::scroll::ScrollKey;
-use crate::tabs::{Page, TabKey, TabSet};
+use crate::tabs::{Page, Tab, TabId, TabKey, TabSet};
 use crate::terminal::Scope;
 
 /// The comment or reply being typed on an issue or project detail, and its
@@ -50,17 +50,19 @@ impl CommentDraft {
 
 /// The page an open issue was opened from, which Back returns to. One level
 /// per Tab, no history: issue A to issue B keeps the page, not A. A team
-/// Tab's issue has no origin (Back is the breadcrumb, as before), and a
-/// project Tab's Back always goes to the project, its root.
+/// Tab's issue has no origin (Back is the breadcrumb, as before).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DetailFrom {
     pub my_issues: bool,
     pub inbox: bool,
     /// The Dashboard's local id.
     pub dashboard: Option<String>,
-    /// The team-level page (Board, Roadmap, ...) a team Tab's issue was
-    /// opened from. Never an issue page.
+    /// The team-level page (Board, Roadmap, a project, ...) a team Tab's issue
+    /// was opened from. Never an issue page.
     pub page: Option<View>,
+    /// The team `page` belongs to. Navigation stays in the Tab, so an issue
+    /// from another team moves the Tab onto that team; Back goes home first.
+    pub page_team: Option<String>,
 }
 
 /// Where Back from a dependency map goes when the map was opened from a
@@ -100,10 +102,9 @@ pub enum Back {
     MyIssues,
     Inbox,
     Dashboard(String),
-    /// The Tab's root page: the project, in a project Tab.
-    TabRoot,
-    /// The page a team Tab's issue was opened from.
-    Page(View),
+    /// The page a team Tab's issue was opened from, and the team that page
+    /// belongs to (`None` when it wasn't recorded: stay on the current team).
+    Page(View, Option<String>),
 }
 
 /// The one level of Back for an open issue in the Tab `key`, or `None` when
@@ -117,13 +118,11 @@ pub fn back_target(key: &TabKey, from: &DetailFrom) -> Option<Back> {
         Some(Back::Inbox)
     } else if let Some(id) = &from.dashboard {
         Some(Back::Dashboard(id.clone()))
-    } else if matches!(key, TabKey::Project(_)) {
-        Some(Back::TabRoot)
     } else if matches!(key, TabKey::Team(_)) {
         from.page
             .clone()
             .filter(|v| !matches!(v, View::IssueDetail(_)))
-            .map(Back::Page)
+            .map(|view| Back::Page(view, from.page_team.clone()))
     } else {
         None
     }
@@ -191,32 +190,17 @@ impl ParkedTab {
     }
 }
 
-/// The Terminal strip the Tab `key` shows (ADR 0003). A project Tab shows its
-/// project's, on every page (an issue opened in it included); its team is
-/// `project_team`. A team Tab shows the team's own, or a project's while that
-/// project's page (`viewed_project`) is open in it. A cross-team Tab shows
-/// none, whatever page it is on: an issue opened there from another team
-/// switches the selected team, and must not bring that team's panel.
-pub fn panel_scope(
-    key: &TabKey,
-    project_team: Option<&str>,
-    viewed_project: Option<&str>,
-) -> Option<Scope> {
+/// The panel Tab `tab` shows (ADR 0004): its own Terminals, on every page of
+/// the Tab. `key` says where the Tab is now, which only decides what a new
+/// Terminal started there gets (`Scope::team`, `Scope::project`). A Tab on a
+/// cross-team page (My Issues, Inbox,
+/// a Dashboard) has the same panel, with no team (`Scope::NO_TEAM`): its new
+/// Terminals start in the home folder and are named "Terminal N".
+pub fn panel_scope(tab: TabId, key: &TabKey) -> Option<Scope> {
     match key {
-        TabKey::Team(id) => Some(match viewed_project {
-            Some(p) => Scope::project(id.as_str(), p),
-            None => Scope::team(id.as_str()),
-        }),
-        TabKey::Project(p) => project_team.map(|t| Scope::project(t, p.as_str())),
-        TabKey::MyIssues | TabKey::Inbox | TabKey::Dashboard(_) => None,
+        TabKey::Team(id) => Some(Scope::new(tab, id.as_str(), None)),
+        TabKey::MyIssues | TabKey::Inbox | TabKey::Dashboard(_) => Some(Scope::new(tab, Scope::NO_TEAM, None)),
     }
-}
-
-/// Whether a Tab whose team was removed stays open: a team Tab does while the
-/// team still has Terminals (`team_has_terminals`), since the sidebar row that
-/// reached them is gone. Any other Tab closes with its subject.
-pub fn keeps_removed_team(key: &TabKey, team_has_terminals: impl Fn(&str) -> bool) -> bool {
-    matches!(key, TabKey::Team(id) if team_has_terminals(id))
 }
 
 /// The panel of every open team or project Tab, for storing. The active Tab's
@@ -227,50 +211,48 @@ pub fn panel_rows(
     set: &TabSet,
     live: &StoredPanel,
     parked: &Parked,
-    restored: &HashMap<TabKey, StoredPanel>,
-) -> Vec<(Option<TabKey>, StoredPanel)> {
+    restored: &HashMap<TabId, StoredPanel>,
+) -> Vec<(Option<TabId>, StoredPanel)> {
     set.tabs()
         .iter()
         .enumerate()
-        .filter(|(_, key)| !key.is_cross_team())
-        .filter_map(|(i, key)| {
+        .filter_map(|(i, tab)| {
             let panel = if i == set.active_index() {
                 Some(live.clone())
             } else {
                 parked
-                    .get(key)
+                    .get(tab.id)
                     .and_then(|p| p.panel.clone())
-                    .or_else(|| restored.get(key).cloned())
+                    .or_else(|| restored.get(&tab.id).cloned())
             };
-            panel.map(|p| (Some(key.clone()), p))
+            panel.map(|p| (Some(tab.id), p))
         })
         .collect()
 }
 
 /// The panels a launch gives back to its Tabs. `rows` is what was stored:
 /// each Tab's own, and the one implicit panel saved before Tabs had their
-/// own. A row for a Tab that isn't open, or for a cross-team Tab (no panel),
-/// is dropped. The implicit panel moves onto `active` when that is a team or
-/// project Tab with no panel of its own; otherwise it is dropped.
+/// own. A row for a Tab that isn't open is dropped. The implicit panel moves
+/// onto `active` when that Tab has no panel of its own.
 pub fn launch_panels(
-    rows: Vec<(Option<TabKey>, StoredPanel)>,
-    open: &[TabKey],
-    active: &TabKey,
-) -> HashMap<TabKey, StoredPanel> {
+    rows: Vec<(Option<TabId>, StoredPanel)>,
+    open: &[Tab],
+    active: &Tab,
+) -> HashMap<TabId, StoredPanel> {
     let mut out = HashMap::new();
     let mut implicit = None;
     for (tab, panel) in rows {
         match tab {
-            Some(key) if open.contains(&key) && !key.is_cross_team() => {
-                out.entry(key).or_insert(panel);
+            Some(id) if open.iter().any(|t| t.id == id) => {
+                out.entry(id).or_insert(panel);
             }
             None => implicit = implicit.or(Some(panel)),
             Some(_) => {}
         }
     }
     if let Some(panel) = implicit {
-        if !active.is_cross_team() && open.contains(active) {
-            out.entry(active.clone()).or_insert(panel);
+        if open.iter().any(|t| t.id == active.id) {
+            out.entry(active.id).or_insert(panel);
         }
     }
     out
@@ -310,71 +292,87 @@ pub fn restore_offsets(
 }
 
 #[derive(Debug, Default)]
-pub struct Parked(HashMap<TabKey, ParkedTab>);
+pub struct Parked(HashMap<TabId, ParkedTab>);
 
 impl Parked {
-    pub fn save(&mut self, key: TabKey, tab: ParkedTab) {
-        self.0.insert(key, tab);
+    pub fn save(&mut self, id: TabId, tab: ParkedTab) {
+        self.0.insert(id, tab);
     }
 
     /// Take a Tab's parked state out: it becomes the live state. `None` on a
     /// Tab's first focus.
-    pub fn take(&mut self, key: &TabKey) -> Option<ParkedTab> {
-        self.0.remove(key)
+    pub fn take(&mut self, id: TabId) -> Option<ParkedTab> {
+        self.0.remove(&id)
     }
 
     /// A parked Tab's state, without taking it.
-    pub fn get(&self, key: &TabKey) -> Option<&ParkedTab> {
-        self.0.get(key)
+    pub fn get(&self, id: TabId) -> Option<&ParkedTab> {
+        self.0.get(&id)
     }
 
     /// Forget a closed Tab's state. Returns it so the caller can discard what
     /// it owned, such as a comment draft's staged files.
-    pub fn forget(&mut self, key: &TabKey) -> Option<ParkedTab> {
-        self.0.remove(key)
+    pub fn forget(&mut self, id: TabId) -> Option<ParkedTab> {
+        self.0.remove(&id)
     }
 }
 
 /// The outcome of asking the set to change focus. On `Moved` the caller
-/// stashes the live state under `from` and restores `to`.
+/// stashes the live state under `from.id` and restores `to`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Switch {
     Stay,
-    Moved { from: TabKey, to: TabKey },
+    Moved { from: Tab, to: Tab },
 }
 
-/// Focus the Tab for `to`, opening it if needed. No key ever gets a second Tab.
-/// This is how every Tab kind is opened.
+/// Focus the first Tab on `to`, opening one if none is (test helper: navigation no longer
+/// does this, it stays in the active Tab, see `follow_key`).
+#[cfg(test)]
 pub fn focus_key(set: &mut TabSet, to: TabKey) -> Switch {
     let from = set.active().clone();
-    if from == to {
+    if from.key == to {
         return Switch::Stay;
     }
-    set.open(to.clone());
-    Switch::Moved { from, to }
+    set.open(to);
+    Switch::Moved { from, to: set.active().clone() }
 }
 
-/// Focus the team's Tab, opening it if needed. A team never gets a second Tab.
+/// Focus the team's Tab, opening it if needed.
+#[cfg(test)]
 pub fn focus_team(set: &mut TabSet, team_id: &str) -> Switch {
     focus_key(set, TabKey::Team(team_id.to_string()))
 }
 
 /// The view a Tab parks under `key`. An open issue parks as itself in any
-/// Tab (a cross-team Tab keeps it as the Tab's page, ADR 0001). A team Tab's
-/// project detail parks as the Board; a project or cross-team Tab's other
-/// views park as that Tab's own page.
+/// Tab (a cross-team Tab keeps it as the Tab's page, ADR 0001). A team Tab
+/// parks whatever page it is on, a project's included; a cross-team Tab has
+/// one page of its own and parks that.
 pub fn parked_view(key: &TabKey, view: View) -> View {
     match (key, view) {
         (_, view) if view.issue_id().is_some() => view,
-        // Like ProjectDetail: a team Tab parks the Board, a project Tab keeps
-        // the map as its page.
-        (TabKey::Team(_), view) if view.project_id().is_some() => View::Board,
-        (TabKey::Project(_), view @ View::ProjectDependencyMap { .. }) => view,
         (TabKey::Team(_), other) => other,
-        // Project and cross-team Tabs have one page of their own. Whatever
-        // else the live view is parks as that page.
         (key, _) => root_view(key),
     }
+}
+
+/// The key the active Tab should have after navigation, or `None` when it
+/// already has it (ADR 0004: navigation stays in the Tab, and the Tab follows
+/// where it went). A cross-team page is its own key. An issue (or its map)
+/// opened from a cross-team page leaves the Tab where it is (`cross_origin`:
+/// the detail remembers a My Issues / Inbox / Dashboard origin). Anything
+/// else is a page of the selected team.
+pub fn follow_key(
+    active: &TabKey,
+    view: &View,
+    cross_origin: bool,
+    selected_team: Option<&str>,
+) -> Option<TabKey> {
+    let wanted = match cross_team_key(view) {
+        Some(key) => key,
+        None if active.is_cross_team() && cross_origin => return None,
+        None => TabKey::Team(selected_team?.to_string()),
+    };
+    (wanted != *active).then_some(wanted)
 }
 
 /// The view to restore for a parked Tab: an issue deleted while the Tab was
@@ -388,9 +386,9 @@ pub fn resolve_parked(
 ) -> (View, bool) {
     // `exists` answers for an issue id or a project id (a project map). Only
     // a project's detail is left to the caller, which has its own fallback.
-    let gone = match (&view, view.issue_id(), view.project_id()) {
-        (_, Some(id), _) => !exists(id),
-        (View::ProjectDependencyMap { .. }, _, Some(id)) => !exists(id),
+    let gone = match (view.issue_id(), view.project_id()) {
+        (Some(id), _) => !exists(id),
+        (_, Some(id)) => !exists(id),
         _ => false,
     };
     if gone {
@@ -400,28 +398,23 @@ pub fn resolve_parked(
     }
 }
 
-/// The text a Tab shows in the bar. A team reads "IDENT Name"; a project
-/// reads "Name · IDENT" with its team's identifier last, so a team and a
-/// project with similar names differ at a glance; a page is its name.
-/// Lookups return `(identifier, name)` for a team, `(name, team id)` for a
-/// project and the name for a Dashboard; a missing row gives a plain kind
-/// word, never an empty label.
+/// The text a Tab shows in the bar. A team reads "IDENT Name"; a Tab on a
+/// project (`project` is the project's name) reads "Name · IDENT" with its
+/// team's identifier last, so a team and a project with similar names differ
+/// at a glance; a page is its name. Lookups return `(identifier, name)` for a
+/// team and the name for a Dashboard; a missing row gives a plain kind word,
+/// never an empty label.
 pub fn label(
     key: &TabKey,
+    project: Option<&str>,
     team: impl Fn(&str) -> Option<(String, String)>,
-    project: impl Fn(&str) -> Option<(String, String)>,
     dashboard: impl Fn(&str) -> Option<String>,
 ) -> String {
     match key {
-        TabKey::Team(id) => team(id)
-            .map(|(identifier, name)| format!("{identifier} {name}"))
-            .unwrap_or_else(|| "Team".to_string()),
-        TabKey::Project(id) => match project(id) {
-            Some((name, team_id)) => match team(&team_id) {
-                Some((identifier, _)) => format!("{name} \u{b7} {identifier}"),
-                None => name,
-            },
-            None => "Project".to_string(),
+        TabKey::Team(id) => match (team(id), project) {
+            (Some((identifier, _)), Some(name)) => format!("{name} \u{b7} {identifier}"),
+            (Some((identifier, name)), None) => format!("{identifier} {name}"),
+            (None, _) => "Team".to_string(),
         },
         TabKey::MyIssues => "My Issues".to_string(),
         TabKey::Inbox => "Inbox".to_string(),
@@ -444,7 +437,6 @@ pub fn cross_team_key(view: &View) -> Option<TabKey> {
 pub fn root_view(key: &TabKey) -> View {
     match key {
         TabKey::Team(_) => View::Board,
-        TabKey::Project(id) => View::ProjectDetail(id.clone()),
         TabKey::MyIssues => View::MyIssues,
         TabKey::Inbox => View::Inbox,
         TabKey::Dashboard(id) => View::Dashboard(id.clone()),
@@ -452,14 +444,22 @@ pub fn root_view(key: &TabKey) -> View {
 }
 
 /// The page to store for a Tab so a relaunch can return to it: a team-level
-/// page, or the Tab's open Saved view on its board. An issue or project
-/// detail, and every page of a project or cross-team Tab, is the root (a
-/// team's Board, or the project or page itself).
-pub fn stored_page(key: &TabKey, view: &View, open_view: Option<&OpenView>) -> Page {
+/// page, the project the Tab is on, or the Tab's open Saved view on its
+/// board. An open issue is the page it was opened from (`from_page`, the
+/// Board when it has none), and every page of a cross-team Tab is the root
+/// (the page itself).
+pub fn stored_page(key: &TabKey, view: &View, open_view: Option<&OpenView>, from_page: Option<&View>) -> Page {
     if !matches!(key, TabKey::Team(_)) {
         return Page::Root;
     }
+    let view = match (view, from_page) {
+        (View::IssueDetail(_), Some(from)) => from,
+        _ => view,
+    };
     match view {
+        View::ProjectDetail(id) | View::ProjectDependencyMap { project_id: id, .. } => {
+            Page::Project(id.clone())
+        }
         View::Board => open_view.map_or(Page::Board, |v| Page::SavedView(v.view_id.clone())),
         View::ProjectList => Page::Projects,
         View::Roadmap => Page::Roadmap,
@@ -478,6 +478,8 @@ pub fn page_view(key: &TabKey, page: &Page) -> View {
         Page::Projects => View::ProjectList,
         Page::Roadmap => View::Roadmap,
         Page::Recurring => View::RecurringIssues,
+        // The caller falls back to the Board if the project is gone.
+        Page::Project(id) => View::ProjectDetail(id.clone()),
         Page::Root | Page::Board | Page::SavedView(_) => View::Board,
     }
 }
@@ -491,14 +493,14 @@ pub fn focus_index(set: &mut TabSet, index: usize) -> Switch {
     Switch::Moved { from, to: set.active().clone() }
 }
 
-/// The outcome of closing a Tab. `closed` is the key that went away (its
+/// The outcome of closing a Tab. `tab` is the Tab that went away (its
 /// parked state is to be forgotten, and a comment draft with it); `to` is the
 /// Tab to make live when the active Tab was the one closed, or when closing
 /// the last Tab opened the Home page. `None` when the active Tab is unchanged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Closed {
-    pub closed: TabKey,
-    pub to: Option<TabKey>,
+    pub tab: Tab,
+    pub to: Option<Tab>,
 }
 
 /// Close the Tab at `index`. Out of range does nothing (`None`). The last Tab
@@ -507,7 +509,7 @@ pub fn close_index(set: &mut TabSet, index: usize, home: &TabKey) -> Option<Clos
     let closed = set.tabs().get(index)?.clone();
     let changed = set.close(index, home);
     let to = changed.then(|| set.active().clone());
-    Some(Closed { closed, to })
+    Some(Closed { tab: closed, to })
 }
 
 #[cfg(test)]
@@ -518,34 +520,77 @@ mod tests {
         TabKey::Team(id.into())
     }
 
+    /// A stable id per page, so a test can park and take by what it names.
+    fn tid(key: &TabKey) -> TabId {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        format!("{key:?}").hash(&mut h);
+        TabId::parse(&uuid::Uuid::from_u128(h.finish() as u128).to_string()).unwrap()
+    }
+
+    fn tab(key: TabKey) -> Tab {
+        Tab { id: tid(&key), key }
+    }
+
     #[test]
     fn focusing_the_active_team_stays() {
         let mut set = TabSet::new(team("a"));
         assert_eq!(focus_team(&mut set, "a"), Switch::Stay);
-        assert_eq!(set.tabs().len(), 1);
+        assert_eq!(set.keys().len(), 1);
     }
 
     #[test]
-    fn a_team_never_gets_two_tabs() {
+    fn focusing_a_team_opens_or_focuses_its_first_tab() {
         let mut set = TabSet::new(team("a"));
-        assert_eq!(
-            focus_team(&mut set, "b"),
-            Switch::Moved { from: team("a"), to: team("b") }
-        );
+        let Switch::Moved { from, to } = focus_team(&mut set, "b") else { panic!() };
+        assert_eq!((from.key, to.key), (team("a"), team("b")));
         focus_team(&mut set, "a");
         focus_team(&mut set, "b");
-        assert_eq!(set.tabs(), &[team("a"), team("b")]);
-        assert_eq!(set.active(), &team("b"));
+        assert_eq!(set.keys(), &[team("a"), team("b")]);
+        assert_eq!(set.active_key(), &team("b"));
+    }
+
+    #[test]
+    fn two_tabs_on_the_same_team_park_and_restore_separately_by_id() {
+        let mut set = TabSet::new(team("a"));
+        let first = set.active_id();
+        let second = set.open_new(team("a"));
+        let mut parked = Parked::default();
+        parked.save(first, ParkedTab::new(View::Roadmap, Some("a".into())));
+        parked.save(second, ParkedTab::new(View::ProjectList, Some("a".into())));
+        assert_eq!(parked.get(first).unwrap().view, View::Roadmap);
+        assert_eq!(parked.take(second).unwrap().view, View::ProjectList);
+        assert!(parked.take(second).is_none());
+        assert_eq!(parked.take(first).unwrap().view, View::Roadmap);
+    }
+
+    #[test]
+    fn two_tabs_on_the_same_team_keep_their_own_panels_across_store_and_launch() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        let mut set = TabSet::new(team("a"));
+        let first = set.active_id();
+        let second = set.open_new(team("a"));
+        set.focus_id(first);
+        let mut parked = Parked::default();
+        let mut p = ParkedTab::new(View::Board, Some("a".into()));
+        p.panel = Some(stored("columns", "k2"));
+        parked.save(second, p);
+        let rows = panel_rows(&set, &stored("grid", "k1"), &parked, &HashMap::new());
+        assert_eq!(rows.len(), 2);
+        crate::db::panel_states::save(&conn, &rows).unwrap();
+        let loaded = crate::db::panel_states::load(&conn).unwrap();
+        let got = launch_panels(loaded, set.tabs(), set.active());
+        assert_eq!(got[&first], stored("grid", "k1"));
+        assert_eq!(got[&second], stored("columns", "k2"));
     }
 
     #[test]
     fn focus_index_moves_or_stays() {
         let mut set = TabSet::new(team("a"));
         focus_team(&mut set, "b");
-        assert_eq!(
-            focus_index(&mut set, 0),
-            Switch::Moved { from: team("b"), to: team("a") }
-        );
+        let Switch::Moved { from, to } = focus_index(&mut set, 0) else { panic!() };
+        assert_eq!((from.key, to.key), (team("b"), team("a")));
         assert_eq!(focus_index(&mut set, 0), Switch::Stay);
         assert_eq!(focus_index(&mut set, 9), Switch::Stay);
     }
@@ -553,13 +598,13 @@ mod tests {
     #[test]
     fn parked_tabs_stay_separate_and_come_back_once() {
         let mut parked = Parked::default();
-        parked.save(team("a"), ParkedTab::new(View::Roadmap, Some("a".into())));
-        parked.save(team("b"), ParkedTab::new(View::ProjectList, Some("b".into())));
-        let a = parked.take(&team("a")).unwrap();
+        parked.save(tid(&team("a")), ParkedTab::new(View::Roadmap, Some("a".into())));
+        parked.save(tid(&team("b")), ParkedTab::new(View::ProjectList, Some("b".into())));
+        let a = parked.take(tid(&team("a"))).unwrap();
         assert_eq!(a.view, View::Roadmap);
         assert_eq!(a.selected_team_id.as_deref(), Some("a"));
-        assert!(parked.take(&team("a")).is_none());
-        assert_eq!(parked.take(&team("b")).unwrap().view, View::ProjectList);
+        assert!(parked.take(tid(&team("a"))).is_none());
+        assert_eq!(parked.take(tid(&team("b"))).unwrap().view, View::ProjectList);
     }
 
     fn stored(layout: &str, key: &str) -> StoredPanel {
@@ -578,12 +623,12 @@ mod tests {
         proj.panel = Some(stored("single", "k"));
         let mut b = ParkedTab::new(View::Board, Some("b".into()));
         b.panel = Some(StoredPanel { height: Some(400.0), ..stored("columns", "kb") });
-        parked.save(team("a"), a);
-        parked.save(TabKey::Project("p".into()), proj);
-        parked.save(team("b"), b);
-        let a = parked.take(&team("a")).unwrap().panel.unwrap();
-        let proj = parked.take(&TabKey::Project("p".into())).unwrap().panel.unwrap();
-        let b = parked.take(&team("b")).unwrap().panel.unwrap();
+        parked.save(tid(&team("a")), a);
+        parked.save(tid(&team("p")), proj);
+        parked.save(tid(&team("b")), b);
+        let a = parked.take(tid(&team("a"))).unwrap().panel.unwrap();
+        let proj = parked.take(tid(&team("p"))).unwrap().panel.unwrap();
+        let b = parked.take(tid(&team("b"))).unwrap().panel.unwrap();
         assert_eq!((a.layout.as_str(), proj.layout.as_str(), b.layout.as_str()), ("grid", "single", "columns"));
         assert_eq!(a.panes[0], proj.panes[0], "one Terminal in two Tabs");
         assert_eq!((a.height, b.height), (None, Some(400.0)));
@@ -595,47 +640,33 @@ mod tests {
         let mut parked = Parked::default();
         let mut a = ParkedTab::new(View::Board, Some("a".into()));
         a.panel = Some(stored("columns", "k"));
-        parked.save(team("a"), a);
-        let forgotten = parked.forget(&team("a")).unwrap();
+        parked.save(tid(&team("a")), a);
+        let forgotten = parked.forget(tid(&team("a"))).unwrap();
         assert_eq!(forgotten.panel.unwrap().panes[0].as_deref(), Some("k"));
-        assert!(parked.take(&team("a")).is_none());
+        assert!(parked.take(tid(&team("a"))).is_none());
     }
 
     #[test]
-    fn only_team_and_project_tabs_show_a_panel() {
-        assert_eq!(panel_scope(&team("a"), None, None), Some(Scope::team("a")));
-        // Even with another team's issue open in the Tab.
+    fn cross_team_pages_show_the_tabs_panel_with_no_team() {
+        let tab = Scope::tab_n(3);
+        assert_eq!(panel_scope(tab, &team("a")), Some(Scope::new(tab, "a", None)));
         for key in [TabKey::MyIssues, TabKey::Inbox, TabKey::Dashboard("d".into())] {
-            assert_eq!(panel_scope(&key, Some("other"), None), None);
+            assert_eq!(panel_scope(tab, &key), Some(Scope::new(tab, Scope::NO_TEAM, None)));
         }
     }
 
     #[test]
-    fn a_project_tab_shows_its_projects_strip_on_every_page() {
-        let p = TabKey::Project("p".into());
-        assert_eq!(panel_scope(&p, Some("a"), None), Some(Scope::project("a", "p")));
-        assert_eq!(panel_scope(&p, Some("a"), Some("p")), Some(Scope::project("a", "p")));
-    }
-
-    #[test]
-    fn a_team_tab_shows_a_projects_strip_while_that_project_is_open() {
-        assert_eq!(panel_scope(&team("a"), None, Some("p")), Some(Scope::project("a", "p")));
-    }
-
-    #[test]
-    fn only_a_team_tab_with_terminals_survives_its_teams_removal() {
-        let has = |id: &str| id == "a";
-        assert!(keeps_removed_team(&team("a"), has));
-        assert!(!keeps_removed_team(&team("b"), has));
-        assert!(!keeps_removed_team(&TabKey::Project("a".into()), has));
-        assert!(!keeps_removed_team(&TabKey::Dashboard("a".into()), has));
+    fn the_panel_belongs_to_the_tab_not_the_page() {
+        let (one, two) = (Scope::tab_n(1), Scope::tab_n(2));
+        assert_ne!(panel_scope(one, &team("a")), panel_scope(two, &team("a")));
+        assert_eq!(panel_scope(one, &team("a")).unwrap().tab, one);
     }
 
     #[test]
     fn two_tabs_with_different_layouts_survive_store_and_launch() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::db::migrations::run(&conn).unwrap();
-        let project = TabKey::Project("p".into());
+        let project = team("p");
         let mut set = TabSet::new(team("a"));
         set.open(project.clone());
         set.open(TabKey::Inbox);
@@ -646,53 +677,56 @@ mod tests {
         let mut parked = Parked::default();
         let mut p = ParkedTab::new(View::ProjectDetail("p".into()), Some("a".into()));
         p.panel = Some(stored("columns", "k2"));
-        parked.save(project.clone(), p);
+        parked.save(set.tabs()[1].id, p);
         let mut restored = HashMap::new();
-        restored.insert(team("never-focused"), stored("single", "k3"));
+        restored.insert(set.tabs()[3].id, stored("single", "k3"));
         let rows = panel_rows(&set, &stored("grid", "k1"), &parked, &restored);
         assert_eq!(rows.len(), 3, "the Inbox Tab has no panel");
 
         crate::db::panel_states::save(&conn, &rows).unwrap();
         let loaded = crate::db::panel_states::load(&conn).unwrap();
-        let got = launch_panels(loaded, set.tabs(), &team("a"));
-        assert_eq!(got[&team("a")], stored("grid", "k1"));
-        assert_eq!(got[&project], stored("columns", "k2"));
-        assert_eq!(got[&team("never-focused")], stored("single", "k3"));
+        let got = launch_panels(loaded, set.tabs(), set.active());
+        assert_eq!(got[&set.tabs()[0].id], stored("grid", "k1"));
+        assert_eq!(got[&set.tabs()[1].id], stored("columns", "k2"));
+        assert_eq!(got[&set.tabs()[3].id], stored("single", "k3"));
     }
 
     #[test]
     fn launch_gives_each_open_team_or_project_tab_its_own_panel() {
-        let open = [team("a"), TabKey::Project("p".into()), TabKey::MyIssues];
+        let open = [tab(team("a")), tab(team("p")), tab(TabKey::MyIssues)];
         let rows = vec![
-            (Some(team("a")), stored("grid", "k1")),
-            (Some(TabKey::Project("p".into())), stored("columns", "k2")),
-            (Some(team("gone")), stored("single", "k3")),
-            (Some(TabKey::MyIssues), stored("single", "k4")),
+            (Some(tid(&team("a"))), stored("grid", "k1")),
+            (Some(tid(&team("p"))), stored("columns", "k2")),
+            (Some(tid(&team("gone"))), stored("single", "k3")),
+            (Some(tid(&TabKey::MyIssues)), stored("single", "k4")),
         ];
-        let got = launch_panels(rows, &open, &team("a"));
-        assert_eq!(got.len(), 2);
-        assert_eq!(got[&team("a")].layout, "grid");
-        assert_eq!(got[&TabKey::Project("p".into())].layout, "columns");
+        let got = launch_panels(rows, &open, &open[0]);
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[&tid(&TabKey::MyIssues)].layout, "single");
+        assert_eq!(got[&tid(&team("a"))].layout, "grid");
+        assert_eq!(got[&tid(&team("p"))].layout, "columns");
     }
 
     #[test]
     fn the_implicit_panel_moves_onto_the_active_tab_unless_it_has_its_own() {
-        let open = [team("a"), team("b")];
+        let open = [tab(team("a")), tab(team("b"))];
+        let b = tid(&team("b"));
         let implicit = vec![(None, stored("grid", "k"))];
-        let got = launch_panels(implicit.clone(), &open, &team("b"));
-        assert_eq!(got.keys().collect::<Vec<_>>(), vec![&team("b")]);
+        let got = launch_panels(implicit.clone(), &open, &open[1]);
+        assert_eq!(got.keys().collect::<Vec<_>>(), vec![&b]);
         let mut rows = implicit.clone();
-        rows.push((Some(team("b")), stored("columns", "kb")));
-        assert_eq!(launch_panels(rows, &open, &team("b"))[&team("b")].layout, "columns");
-        // Dropped cleanly on a cross-team Tab or one that isn't open.
-        assert!(launch_panels(implicit.clone(), &[TabKey::MyIssues], &TabKey::MyIssues).is_empty());
-        assert!(launch_panels(implicit, &open, &team("z")).is_empty());
+        rows.push((Some(b), stored("columns", "kb")));
+        assert_eq!(launch_panels(rows, &open, &open[1])[&b].layout, "columns");
+        // A cross-team Tab takes it like any other; one that isn't open drops it.
+        let inbox = tab(TabKey::MyIssues);
+        assert_eq!(launch_panels(implicit.clone(), &[inbox.clone()], &inbox).len(), 1);
+        assert!(launch_panels(implicit, &open, &tab(team("z"))).is_empty());
     }
 
     #[test]
     fn an_open_issue_parks_as_itself_in_every_tab() {
         let detail = View::IssueDetail("i".into());
-        let project = TabKey::Project("p".into());
+        let project = team("p");
         assert_eq!(parked_view(&team("a"), detail.clone()), detail);
         assert_eq!(parked_view(&project, detail.clone()), detail);
         assert_eq!(parked_view(&TabKey::MyIssues, detail.clone()), detail);
@@ -706,10 +740,10 @@ mod tests {
         let none = |_: &str| false;
         let all = |_: &str| true;
         assert_eq!(resolve_parked(&team("a"), gone.clone(), none), (View::Board, true));
-        assert_eq!(
-            resolve_parked(&TabKey::Project("p".into()), gone.clone(), none),
-            (View::ProjectDetail("p".into()), true)
-        );
+        // A project deleted while its Tab was parked: the Tab goes to its root.
+        let project = View::ProjectDetail("p".into());
+        assert_eq!(resolve_parked(&team("a"), project.clone(), none), (View::Board, true));
+        assert_eq!(resolve_parked(&team("a"), project.clone(), all), (project, false));
         assert_eq!(resolve_parked(&TabKey::MyIssues, gone.clone(), none), (View::MyIssues, true));
         assert_eq!(resolve_parked(&TabKey::Inbox, gone.clone(), none), (View::Inbox, true));
         assert_eq!(
@@ -726,12 +760,12 @@ mod tests {
         let mut parked = Parked::default();
         let from = DetailFrom { inbox: true, ..DetailFrom::default() };
         parked.save(
-            TabKey::Inbox,
+            tid(&TabKey::Inbox),
             ParkedTab { detail_from: from.clone(), ..ParkedTab::new(View::IssueDetail("i".into()), None) },
         );
-        parked.save(TabKey::MyIssues, ParkedTab::new(View::MyIssues, None));
-        assert_eq!(parked.take(&TabKey::MyIssues).unwrap().detail_from, DetailFrom::default());
-        assert_eq!(parked.take(&TabKey::Inbox).unwrap().detail_from, from);
+        parked.save(tid(&TabKey::MyIssues), ParkedTab::new(View::MyIssues, None));
+        assert_eq!(parked.take(tid(&TabKey::MyIssues)).unwrap().detail_from, DetailFrom::default());
+        assert_eq!(parked.take(tid(&TabKey::Inbox)).unwrap().detail_from, from);
     }
 
     #[test]
@@ -746,17 +780,17 @@ mod tests {
             back_target(&TabKey::Dashboard("d".into()), &dash),
             Some(Back::Dashboard("d".into()))
         );
-        assert_eq!(back_target(&TabKey::Project("p".into()), &none), Some(Back::TabRoot));
+
         assert_eq!(back_target(&team("a"), &none), None);
         let from_roadmap = DetailFrom { page: Some(View::Roadmap), ..none };
-        assert_eq!(back_target(&team("a"), &from_roadmap), Some(Back::Page(View::Roadmap)));
+        assert_eq!(back_target(&team("a"), &from_roadmap), Some(Back::Page(View::Roadmap, None)));
     }
 
     #[test]
     fn a_team_tab_goes_back_to_the_page_not_to_issue_a() {
         // The origin is a page, never an issue: opening B from A keeps it.
         let from = DetailFrom { page: Some(View::Board), ..DetailFrom::default() };
-        assert_eq!(back_target(&team("a"), &from), Some(Back::Page(View::Board)));
+        assert_eq!(back_target(&team("a"), &from), Some(Back::Page(View::Board, None)));
         let bad = DetailFrom { page: Some(View::IssueDetail("a".into())), ..DetailFrom::default() };
         assert_eq!(back_target(&team("a"), &bad), None);
     }
@@ -776,10 +810,10 @@ mod tests {
         let mut parked = Parked::default();
         let from = DetailFrom { my_issues: true, ..DetailFrom::default() };
         parked.save(
-            TabKey::MyIssues,
+            tid(&TabKey::MyIssues),
             ParkedTab { detail_from: from, ..ParkedTab::new(View::IssueDetail("i".into()), None) },
         );
-        let back = parked.take(&TabKey::MyIssues).unwrap();
+        let back = parked.take(tid(&TabKey::MyIssues)).unwrap();
         assert_eq!(back_target(&TabKey::MyIssues, &back.detail_from), Some(Back::MyIssues));
     }
 
@@ -797,8 +831,8 @@ mod tests {
 
     #[test]
     fn other_views_park_as_their_tabs_page() {
-        let project = TabKey::Project("p".into());
-        assert_eq!(parked_view(&team("a"), View::ProjectDetail("p".into())), View::Board);
+        let project = team("p");
+        assert_eq!(parked_view(&team("a"), View::ProjectDetail("p".into())), View::ProjectDetail("p".into()));
         // Team-level pages and a project Tab's own page park as they are.
         assert_eq!(parked_view(&team("a"), View::RecurringIssues), View::RecurringIssues);
         assert_eq!(
@@ -831,11 +865,20 @@ mod tests {
         }
     }
 
+    fn label_on(project: &str, key: &TabKey) -> String {
+        label(
+            key,
+            Some(project),
+            |id| (id == "t").then(|| ("JAIT".to_string(), "Desktop".to_string())),
+            |id| (id == "d").then(|| "Weekly".to_string()),
+        )
+    }
+
     fn label_of(key: &TabKey) -> String {
         label(
             key,
+            None,
             |id| (id == "t").then(|| ("JAIT".to_string(), "Desktop".to_string())),
-            |id| (id == "p").then(|| ("Desktop".to_string(), "t".to_string())),
             |id| (id == "d").then(|| "Weekly".to_string()),
         )
     }
@@ -843,7 +886,7 @@ mod tests {
     #[test]
     fn labels_say_what_each_tab_is() {
         assert_eq!(label_of(&team("t")), "JAIT Desktop");
-        assert_eq!(label_of(&TabKey::Project("p".into())), "Desktop \u{b7} JAIT");
+        assert_eq!(label_on("Desktop", &team("t")), "Desktop \u{b7} JAIT");
         assert_eq!(label_of(&TabKey::MyIssues), "My Issues");
         assert_eq!(label_of(&TabKey::Inbox), "Inbox");
         assert_eq!(label_of(&TabKey::Dashboard("d".into())), "Weekly");
@@ -851,30 +894,29 @@ mod tests {
 
     #[test]
     fn a_team_and_a_project_with_similar_names_get_different_labels() {
-        assert_ne!(label_of(&team("t")), label_of(&TabKey::Project("p".into())));
+        assert_ne!(label_of(&team("t")), label_on("Desktop", &team("t")));
     }
 
     #[test]
     fn a_missing_row_still_gets_a_label() {
         assert_eq!(label_of(&team("gone")), "Team");
-        assert_eq!(label_of(&TabKey::Project("gone".into())), "Project");
+        assert_eq!(label_on("Desktop", &team("gone")), "Team");
         assert_eq!(label_of(&TabKey::Dashboard("gone".into())), "Dashboard");
     }
 
     #[test]
     fn focus_key_opens_each_kind_once_and_reports_the_move() {
         let mut set = TabSet::new(team("a"));
-        for key in [TabKey::Project("p".into()), TabKey::MyIssues, TabKey::Inbox, TabKey::Dashboard("d".into())] {
+        for key in [team("p"), TabKey::MyIssues, TabKey::Inbox, TabKey::Dashboard("d".into())] {
             let from = set.active().clone();
-            assert_eq!(focus_key(&mut set, key.clone()), Switch::Moved { from, to: key.clone() });
+            let Switch::Moved { from: got_from, to } = focus_key(&mut set, key.clone()) else { panic!() };
+            assert_eq!((got_from, to.key), (from, key.clone()));
             assert_eq!(focus_key(&mut set, key), Switch::Stay);
         }
-        assert_eq!(set.tabs().len(), 5);
-        assert_eq!(
-            focus_key(&mut set, TabKey::MyIssues),
-            Switch::Moved { from: TabKey::Dashboard("d".into()), to: TabKey::MyIssues }
-        );
-        assert_eq!(set.tabs().len(), 5);
+        assert_eq!(set.keys().len(), 5);
+        let Switch::Moved { from, to } = focus_key(&mut set, TabKey::MyIssues) else { panic!() };
+        assert_eq!((from.key, to.key), (TabKey::Dashboard("d".into()), TabKey::MyIssues));
+        assert_eq!(set.keys().len(), 5);
     }
 
     #[test]
@@ -914,10 +956,10 @@ mod tests {
         let mut parked = Parked::default();
         let mut a = ParkedTab::new(View::Board, Some("a".into()));
         a.scroll_state.insert(ScrollKey::Lane(0), (300.0, 500.0));
-        parked.save(team("a"), a);
-        parked.save(team("b"), ParkedTab::new(View::Board, Some("b".into())));
-        assert!(parked.take(&team("b")).unwrap().scroll_state.is_empty());
-        assert_eq!(parked.take(&team("a")).unwrap().scroll_state[&ScrollKey::Lane(0)], (300.0, 500.0));
+        parked.save(tid(&team("a")), a);
+        parked.save(tid(&team("b")), ParkedTab::new(View::Board, Some("b".into())));
+        assert!(parked.take(tid(&team("b"))).unwrap().scroll_state.is_empty());
+        assert_eq!(parked.take(tid(&team("a"))).unwrap().scroll_state[&ScrollKey::Lane(0)], (300.0, 500.0));
     }
 
     #[test]
@@ -925,10 +967,10 @@ mod tests {
         let mut parked = Parked::default();
         let mut a = ParkedTab::new(View::Board, Some("a".into()));
         a.search_query = "login".into();
-        parked.save(team("a"), a);
-        parked.save(team("b"), ParkedTab::new(View::Board, Some("b".into())));
-        assert_eq!(parked.take(&team("b")).unwrap().search_query, "");
-        let a = parked.take(&team("a")).unwrap();
+        parked.save(tid(&team("a")), a);
+        parked.save(tid(&team("b")), ParkedTab::new(View::Board, Some("b".into())));
+        assert_eq!(parked.take(tid(&team("b"))).unwrap().search_query, "");
+        let a = parked.take(tid(&team("a"))).unwrap();
         assert_eq!((a.search_query.as_str(), a.search_view), ("login", View::Board));
     }
 
@@ -939,12 +981,12 @@ mod tests {
         a.focused_lane = 2;
         a.focused_issue = 5;
         a.collapsed_sections.insert("Done".into());
-        parked.save(team("a"), a);
-        parked.save(team("b"), ParkedTab::new(View::Board, Some("b".into())));
-        let b = parked.take(&team("b")).unwrap();
+        parked.save(tid(&team("a")), a);
+        parked.save(tid(&team("b")), ParkedTab::new(View::Board, Some("b".into())));
+        let b = parked.take(tid(&team("b"))).unwrap();
         assert_eq!((b.focused_lane, b.focused_issue), (0, 0));
         assert!(b.collapsed_sections.is_empty());
-        let a = parked.take(&team("a")).unwrap();
+        let a = parked.take(tid(&team("a"))).unwrap();
         assert_eq!((a.focused_lane, a.focused_issue), (2, 5));
         assert!(a.collapsed_sections.contains("Done"));
     }
@@ -964,10 +1006,10 @@ mod tests {
         let mut parked = Parked::default();
         let mut a = ParkedTab::new(View::Board, Some("a".into()));
         a.open_view = Some(open.clone());
-        parked.save(team("a"), a);
-        parked.save(team("b"), ParkedTab::new(View::Board, Some("b".into())));
-        assert!(parked.take(&team("b")).unwrap().open_view.is_none());
-        assert_eq!(parked.take(&team("a")).unwrap().open_view, Some(open));
+        parked.save(tid(&team("a")), a);
+        parked.save(tid(&team("b")), ParkedTab::new(View::Board, Some("b".into())));
+        assert!(parked.take(tid(&team("b"))).unwrap().open_view.is_none());
+        assert_eq!(parked.take(tid(&team("a"))).unwrap().open_view, Some(open));
     }
 
     #[test]
@@ -976,9 +1018,9 @@ mod tests {
         focus_team(&mut set, "b");
         focus_team(&mut set, "c");
         let out = close_index(&mut set, 0, &team("a")).unwrap();
-        assert_eq!(out, Closed { closed: team("a"), to: None });
-        assert_eq!(set.tabs(), &[team("b"), team("c")]);
-        assert_eq!(set.active(), &team("c"));
+        assert_eq!((out.tab.key, out.to), (team("a"), None));
+        assert_eq!(set.keys(), &[team("b"), team("c")]);
+        assert_eq!(set.active_key(), &team("c"));
     }
 
     #[test]
@@ -988,24 +1030,24 @@ mod tests {
         focus_team(&mut set, "c");
         focus_index(&mut set, 1);
         let out = close_index(&mut set, 1, &team("a")).unwrap();
-        assert_eq!(out, Closed { closed: team("b"), to: Some(team("c")) });
+        assert_eq!((out.tab.key, out.to.map(|t| t.key)), (team("b"), Some(team("c"))));
         let out = close_index(&mut set, 1, &team("a")).unwrap();
-        assert_eq!(out.to, Some(team("a")));
+        assert_eq!(out.to.map(|t| t.key), Some(team("a")));
     }
 
     #[test]
     fn closing_the_last_tab_opens_home() {
         let mut set = TabSet::new(team("a"));
         let out = close_index(&mut set, 0, &team("h")).unwrap();
-        assert_eq!(out, Closed { closed: team("a"), to: Some(team("h")) });
-        assert_eq!(set.tabs(), &[team("h")]);
+        assert_eq!((out.tab.key, out.to.map(|t| t.key)), (team("a"), Some(team("h"))));
+        assert_eq!(set.keys(), &[team("h")]);
     }
 
     #[test]
     fn closing_out_of_range_does_nothing() {
         let mut set = TabSet::new(team("a"));
         assert_eq!(close_index(&mut set, 3, &team("h")), None);
-        assert_eq!(set.tabs(), &[team("a")]);
+        assert_eq!(set.keys(), &[team("a")]);
     }
 
     #[test]
@@ -1014,25 +1056,23 @@ mod tests {
         let mut parked = Parked::default();
         // Leave team a on Roadmap for team b, as a sidebar row click does.
         let Switch::Moved { from, to } = focus_team(&mut set, "b") else { panic!() };
-        parked.save(from, ParkedTab::new(View::Roadmap, Some("a".into())));
-        assert!(parked.take(&to).is_none()); // b opens fresh, on its Board
+        parked.save(from.id, ParkedTab::new(View::Roadmap, Some("a".into())));
+        assert!(parked.take(to.id).is_none()); // b opens fresh, on its Board
         // Click a's row again: a's Tab is focused, not duplicated.
         let Switch::Moved { from, to } = focus_team(&mut set, "a") else { panic!() };
-        parked.save(from, ParkedTab::new(View::Board, Some("b".into())));
-        assert_eq!(parked.take(&to).unwrap().view, View::Roadmap);
-        assert_eq!(set.tabs().len(), 2);
+        parked.save(from.id, ParkedTab::new(View::Board, Some("b".into())));
+        assert_eq!(parked.take(to.id).unwrap().view, View::Roadmap);
+        assert_eq!(set.keys().len(), 2);
     }
 
     #[test]
     fn a_sub_row_of_the_current_team_adds_no_tab() {
         let mut set = TabSet::new(team("a"));
         assert_eq!(focus_team(&mut set, "a"), Switch::Stay);
-        assert_eq!(set.tabs().len(), 1);
+        assert_eq!(set.keys().len(), 1);
         // A sub-row of another team switches to (or opens) that team's Tab.
-        assert_eq!(
-            focus_team(&mut set, "b"),
-            Switch::Moved { from: team("a"), to: team("b") }
-        );
+        let Switch::Moved { from, to } = focus_team(&mut set, "b") else { panic!() };
+        assert_eq!((from.key, to.key), (team("a"), team("b")));
     }
 
     fn draft(owner: View, comment: &str) -> CommentDraft {
@@ -1059,7 +1099,7 @@ mod tests {
     #[test]
     fn a_draft_beats_parked_view_for_every_tab_kind() {
         let detail = View::IssueDetail("i".into());
-        for key in [team("a"), TabKey::Project("p".into()), TabKey::MyIssues, TabKey::Inbox, TabKey::Dashboard("d".into())] {
+        for key in [team("a"), team("p"), TabKey::MyIssues, TabKey::Inbox, TabKey::Dashboard("d".into())] {
             let tab = ParkedTab::new(parked_view(&key, detail.clone()), None)
                 .with_comment_draft(detail.clone(), Some(draft(detail.clone(), "x")));
             assert_eq!(tab.view, detail);
@@ -1102,14 +1142,14 @@ mod tests {
         let view = View::IssueDetail("i".into());
         let mut parked = Parked::default();
         parked.save(
-            team("a"),
+            tid(&team("a")),
             ParkedTab::new(view.clone(), None).with_comment_draft(view.clone(), Some(draft(view, "x"))),
         );
-        parked.save(team("b"), ParkedTab::new(View::Board, None));
-        assert!(parked.take(&team("b")).unwrap().comment_draft.is_none());
-        let gone = parked.forget(&team("a")).unwrap().comment_draft.unwrap();
+        parked.save(tid(&team("b")), ParkedTab::new(View::Board, None));
+        assert!(parked.take(tid(&team("b"))).unwrap().comment_draft.is_none());
+        let gone = parked.forget(tid(&team("a"))).unwrap().comment_draft.unwrap();
         assert_eq!(gone.owner_ids(), ["c".to_string(), "r".to_string()]);
-        assert!(parked.take(&team("a")).is_none());
+        assert!(parked.take(tid(&team("a"))).is_none());
     }
 
     fn saved_view(id: &str) -> crate::saved_view::OpenView {
@@ -1132,7 +1172,7 @@ mod tests {
             (View::Roadmap, Page::Roadmap),
             (View::RecurringIssues, Page::Recurring),
         ] {
-            assert_eq!(stored_page(&team("a"), &view, None), page);
+            assert_eq!(stored_page(&team("a"), &view, None, None), page);
             assert_eq!(page_view(&team("a"), &page), view);
         }
     }
@@ -1140,32 +1180,89 @@ mod tests {
     #[test]
     fn an_open_saved_view_is_stored_and_comes_back_on_the_board() {
         let open = saved_view("v1");
-        let page = stored_page(&team("a"), &View::Board, Some(&open));
+        let page = stored_page(&team("a"), &View::Board, Some(&open), None);
         assert_eq!(page, Page::SavedView("v1".into()));
         assert_eq!(page_view(&team("a"), &page), View::Board);
     }
 
     #[test]
-    fn an_issue_or_project_detail_in_a_team_tab_reopens_as_the_board() {
-        for view in [View::IssueDetail("i".into()), View::ProjectDetail("p".into())] {
-            assert_eq!(stored_page(&team("a"), &view, None), Page::Board);
+    fn a_project_page_is_stored_and_an_open_issue_reopens_as_the_board() {
+        for view in [View::ProjectDetail("p".into()), project_map(false)] {
+            let page = stored_page(&team("a"), &view, None, None);
+            assert_eq!(page, Page::Project("p".into()));
+            assert_eq!(page_view(&team("a"), &page), View::ProjectDetail("p".into()));
         }
+        assert_eq!(stored_page(&team("a"), &View::IssueDetail("i".into()), None, None), Page::Board);
         let open = saved_view("v1");
         assert_eq!(
-            stored_page(&team("a"), &View::IssueDetail("i".into()), Some(&open)),
+            stored_page(&team("a"), &View::IssueDetail("i".into()), Some(&open), None),
             Page::Board
+        );
+        // An issue opened from a project page relaunches on the project.
+        let from = View::ProjectDetail("p".into());
+        assert_eq!(
+            stored_page(&team("a"), &View::IssueDetail("i".into()), None, Some(&from)),
+            Page::Project("p".into())
         );
     }
 
     #[test]
-    fn project_and_cross_team_tabs_always_return_to_their_root() {
-        let project = TabKey::Project("p".into());
-        assert_eq!(stored_page(&project, &View::IssueDetail("i".into()), None), Page::Root);
-        assert_eq!(page_view(&project, &Page::Roadmap), View::ProjectDetail("p".into()));
+    fn cross_team_tabs_always_return_to_their_root() {
         for key in [TabKey::MyIssues, TabKey::Inbox, TabKey::Dashboard("d".into())] {
-            assert_eq!(stored_page(&key, &View::Board, None), Page::Root);
+            assert_eq!(stored_page(&key, &View::Board, None, None), Page::Root);
             assert_eq!(page_view(&key, &Page::Board), root_view(&key));
         }
+    }
+
+    #[test]
+    fn navigation_moves_the_active_tab_to_the_page_it_reached() {
+        let project = View::ProjectDetail("p".into());
+        assert_eq!(follow_key(&team("a"), &View::Board, false, Some("a")), None);
+        assert_eq!(follow_key(&team("a"), &project, false, Some("b")), Some(team("b")));
+        assert_eq!(follow_key(&team("a"), &View::IssueDetail("i".into()), false, Some("c")), Some(team("c")));
+        // A cross-team page is its own key, from any Tab.
+        assert_eq!(follow_key(&team("a"), &View::Inbox, false, Some("a")), Some(TabKey::Inbox));
+        assert_eq!(
+            follow_key(&TabKey::Inbox, &View::Dashboard("d".into()), true, Some("a")),
+            Some(TabKey::Dashboard("d".into()))
+        );
+        // An issue opened from a cross-team page leaves the Tab on it.
+        assert_eq!(follow_key(&TabKey::MyIssues, &View::IssueDetail("i".into()), true, Some("b")), None);
+        // Leaving it for a team page moves the Tab onto the team.
+        assert_eq!(follow_key(&TabKey::MyIssues, &View::Board, false, Some("b")), Some(team("b")));
+        assert_eq!(follow_key(&team("a"), &View::Board, false, None), None);
+    }
+
+    #[test]
+    fn walking_board_to_another_teams_project_to_a_third_teams_issue_keeps_one_tab() {
+        let mut set = TabSet::new(team("a"));
+        let id = set.active_id();
+        let steps = [
+            (View::ProjectDetail("p".into()), "b"),
+            (View::IssueDetail("i".into()), "c"),
+            (View::Board, "a"),
+        ];
+        for (view, selected) in steps {
+            if let Some(key) = follow_key(set.active_key(), &view, false, Some(selected)) {
+                assert!(set.set_key(id, key));
+            }
+            assert_eq!(set.tabs().len(), 1);
+            assert_eq!(set.active_id(), id);
+            assert_eq!(set.active_key(), &team(selected));
+        }
+    }
+
+    #[test]
+    fn back_remembers_the_team_of_the_page_it_returns_to() {
+        let from = DetailFrom {
+            page: Some(View::ProjectDetail("p".into())),
+            page_team: Some("a".into()),
+            ..DetailFrom::default()
+        };
+        assert_eq!(
+            back_target(&team("c"), &from),
+            Some(Back::Page(View::ProjectDetail("p".into()), Some("a".into())))
+        );
     }
 
     #[test]
@@ -1199,7 +1296,7 @@ mod tests {
         let view = map(Hierarchy, 5);
         for key in [
             team("a"),
-            TabKey::Project("p".into()),
+            team("p"),
             TabKey::MyIssues,
             TabKey::Inbox,
             TabKey::Dashboard("d".into()),
@@ -1213,8 +1310,8 @@ mod tests {
         use crate::app::DependencyMapTab::Hierarchy;
         let mut parked = Parked::default();
         let view = map(Hierarchy, 5);
-        parked.save(team("a"), ParkedTab::new(parked_view(&team("a"), view.clone()), None));
-        assert_eq!(parked.take(&team("a")).unwrap().view, view);
+        parked.save(tid(&team("a")), ParkedTab::new(parked_view(&team("a"), view.clone()), None));
+        assert_eq!(parked.take(tid(&team("a"))).unwrap().view, view);
     }
 
     #[test]
@@ -1225,13 +1322,13 @@ mod tests {
         };
         let mut parked = Parked::default();
         parked.save(
-            team("a"),
+            tid(&team("a")),
             ParkedTab { map: state.clone(), ..ParkedTab::new(View::dependency_map("i"), None) },
         );
-        parked.save(team("b"), ParkedTab::new(View::Board, None));
+        parked.save(tid(&team("b")), ParkedTab::new(View::Board, None));
         // Tab b never saw tab a's return slot.
-        assert_eq!(parked.take(&team("b")).unwrap().map, MapState::default());
-        let back = parked.take(&team("a")).unwrap().map;
+        assert_eq!(parked.take(tid(&team("b"))).unwrap().map, MapState::default());
+        let back = parked.take(tid(&team("a"))).unwrap().map;
         assert_eq!(back, state);
         // Still on the map: kept. On anything else: cleared.
         assert_eq!(back.clone().for_view(&View::dependency_map("i")), state);
@@ -1243,30 +1340,26 @@ mod tests {
     }
 
     #[test]
-    fn a_project_map_parks_in_its_project_tab_and_as_board_in_a_team_tab() {
-        let project = TabKey::Project("p".into());
-        assert_eq!(parked_view(&project, project_map(false)), project_map(false));
-        assert_eq!(parked_view(&team("a"), project_map(false)), View::Board);
+    fn a_project_page_parks_as_itself_in_a_team_tab() {
+        assert_eq!(parked_view(&team("a"), project_map(false)), project_map(false));
+        let page = View::ProjectDetail("p".into());
+        assert_eq!(parked_view(&team("a"), page.clone()), page);
         assert_eq!(parked_view(&TabKey::MyIssues, project_map(true)), View::MyIssues);
     }
 
     #[test]
     fn a_project_map_keeps_its_scope_across_a_park() {
-        let project = TabKey::Project("p".into());
+        let project = team("p");
         let mut parked = Parked::default();
-        parked.save(project.clone(), ParkedTab::new(parked_view(&project, project_map(false)), None));
-        assert_eq!(parked.take(&project).unwrap().view, project_map(false));
+        parked.save(tid(&project.clone()), ParkedTab::new(parked_view(&project, project_map(false)), None));
+        assert_eq!(parked.take(tid(&project)).unwrap().view, project_map(false));
     }
 
     #[test]
     fn a_project_map_of_a_gone_project_falls_back_to_the_tab_root() {
-        let project = TabKey::Project("p".into());
+        let project = team("a");
         assert_eq!(resolve_parked(&project, project_map(true), |_| true), (project_map(true), false));
-        assert_eq!(
-            resolve_parked(&project, project_map(true), |_| false),
-            (View::ProjectDetail("p".into()), true)
-        );
-        assert_eq!(resolve_parked(&team("a"), project_map(true), |_| false), (View::Board, true));
+        assert_eq!(resolve_parked(&project, project_map(true), |_| false), (View::Board, true));
     }
 
     #[test]
@@ -1289,10 +1382,5 @@ mod tests {
         let view = map(Dependencies, 3);
         assert_eq!(resolve_parked(&team("a"), view.clone(), |_| true), (view.clone(), false));
         assert_eq!(resolve_parked(&team("a"), view.clone(), |_| false), (View::Board, true));
-        let project = TabKey::Project("p".into());
-        assert_eq!(
-            resolve_parked(&project, view, |_| false),
-            (View::ProjectDetail("p".into()), true)
-        );
     }
 }

@@ -653,7 +653,7 @@ fn project_row<'a>(
 
     // A flat button rather than a `mouse_area`, so the row can take the hover
     // fill from the button status without sending a message per pointer move.
-    button(row_content)
+    let row = button(row_content)
         .on_press(Message::OpenProjectDetail(project.id.clone()))
         .padding(0)
         .width(Length::Fill)
@@ -662,8 +662,8 @@ fn project_row<'a>(
                 .then(|| iced::Background::Color(t::bg_card_focused())),
             text_color: t::text_primary(),
             ..Default::default()
-        })
-        .into()
+        });
+    crate::views::new_tab_menu::with_new_tab_menu(row, crate::app::NewTabTarget::Project(project.id.clone()))
 }
 
 /// Accent-filled button: the label color comes from `theme::on_accent`, which

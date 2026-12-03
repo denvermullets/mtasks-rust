@@ -1,5 +1,12 @@
-<!-- last-sha: 41dcb7f4e6fef4f10fe14b66ac124a372174807b -->
+<!-- last-sha: ba211e2eba0c339996e389aa7df67f3753fcb3a2 -->
 # What's new
+
+## 0.18.0 · 2026-12-03
+- **Paste images into issues.** Press Cmd+V with an image copied to drop it straight into a new or existing issue's description. If you close a new issue without saving, its pasted images are discarded. Pasting while a terminal has focus goes to the terminal, not the issue.
+- **Resize terminal panes.** Drag the dividers between terminal panes to give one more room, and JAIT remembers the sizes. The numeric keypad now works in terminals too.
+- **Project pages fit any width.** The projects list adapts when space is tight, such as with the terminal panel open: less important columns drop off first and the controls wrap onto two lines. On a project's page, hovering over an issue shows its labels.
+- **A tidier sidebar.** Team rows are all the same height, long team names are shortened instead of pushing things aside, the arrow beside a team's name expands or collapses it, and each team's pages line up neatly beneath it.
+- **Cmd+Delete in comments.** Cmd+Delete now deletes back to the start of the line while writing a comment, like elsewhere on macOS.
 
 ## 0.17.0 · 2026-11-26
 - **Resize the sidebar.** Drag the sidebar's right edge to make it wider or narrower, and JAIT remembers the width. Double-click the edge to go back to the default.
