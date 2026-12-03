@@ -1387,6 +1387,9 @@ impl App {
             PaletteNav::UnsplitTerminal => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::Unsplit))
             }
+            PaletteNav::ShowTerminalHere(id) => {
+                return self.update(Message::Terminal(crate::terminal::TerminalMessage::ShowOnFocusedPane(id)))
+            }
             PaletteNav::FocusTerminal => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::FocusTerminal))
             }
@@ -1450,6 +1453,7 @@ impl App {
             terminal_focus: self.terminals.palette_focus(self.panel_scope().as_ref()),
             terminal_panel_showing: self.terminals.panel_showing(self.panel_scope().as_ref()),
             terminal_pane_count: self.terminals.palette_pane_count(self.panel_scope().as_ref()),
+            other_terminals: self.terminals.palette_terminals(self.panel_scope().as_ref()),
             project_cards_stacked: self.config.project_cards_stacked,
             terminal_dock: self.terminals.dock(),
             sidebar_side: self.config.sidebar_side,

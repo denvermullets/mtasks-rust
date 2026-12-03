@@ -50,6 +50,9 @@ pub enum PaletteNav {
     /// Back to one Pane (`TerminalMessage::Unsplit`), as the strip menu's
     /// "Unsplit" does.
     UnsplitTerminal,
+    /// A centre drop of this Terminal on the focused Pane
+    /// (`TerminalMessage::ShowOnFocusedPane`).
+    ShowTerminalHere(crate::terminal::TerminalId),
     /// Dock the Terminal panel on this edge (`Message::SetTerminalDock`).
     SetTerminalDock(crate::window_arrangement::Dock),
     /// Focus the open Tab at this position (`TabMessage::Focus`).
@@ -104,6 +107,7 @@ impl PaletteNav {
             | PaletteNav::SetTerminalDock(_)
             | PaletteNav::SplitTerminal
             | PaletteNav::UnsplitTerminal
+            | PaletteNav::ShowTerminalHere(_)
             | PaletteNav::Settings
             | PaletteNav::WhatsNew
             | PaletteNav::ToggleSidebar
@@ -180,6 +184,9 @@ pub struct PaletteData {
     pub terminal_panel_showing: bool,
     /// Panes in the showing panel, empty ones included (0 while it is hidden).
     pub terminal_pane_count: usize,
+    /// This Tab's Terminals (name, in strip order) the focused Pane isn't
+    /// showing; empty while the panel is hidden.
+    pub other_terminals: Vec<(crate::terminal::TerminalId, String)>,
     /// The project page stacks its cards at every width.
     pub project_cards_stacked: bool,
     /// Where the Terminal panel is docked.
@@ -378,6 +385,20 @@ fn push_commands(needle: &str, data: &PaletteData, rows: &mut Vec<PaletteRow>) {
             secondary: "One pane; the other Terminals stay open".to_string(),
             nav: PaletteNav::UnsplitTerminal,
         });
+    }
+    // Typed for, not listed by default, so the empty palette doesn't fill
+    // up with Terminal names.
+    if data.terminal_panel_showing && !needle.is_empty() {
+        for (id, terminal) in &data.other_terminals {
+            let name = format!("Show {terminal} here");
+            if name_matches(needle, &name) {
+                rows.push(PaletteRow {
+                    primary: name,
+                    secondary: "Swap, or replace the focused pane's Terminal".to_string(),
+                    nav: PaletteNav::ShowTerminalHere(*id),
+                });
+            }
+        }
     }
     match data.terminal_focus {
         TerminalFocus::App if name_matches(needle, "Focus Terminal") => {
@@ -1064,6 +1085,31 @@ mod tests {
         let row = unsplit(true, 2).expect("offered with two panes");
         assert_eq!(row.secondary, "One pane; the other Terminals stay open");
         assert!(unsplit(true, 4).is_some());
+    }
+
+    #[test]
+    fn show_here_rows_are_typed_only_and_skip_the_focused_panes_terminal() {
+        use crate::terminal::TerminalId;
+        let d = PaletteData {
+            terminal_panel_showing: true,
+            // The caller has already left the focused Pane's Terminal out.
+            other_terminals: vec![(TerminalId(2), "build".into()), (TerminalId(3), "server".into())],
+            ..PaletteData::default()
+        };
+        let shows = |q: &str, d: &PaletteData| -> Vec<PaletteNav> {
+            palette_results(q, d)
+                .into_iter()
+                .map(|r| r.nav)
+                .filter(|n| matches!(n, PaletteNav::ShowTerminalHere(_)))
+                .collect()
+        };
+        assert!(shows("", &d).is_empty(), "absent from the empty query");
+        assert_eq!(shows("show", &d).len(), 2);
+        assert_eq!(shows("serv", &d), vec![PaletteNav::ShowTerminalHere(TerminalId(3))]);
+        let row = &palette_results("build", &d)[0];
+        assert_eq!(row.primary, "Show build here");
+        let hidden = PaletteData { terminal_panel_showing: false, ..d };
+        assert!(shows("show", &hidden).is_empty());
     }
 
     #[test]
