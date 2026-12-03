@@ -192,19 +192,19 @@ impl App {
         let Some(closed) = tab_state::close_index(set, index, &home) else {
             return Task::none();
         };
-        self.closed_tabs.retain(|c| c.tab.id != closed.closed.id);
-        self.closed_tabs.push(ClosedTab { tab: closed.closed.clone(), index, page });
+        self.closed_tabs.retain(|c| c.tab.id != closed.tab.id);
+        self.closed_tabs.push(ClosedTab { tab: closed.tab.clone(), index, page });
         if self.closed_tabs.len() > CLOSED_TABS_KEPT {
             let evicted = self.closed_tabs.remove(0);
             self.terminals.forget_tab(evicted.tab.id);
         }
         // The closed Tab's comment draft goes with it, staged files included.
-        if let Some(draft) = self.parked_tabs.forget(closed.closed.id).and_then(|p| p.comment_draft) {
+        if let Some(draft) = self.parked_tabs.forget(closed.tab.id).and_then(|p| p.comment_draft) {
             self.drop_drafts(&draft.owner_ids());
         }
         // Shells stop; the records stay for Cmd+Shift+T.
-        self.terminals.stop_tab(closed.closed.id);
-        if closed.closed.id == from.id {
+        self.terminals.stop_tab(closed.tab.id);
+        if closed.tab.id == from.id {
             self.discard_live_composers();
         }
         if let Some(to) = closed.to {
@@ -213,7 +213,7 @@ impl App {
             self.commit_issue_detail();
             self.commit_project_detail();
             self.stash_dashboard_session();
-            if closed.closed.id != from.id {
+            if closed.tab.id != from.id {
                 self.stash_active_tab(from);
             }
             return self.restore_tab(&to);
@@ -249,11 +249,10 @@ impl App {
             let Some(set) = self.tab_set.as_ref() else {
                 return Task::none();
             };
-            if set.get(closed.tab.id).is_some()
-                || !tab_subject_exists(&self.teams, &self.dashboards, &closed.tab.key)
-            {
+            let open = set.is_open(closed.tab.id);
+            if open || !tab_subject_exists(&self.teams, &self.dashboards, &closed.tab.key) {
                 // Its page is gone: it can't come back, so neither can its records.
-                if self.tab_set.as_ref().is_some_and(|s| s.get(closed.tab.id).is_none()) {
+                if !open {
                     self.terminals.forget_tab(closed.tab.id);
                 }
                 continue;

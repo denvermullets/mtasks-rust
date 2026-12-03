@@ -231,6 +231,11 @@ impl TabSet {
         self.tabs.iter().find(|t| t.id == id)
     }
 
+    /// Whether the Tab with this id is open.
+    pub fn is_open(&self, id: TabId) -> bool {
+        self.get(id).is_some()
+    }
+
     /// Where the Tab with this id sits in the bar.
     pub fn index_of(&self, id: TabId) -> Option<usize> {
         self.tabs.iter().position(|t| t.id == id)

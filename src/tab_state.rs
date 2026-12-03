@@ -488,13 +488,13 @@ pub fn focus_index(set: &mut TabSet, index: usize) -> Switch {
     Switch::Moved { from, to: set.active().clone() }
 }
 
-/// The outcome of closing a Tab. `closed` is the key that went away (its
+/// The outcome of closing a Tab. `tab` is the Tab that went away (its
 /// parked state is to be forgotten, and a comment draft with it); `to` is the
 /// Tab to make live when the active Tab was the one closed, or when closing
 /// the last Tab opened the Home page. `None` when the active Tab is unchanged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Closed {
-    pub closed: Tab,
+    pub tab: Tab,
     pub to: Option<Tab>,
 }
 
@@ -504,7 +504,7 @@ pub fn close_index(set: &mut TabSet, index: usize, home: &TabKey) -> Option<Clos
     let closed = set.tabs().get(index)?.clone();
     let changed = set.close(index, home);
     let to = changed.then(|| set.active().clone());
-    Some(Closed { closed, to })
+    Some(Closed { tab: closed, to })
 }
 
 #[cfg(test)]
@@ -1013,7 +1013,7 @@ mod tests {
         focus_team(&mut set, "b");
         focus_team(&mut set, "c");
         let out = close_index(&mut set, 0, &team("a")).unwrap();
-        assert_eq!((out.closed.key, out.to), (team("a"), None));
+        assert_eq!((out.tab.key, out.to), (team("a"), None));
         assert_eq!(set.keys(), &[team("b"), team("c")]);
         assert_eq!(set.active_key(), &team("c"));
     }
@@ -1025,7 +1025,7 @@ mod tests {
         focus_team(&mut set, "c");
         focus_index(&mut set, 1);
         let out = close_index(&mut set, 1, &team("a")).unwrap();
-        assert_eq!((out.closed.key, out.to.map(|t| t.key)), (team("b"), Some(team("c"))));
+        assert_eq!((out.tab.key, out.to.map(|t| t.key)), (team("b"), Some(team("c"))));
         let out = close_index(&mut set, 1, &team("a")).unwrap();
         assert_eq!(out.to.map(|t| t.key), Some(team("a")));
     }
@@ -1034,7 +1034,7 @@ mod tests {
     fn closing_the_last_tab_opens_home() {
         let mut set = TabSet::new(team("a"));
         let out = close_index(&mut set, 0, &team("h")).unwrap();
-        assert_eq!((out.closed.key, out.to.map(|t| t.key)), (team("a"), Some(team("h"))));
+        assert_eq!((out.tab.key, out.to.map(|t| t.key)), (team("a"), Some(team("h"))));
         assert_eq!(set.keys(), &[team("h")]);
     }
 
