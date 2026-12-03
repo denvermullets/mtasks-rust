@@ -31,6 +31,8 @@ pub enum TabMessage {
     DragMove(f32),
     /// The pointer was released: a click focuses, a drag drops.
     DragEnd,
+    /// Cmd+T: a new Tab on the active Tab's page, right after it.
+    New,
     /// Cmd+Shift+T or the menu: bring back the most recently closed Tab.
     ReopenClosed,
     /// Cmd+Option+Right (1) / Left (-1): focus the next or previous Tab,
@@ -116,6 +118,7 @@ impl App {
                     }
                 }
             }
+            TabMessage::New => return self.open_new_tab(),
             TabMessage::ReopenClosed => return self.reopen_closed_tab(),
             TabMessage::Cycle(delta) => {
                 self.ensure_tab_set();
@@ -209,6 +212,24 @@ impl App {
     /// from, on the page it was on. Its parked state went with it, so it
     /// opens fresh there. Tabs since opened again, or whose team, project or
     /// Dashboard is gone, are skipped.
+    /// Cmd+T: open a Tab on the active Tab's current page, next to it. It has
+    /// no parked state, so it starts with no panes and a hidden panel.
+    fn open_new_tab(&mut self) -> Task<Message> {
+        self.ensure_tab_set();
+        let Some(key) = self.active_tab_key().cloned() else {
+            return Task::none();
+        };
+        let page = tab_state::stored_page(&key, &self.view, self.open_view.as_ref());
+        let Some(set) = self.tab_set.as_mut() else {
+            return Task::none();
+        };
+        let from = set.active().clone();
+        set.open_new_after_active(key);
+        let to = set.active().clone();
+        self.restored_pages.insert(to.id, page);
+        self.apply_switch(Switch::Moved { from, to })
+    }
+
     fn reopen_closed_tab(&mut self) -> Task<Message> {
         self.ensure_tab_set();
         let conn = self.db();

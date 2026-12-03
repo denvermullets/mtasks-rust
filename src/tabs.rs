@@ -357,6 +357,18 @@ impl TabSet {
         id
     }
 
+    /// Open a new Tab on `key` right after the active Tab and focus it, even if
+    /// other Tabs are already on that page (Cmd+T). Returns the new Tab's id.
+    pub fn open_new_after_active(&mut self, key: TabKey) -> TabId {
+        let tab = Tab { id: TabId::new(), key };
+        let id = tab.id;
+        let at = self.active + 1;
+        self.tabs.insert(at, tab);
+        self.active = at;
+        self.note_active();
+        id
+    }
+
     /// Bring back a closed Tab, with its id, at `index` (clamped to the end)
     /// and focus it. A Tab with that id already open is only focused. Returns
     /// the index of the focused Tab.
@@ -810,6 +822,15 @@ mod tests {
         tabs.open(project("p"));
         tabs.open(TabKey::Inbox);
         assert_eq!(tabs.new_issue_team(Some("first")), Some("a"));
+    }
+
+    #[test]
+    fn open_new_after_active_inserts_next_to_the_active_tab_and_focuses_it() {
+        let mut tabs = TabSet::from_keys(vec![team("a"), team("b"), team("c")], 0, &team("a"));
+        let id = tabs.open_new_after_active(team("a"));
+        assert_eq!(tabs.active_index(), 1);
+        assert_eq!(tabs.active_id(), id);
+        assert_eq!(tabs.keys(), vec![team("a"), team("a"), team("b"), team("c")]);
     }
 
     #[test]

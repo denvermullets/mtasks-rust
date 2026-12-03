@@ -34,6 +34,7 @@ pub fn handle_key_press(
             "f" | "F" if modifiers.command() => Some(Message::FocusSearch),
             "k" if modifiers.command() => Some(Message::OpenCommandPalette),
             "w" if modifiers.command() => Some(Message::Tab(TabMessage::CloseActive)),
+            "t" if modifiers.command() && !modifiers.shift() => Some(Message::Tab(TabMessage::New)),
             "t" | "T" if modifiers.command() && modifiers.shift() => {
                 Some(Message::Tab(TabMessage::ReopenClosed))
             }
@@ -605,6 +606,15 @@ mod tests {
             ));
         }
         assert!(handle_key_press(Key::Named(Named::ArrowRight), mods, true, false, false).is_none());
+    }
+
+    #[test]
+    fn cmd_t_opens_a_new_tab() {
+        assert!(matches!(
+            press_with("t", Modifiers::COMMAND, false),
+            Some(Message::Tab(TabMessage::New))
+        ));
+        assert!(press_with("t", Modifiers::COMMAND, true).is_none());
     }
 
     #[test]
