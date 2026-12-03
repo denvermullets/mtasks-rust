@@ -4919,6 +4919,14 @@ impl App {
             Message::FormTabFrom { from, forward } => return self.form_tab_from(from, forward),
             Message::FormPointerPressed => self.form_pointer_pressed(),
             Message::KeyPressed(key, modifiers) => {
+                // Esc abandons a move of the Terminal panel. With a Terminal
+                // focused the panel's own key handler takes it.
+                if key == keyboard::Key::Named(keyboard::key::Named::Escape)
+                    && self.terminals.grip_held()
+                    && !self.terminals.takes_keys(self.modal != Modal::None)
+                {
+                    return self.update(Message::Terminal(crate::terminal::TerminalMessage::GripCancel));
+                }
                 // Esc in the strip's rename field cancels the rename.
                 if key == keyboard::Key::Named(keyboard::key::Named::Escape)
                     && self.modal == Modal::None
@@ -5641,6 +5649,12 @@ impl App {
                     self.teams.iter().map(|t| (t.id.clone(), t.identifier.clone())).collect(),
                 );
                 let task = self.terminals.update(m, scope.as_ref());
+                // A finished move of the panel stores its Dock, and only that.
+                if let Some(dock) = self.terminals.take_dock_to_save() {
+                    let mut new_cfg = self.config.clone();
+                    new_cfg.terminal_dock = dock.name().to_string();
+                    self.save_config_change(new_cfg);
+                }
                 self.post_terminal_alerts();
                 return task;
             }
@@ -9510,6 +9524,14 @@ impl App {
                 ..Default::default()
             })
             .into();
+        // The panel being moved by its grip: a ghost follows the pointer.
+        let base: Element<'_, Message> = match self.terminals.panel_ghost() {
+            Some((x, y)) => iced::widget::stack![base, crate::views::terminal_panel::move_ghost(x, y)]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            None => base,
+        };
 
         // Overlay modals
         let content: Element<'_, Message> = match &self.modal {
