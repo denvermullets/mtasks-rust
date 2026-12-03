@@ -1493,8 +1493,9 @@ impl TerminalState {
     /// Move `id` from another Tab into the Tab of `scope` (JRST-565). The
     /// Terminal stays Open: only its owner changes, so its name, folder,
     /// scrollback and program stay. It opens in the first empty pane, else
-    /// the focused one. The Tab it left drops it from its panel the next time
-    /// that panel is shown (`reconcile`). Returns whether it moved.
+    /// the focused one. The Tab it left removes its Pane (siblings grow) the next
+    /// time that panel is shown (`reconcile` collapses it). Returns whether it
+    /// moved.
     pub fn move_into(&mut self, id: TerminalId, scope: &Scope) -> bool {
         if !self.roster.reassign(id, scope.tab) {
             return false;
@@ -1905,7 +1906,7 @@ mod tests {
         let tree = back.tree.clone().expect("saved as a tree");
         assert!(tree.contains("k2") && !tree.contains("closed"), "{tree}");
         assert_eq!(t.panel.slots(), [t.roster.id_of_key("k2"), None, None, None]);
-        assert_eq!(t.panel.pane_count(), 2, "the pane of a gone Terminal stays empty");
+        assert_eq!(t.panel.pane_count(), 1, "the pane of a gone Terminal collapses");
         assert_eq!((back.visible, back.height, back.layout.as_str()), (true, Some(250.0), "tree"));
     }
 
@@ -2111,6 +2112,27 @@ mod tests {
         t.restore_panel(&panel("single", [Some("k1"), None, None, None]));
         t.sync(Some(&a()));
         assert_eq!(t.panel.slots()[0], None);
+    }
+
+    #[test]
+    fn a_moved_terminals_pane_collapses_in_the_tab_it_left() {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a"), record("k2", "a")]);
+        let b = Scope::new(Scope::tab_n(2), "a", None);
+        let k1 = t.roster.id_of_key("k1").unwrap();
+        // Tab 1's panel is parked with both Terminals side by side.
+        let parked = panel("columns", [Some("k1"), Some("k2"), None, None]);
+        t.restore_panel(&StoredPanel::default());
+        assert!(t.move_into(k1, &b));
+        // Back on Tab 1: k1 is gone and k2's Pane took the room.
+        t.restore_panel(&parked);
+        t.sync(Some(&a()));
+        let showing = t.panel.slots()[0].and_then(|id| t.roster.key_of(id));
+        assert_eq!((t.panel.pane_count(), showing.as_deref()), (1, Some("k2")));
+        // A Terminal that no longer exists collapses the same way.
+        t.restore_panel(&panel("columns", [Some("gone"), Some("k2"), None, None]));
+        t.sync(Some(&a()));
+        assert_eq!(t.panel.pane_count(), 1);
     }
 
     #[test]

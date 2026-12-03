@@ -175,23 +175,35 @@ impl PaneTree {
 }
 
 /// The tree for an old-format panel: `layout`, `keys` (by slot), `splits`
-/// and focused slot. A key `id_of` doesn't know is an empty pane; one in two
-/// slots keeps only the first.
+/// and focused slot, with the focus the tree ends up with. A truly empty slot
+/// stays an empty Pane; a key `id_of` doesn't know (the Terminal is gone), or
+/// one in two slots after the first, loses its Pane by the collapse rule, as
+/// `normalize` does for a tree.
 fn convert_old(
     layout: &str,
     keys: &[Option<String>; MAX_PANES],
     splits: [[f32; MAX_PANES]; 2],
     focused: usize,
     id_of: &impl Fn(&str) -> Option<TerminalId>,
-) -> PaneTree {
+) -> (PaneTree, usize) {
+    let layout = Layout::from_name(layout);
     let mut panes: Panes = [None; MAX_PANES];
+    let mut dropped: Vec<usize> = Vec::new();
     for (slot, key) in keys.iter().enumerate() {
-        let id = key.as_deref().and_then(id_of);
-        if id.is_some() && !panes.contains(&id) {
-            panes[slot] = id;
+        let Some(key) = key else { continue };
+        match id_of(key) {
+            Some(id) if !panes.contains(&Some(id)) => panes[slot] = Some(id),
+            _ if slot < layout.slots() => dropped.push(slot),
+            _ => {}
         }
     }
-    PaneTree::from_layout(Layout::from_name(layout), &panes, &Splits::from_stored(splits), focused).tree
+    let converted = PaneTree::from_layout(layout, &panes, &Splits::from_stored(splits), focused);
+    let (mut tree, mut focus) = (converted.tree, converted.focused);
+    // Last first, so earlier positions stay valid.
+    for slot in dropped.into_iter().rev() {
+        focus = tree.remove_pane_at(slot, focus);
+    }
+    (tree, focus)
 }
 
 impl PanelState {
@@ -242,24 +254,27 @@ impl PanelState {
         id_of: impl Fn(&str) -> Option<TerminalId>,
         key_of: impl Fn(TerminalId) -> Option<String>,
     ) -> PanelState {
-        let showing_json = match &p.tree {
-            Some(json) => json.clone(),
-            None => convert_old(&p.layout, &p.panes, p.splits, p.focused_pane, &id_of).to_json(&key_of),
+        let (showing_json, showing_focus) = match &p.tree {
+            Some(json) => (json.clone(), p.focused_pane),
+            None => {
+                let (tree, focus) = convert_old(&p.layout, &p.panes, p.splits, p.focused_pane, &id_of);
+                (tree.to_json(&key_of), focus)
+            }
         };
         let group_json: Vec<(String, usize)> = p
             .groups
             .iter()
             .map(|g| match &g.tree {
                 Some(v) => (v.to_string(), g.focused.unwrap_or(0)),
-                None => (
-                    convert_old(&g.layout, &g.panes, g.splits, g.focused_pane, &id_of).to_json(&key_of),
-                    g.focused_pane,
-                ),
+                None => {
+                    let (tree, focus) = convert_old(&g.layout, &g.panes, g.splits, g.focused_pane, &id_of);
+                    (tree.to_json(&key_of), focus)
+                }
             })
             .collect();
         let groups: Vec<StoredTree<'_>> =
             group_json.iter().map(|(json, focused)| StoredTree { json, focused: *focused }).collect();
-        let n = normalize(StoredTree { json: &showing_json, focused: p.focused_pane }, &groups, &id_of);
+        let n = normalize(StoredTree { json: &showing_json, focused: showing_focus }, &groups, &id_of);
         let mut state = PanelState {
             visible: p.visible,
             height: p.height,
@@ -432,20 +447,26 @@ impl PanelState {
         self.tree.panes().iter().all(Option::is_some)
     }
 
-    /// The panes after the team's Terminals changed: Terminals it no longer
-    /// owns or that appear twice are emptied, and a panel with every pane
-    /// empty shows the team's first Terminal in the first pane.
+    /// The panes after the team's Terminals changed: a Pane whose Terminal
+    /// the team no longer owns (closed, or moved to another Tab) or that
+    /// appears twice is removed by the collapse rule, so its siblings grow.
+    /// A panel with every pane empty shows the team's first Terminal in the
+    /// first pane.
     pub fn reconcile(&mut self, owned_by_team: &[TerminalId]) {
         let mut seen: Vec<TerminalId> = Vec::new();
-        self.tree.each_pane(|_, p| {
-            if let Some(id) = *p {
-                if owned_by_team.contains(&id) && !seen.contains(&id) {
-                    seen.push(id);
-                } else {
-                    *p = None;
+        let mut at = 0;
+        while at < self.tree.pane_count() {
+            match self.tree.panes()[at] {
+                Some(id) if !owned_by_team.contains(&id) || seen.contains(&id) => {
+                    self.focused_pane = self.tree.remove_pane_at(at, self.focused_pane);
                 }
+                Some(id) => {
+                    seen.push(id);
+                    at += 1;
+                }
+                None => at += 1,
             }
-        });
+        }
         if seen.is_empty() {
             if let Some(first) = owned_by_team.first() {
                 self.assign(0, *first);
@@ -822,12 +843,19 @@ mod tests {
     #[test]
     fn a_pane_keeps_only_terminals_the_team_owns_and_none_twice() {
         let (a, b, c) = ids();
+        // A Terminal the team no longer owns loses its Pane: siblings grow.
         let mut p = state(Layout::Columns, [Some(c), Some(b), None, None]);
+        p.focused_pane = 1;
         p.reconcile(&[a, b]);
-        assert_eq!(p.slots(), [None, Some(b), None, None]);
+        assert_eq!((p.slots(), p.pane_count(), p.focused_pane), ([Some(b), None, None, None], 1, 0));
         let mut twice = state(Layout::Columns, [Some(a), Some(a), None, None]);
         twice.reconcile(&[a]);
         assert_eq!(twice.slots(), [Some(a), None, None, None]);
+        assert_eq!(twice.pane_count(), 1);
+        // A genuinely empty Pane stays.
+        let mut empty = state(Layout::Columns, [Some(a), None, None, None]);
+        empty.reconcile(&[a]);
+        assert_eq!(empty.pane_count(), 2);
     }
 
     #[test]
@@ -836,7 +864,7 @@ mod tests {
         let mut p = state(Layout::Columns, [None; MAX_PANES]);
         p.reconcile(&[a, b]);
         assert_eq!(p.slots(), [Some(a), None, None, None]);
-        // A move that empties pane 0 leaves it empty: pane 1 is still filled.
+        // An empty pane 0 stays: pane 1 is still filled.
         let mut p = state(Layout::Columns, [None, Some(a), None, None]);
         p.reconcile(&[a, b]);
         assert_eq!(p.slots(), [None, Some(a), None, None]);
@@ -902,6 +930,24 @@ mod tests {
         let back = load(&stored);
         assert_eq!(back.slots(), [Some(TerminalId(1)), None, None, None]);
         assert_eq!(back.pane_count(), 1);
+    }
+
+    #[test]
+    fn an_old_row_with_an_unknown_key_collapses_but_a_real_empty_slot_stays() {
+        // Grid: slot 1 holds a Terminal that is gone, slot 3 is truly empty.
+        let mut stored = StoredPanel { layout: "grid".into(), focused_pane: 2, ..StoredPanel::default() };
+        stored.panes = [Some("key1".into()), Some("closed".into()), Some("key3".into()), None];
+        let back = load(&stored);
+        assert_eq!(back.pane_count(), 3);
+        assert_eq!(back.slots(), [Some(TerminalId(1)), Some(TerminalId(3)), None, None]);
+        assert_eq!(back.focused_pane, 1, "focus stays on the same Terminal");
+        // Columns with one empty slot: still two Panes.
+        let mut cols = StoredPanel { layout: "columns".into(), ..StoredPanel::default() };
+        cols.panes[0] = Some("key1".into());
+        assert_eq!(load(&cols).pane_count(), 2);
+        // A key in two slots keeps only the first, and the second Pane goes.
+        cols.panes[1] = Some("key1".into());
+        assert_eq!(load(&cols).pane_count(), 1);
     }
 
     #[test]
