@@ -22,11 +22,13 @@ pub struct Truncated {
     size: f32,
     font: Font,
     color: Color,
+    /// Width kept free after the text, for an item that follows it.
+    reserve: f32,
 }
 
 /// `content` on one line, at `size` in the active font.
 pub fn truncated(content: impl Into<String>, size: f32, color: Color) -> Truncated {
-    Truncated { content: content.into(), size, font: crate::fonts::active(), color }
+    Truncated { content: content.into(), size, font: crate::fonts::active(), color, reserve: 0.0 }
 }
 
 /// The most characters, out of `len`, for which `fits` holds, assuming a longer
@@ -58,6 +60,13 @@ struct State {
 }
 
 impl Truncated {
+    /// Cut so `px` stays free after the text: an item placed right after it
+    /// (a chevron) still fits when the text is long.
+    pub fn reserve(mut self, px: f32) -> Self {
+        self.reserve = px;
+        self
+    }
+
     fn measure(&self, content: &str) -> Paragraph {
         Paragraph::with_text(text::Text {
             content,
@@ -99,7 +108,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Truncated {
 
     fn layout(&mut self, tree: &mut Tree, _renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
         let state = tree.state.downcast_mut::<State>();
-        let width = limits.max().width;
+        let width = (limits.max().width - self.reserve).max(0.0);
         let key = (self.content.clone(), width.to_bits(), self.size.to_bits());
         if state.key.as_ref() != Some(&key) {
             state.paragraph = self.fit(width);
