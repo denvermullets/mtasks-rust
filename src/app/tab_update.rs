@@ -195,13 +195,15 @@ impl App {
         self.closed_tabs.retain(|c| c.tab.id != closed.closed.id);
         self.closed_tabs.push(ClosedTab { tab: closed.closed.clone(), index, page });
         if self.closed_tabs.len() > CLOSED_TABS_KEPT {
-            self.closed_tabs.remove(0);
+            let evicted = self.closed_tabs.remove(0);
+            self.terminals.forget_tab(evicted.tab.id);
         }
         // The closed Tab's comment draft goes with it, staged files included.
         if let Some(draft) = self.parked_tabs.forget(closed.closed.id).and_then(|p| p.comment_draft) {
             self.drop_drafts(&draft.owner_ids());
         }
-        self.terminals.close_tab(closed.closed.id);
+        // Shells stop; the records stay for Cmd+Shift+T.
+        self.terminals.stop_tab(closed.closed.id);
         if closed.closed.id == from.id {
             self.discard_live_composers();
         }
@@ -250,6 +252,10 @@ impl App {
             if set.get(closed.tab.id).is_some()
                 || !tab_subject_exists(&self.teams, &self.dashboards, &closed.tab.key)
             {
+                // Its page is gone: it can't come back, so neither can its records.
+                if self.tab_set.as_ref().is_some_and(|s| s.get(closed.tab.id).is_none()) {
+                    self.terminals.forget_tab(closed.tab.id);
+                }
                 continue;
             }
             let Some(set) = self.tab_set.as_mut() else {

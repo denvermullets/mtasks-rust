@@ -102,6 +102,29 @@ pub fn all(conn: &Connection) -> Result<Vec<Stored>> {
     rows.collect()
 }
 
+/// Delete the records of Tabs that are not in `open_tabs`: the reopen history
+/// is in memory, so on launch every closed Tab has left it. With no saved
+/// Tabs at all nothing is deleted. Returns how many records went.
+pub fn purge_closed_tabs(conn: &Connection) -> Result<usize> {
+    let open: Vec<TabId> = conn
+        .prepare("SELECT tab_id FROM open_tabs")?
+        .query_map([], |r| r.get::<_, Option<String>>(0))?
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .filter_map(|t| t.as_deref().and_then(TabId::parse))
+        .collect();
+    if open.is_empty() {
+        return Ok(0);
+    }
+    let mut gone = 0;
+    for rec in all(conn)? {
+        if !open.contains(&rec.tab_id) {
+            gone += conn.execute("DELETE FROM terminal_records WHERE id = ?1", params![rec.key])?;
+        }
+    }
+    Ok(gone)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +159,22 @@ mod tests {
             name: name.into(),
             cwd: cwd.map(PathBuf::from),
         }
+    }
+
+    #[test]
+    fn launch_purges_records_of_tabs_that_are_not_open() {
+        let c = mem();
+        team(&c, "t1");
+        c.execute(
+            "INSERT INTO open_tabs (position, kind, ref_id, is_active, page, tab_id) VALUES (0, 'team', 't1', 1, NULL, ?1)",
+            params![tab(1).to_string()],
+        )
+        .unwrap();
+        let open = stored("k1", "t1", "Terminal 1", None);
+        let closed = Stored { tab_id: tab(2), ..stored("k2", "t1", "Terminal 1", None) };
+        apply(&c, &[Change::Added(open.clone()), Change::Added(closed)]).unwrap();
+        assert_eq!(purge_closed_tabs(&c).unwrap(), 1);
+        assert_eq!(all(&c).unwrap(), vec![open]);
     }
 
     #[test]
