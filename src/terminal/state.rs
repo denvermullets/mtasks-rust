@@ -23,7 +23,8 @@ use iced::{event, window, Element, Size, Subscription, Task};
 use super::attention::{self, Alert, Need};
 use super::input::{self, Route};
 use super::links::Link;
-use super::panel::{self, Axis, Dock, Layout, PanelState, Splits, Toggle, MAX_PANES};
+use super::pane_tree::{PaneTree, SplitPath};
+use super::panel::{self, Dock, PanelState, Toggle, MAX_PANES};
 use super::roster::Roster;
 use crate::db::panel_states::StoredPanel;
 use crate::tabs::TabId;
@@ -66,9 +67,13 @@ pub enum TerminalMessage {
     /// The pointer pressed the strip (docked at the bottom) or the left edge
     /// (docked right).
     DragStart,
-    /// The pointer pressed the divider after column or row `index` of the
-    /// panes.
-    SplitDragStart(Axis, usize),
+    /// The pointer pressed the divider after child `after` of the split at
+    /// `path` (empty is the root). `horizontal` is whether the children sit
+    /// side by side on screen, so the divider moves with x.
+    SplitDragStart { path: SplitPath, after: usize, horizontal: bool },
+    /// A double click on the divider of the split at `path`: its panes
+    /// share it evenly again.
+    ResetSplit(SplitPath),
     /// The pointer moved (window x, y) while dragging.
     DragMove(f32, f32),
     /// The right-docked panel's body (every pane, strip excluded) was laid
@@ -143,7 +148,9 @@ enum DragKind {
     /// The panel's height docked at the bottom, its width docked right.
     Panel { start_size: f32 },
     /// The divider after column or row `index`, from the splits at the press.
-    Split { axis: Axis, index: usize, start: Splits },
+    /// The divider after child `after` of the split at `path`, dragged along
+    /// the screen axis `horizontal`, from the tree at the press.
+    Split { path: SplitPath, after: usize, horizontal: bool, start: PaneTree },
 }
 
 pub struct TerminalState {
@@ -179,7 +186,7 @@ pub struct TerminalState {
     cell: Option<(f32, f32)>,
     font: TermFont,
     panes: [Pane; MAX_PANES],
-    /// What each pane shows now: `panel.panes` reconciled with the team.
+    /// What each pane shows now, in tree order: the panel's panes reconciled with the team.
     shown: panel::Panes,
     sent_visible: HashMap<TerminalId, bool>,
     sent_size: HashMap<TerminalId, (u16, u16)>,
@@ -271,7 +278,8 @@ impl TerminalState {
     /// was last sent is kept: `sync` resizes any that the new panel shows at
     /// another size.
     pub fn restore_panel(&mut self, stored: &StoredPanel) {
-        self.panel = PanelState::from_stored(stored, |key| self.roster.id_of_key(key));
+        self.panel =
+            PanelState::from_stored(stored, |key| self.roster.id_of_key(key), |id| self.roster.key_of(id));
         self.renaming = None;
         self.drag = None;
         self.move_menu = false;
@@ -363,14 +371,17 @@ impl TerminalState {
                 };
                 self.drag = Some(Drag { start: None, kind: DragKind::Panel { start_size } });
             }
-            TerminalMessage::SplitDragStart(axis, index) => {
-                let start = self.panel.splits;
-                self.drag = Some(Drag { start: None, kind: DragKind::Split { axis, index, start } });
+            TerminalMessage::SplitDragStart { path, after, horizontal } => {
+                let start = self.panel.tree.clone();
+                self.drag = Some(Drag { start: None, kind: DragKind::Split { path, after, horizontal, start } });
+            }
+            TerminalMessage::ResetSplit(path) => {
+                self.panel.tree = self.panel.tree.reset_split(&path);
+                self.sent_size.clear();
             }
             TerminalMessage::DragMove(x, y) => {
                 let at = self.inputs(true);
                 let body = self.body();
-                let (cols, rows) = self.panel.layout.grid(self.dock);
                 if let Some(drag) = &mut self.drag {
                     match (&drag.kind, self.dock) {
                         (DragKind::Panel { start_size }, Dock::Bottom) => {
@@ -381,13 +392,10 @@ impl TerminalState {
                             let start = *drag.start.get_or_insert(x);
                             self.width = Some(panel::drag_width(&at, *start_size, start, x));
                         }
-                        (DragKind::Split { axis, index, start: splits }, _) => {
-                            let (at, n, total) = match axis {
-                                Axis::Cols => (x, cols, body.0),
-                                Axis::Rows => (y, rows, body.1),
-                            };
+                        (DragKind::Split { path, after, horizontal, start: tree }, dock) => {
+                            let at = if *horizontal { x } else { y };
                             let start = *drag.start.get_or_insert(at);
-                            self.panel.splits = splits.dragged(*axis, n, total, *index, at - start);
+                            self.panel.tree = tree.drag_divider(body, dock, path, *after, at - start);
                         }
                     }
                 }
@@ -405,11 +413,11 @@ impl TerminalState {
                     self.focused = true;
                     // A new Terminal is a group of its own (VS Code), unless
                     // the group showing has an empty pane for it.
-                    if self.panel.panes[..self.panel.layout.slots()].iter().all(Option::is_some) {
+                    if self.panel.is_full() {
                         self.panel.show_new_group();
                         self.reshow_panes();
                     }
-                    let slot = panel::slot_for_new(&self.panel.panes, self.panel.layout, self.panel.focused_pane);
+                    let slot = self.panel.slot_for_new();
                     self.create(scope, slot);
                 }
             }
@@ -445,28 +453,21 @@ impl TerminalState {
                 }
             }
             TerminalMessage::Split => {
-                let (Some(scope), Some(layout)) = (scope, self.panel.layout.split()) else {
+                let Some(scope) = scope else { return Task::none() };
+                // The focused pane splits along its longer side; the new pane
+                // starts empty and the new shell takes it.
+                let Some(slot) = self.panel.split(self.body(), self.dock) else {
                     return Task::none();
                 };
-                // The panes the split adds start empty, even if they once
-                // held a Terminal, and the new shell takes the first.
-                let from = self.panel.layout.slots();
-                self.panel.set_layout(layout);
-                for p in &mut self.panel.panes[from..layout.slots()] {
-                    *p = None;
-                }
-                self.shown = self.panel.panes;
+                self.reshow_panes();
                 self.sent_size.clear();
                 self.panel.visible = true;
                 self.focused = true;
-                self.create(scope, from);
+                self.create(scope, slot);
             }
             TerminalMessage::Unsplit => {
                 self.actions_menu = false;
-                let keep = self.focused_terminal().or_else(|| self.panel.panes.iter().flatten().next().copied());
-                self.panel.set_layout(Layout::Single);
-                self.panel.panes = [keep, None, None, None];
-                self.panel.focused_pane = 0;
+                self.panel.unsplit();
                 self.reshow_panes();
             }
             TerminalMessage::ToggleActionsMenu => self.actions_menu = !self.actions_menu,
@@ -597,26 +598,23 @@ impl TerminalState {
         }
         let on_screen = scope.is_some() && self.panel.visible;
         self.on_screen = on_screen;
-        let shown = match scope {
-            Some(s) => {
-                let owned = self.owned_by(s);
-                // Groups lose Terminals closed or moved to another Tab. With
-                // nothing of the Tab's showing, its first Terminal's group
-                // shows: its split, not the first Terminal pulled out of it.
-                self.panel.tidy_groups(|id| owned.contains(&id));
-                let shows_own = self.panel.panes[..self.panel.layout.slots()].iter().flatten().any(|id| owned.contains(id));
-                if let (false, Some(first)) = (shows_own, owned.first()) {
-                    self.panel.show(*first);
-                }
-                panel::reconcile(&self.panel.panes, &owned, self.panel.layout)
+        if let Some(s) = scope {
+            let owned = self.owned_by(s);
+            // Groups lose Terminals closed or moved to another Tab. With
+            // nothing of the Tab's showing, its first Terminal's group
+            // shows: its split, not the first Terminal pulled out of it.
+            self.panel.tidy_groups(|id| owned.contains(&id));
+            let shows_own = self.panel.slots().iter().flatten().any(|id| owned.contains(id));
+            if let (false, Some(first)) = (shows_own, owned.first()) {
+                self.panel.show(*first);
             }
-            None => [None; MAX_PANES],
-        };
-        let layout = self.panel.layout;
-        let mut shown = shown;
-        // A restored Terminal starts its shell when a pane first shows it.
+            self.panel.reconcile(&owned);
+        }
+        let mut shown = if scope.is_some() { self.panel.slots() } else { [None; MAX_PANES] };
+        // A restored Terminal starts its shell when a pane first shows it
+        // (`start_restored` puts the new id in the panel).
         if on_screen {
-            for (slot, pane) in shown.iter_mut().take(layout.slots()).enumerate() {
+            for (slot, pane) in shown.iter_mut().enumerate() {
                 if let Some(started) = pane.and_then(|id| self.start_restored(id, slot)) {
                     *pane = Some(started);
                 }
@@ -628,11 +626,8 @@ impl TerminalState {
             }
         }
         self.shown = shown;
-        if scope.is_some() {
-            self.panel.panes = shown;
-        }
         // Visibility, for every Terminal: only those in a pane build frames.
-        let visible_ids = &shown[..layout.slots()];
+        let visible_ids = &shown;
         for id in self.terminals.ids() {
             let visible = on_screen && visible_ids.contains(&Some(id));
             if self.sent_visible.insert(id, visible) != Some(visible) {
@@ -746,13 +741,14 @@ impl TerminalState {
         if !self.panel.visible {
             return None;
         }
-        let layout = self.panel.layout;
         let owned = self.owned_by(scope);
-        let offer: Vec<(TerminalId, String)> = panel::unshown(&owned, &self.shown, layout)
+        let offer: Vec<(TerminalId, String)> = self
+            .panel
+            .unshown(&owned)
             .into_iter()
             .filter_map(|id| Some((id, self.roster.get(id)?.name.clone())))
             .collect();
-        let slots = (0..layout.slots())
+        let slots = (0..self.panel.pane_count())
             .map(|slot| {
                 let id = self.shown[slot];
                 let too_small = self.cell.is_some_and(|c| {
@@ -808,8 +804,7 @@ impl TerminalState {
             move_groups: groups,
             move_open: self.move_menu,
             actions_open: self.actions_menu,
-            layout,
-            splits: self.panel.splits,
+            tree: &self.panel.tree,
             slots,
             items,
             dir_label: self.dir_for(scope).zip(self.dir_is_own(scope)).map(|(d, own)| {
@@ -1154,7 +1149,7 @@ impl TerminalState {
         for pane in &mut self.panes {
             pane.reset();
         }
-        self.shown = self.panel.panes;
+        self.shown = self.panel.slots();
     }
 
     /// The Tab left the reopen history: delete its records.
@@ -1172,19 +1167,10 @@ impl TerminalState {
         if self.renaming.as_ref().is_some_and(|(r, _)| *r == id) {
             self.renaming = None;
         }
-        let was_shown = self.panel.panes[..self.panel.layout.slots()].contains(&Some(id));
-        let focused_id = self.focused_terminal().filter(|f| *f != id);
-        for p in self.panel.panes.iter_mut().filter(|p| **p == Some(id)) {
-            *p = None;
-        }
-        // A parked split it was in shrinks, or breaks up when one is left.
+        // Closing a split pane's Terminal removes its pane (the collapse
+        // rule), and a parked split it was in shrinks or breaks up.
+        self.panel.remove_terminal(id);
         self.panel.leave_groups(id);
-        // Closing a split pane's Terminal unsplits it (VS Code).
-        if let Some((panes, layout)) = was_shown.then(|| panel::collapsed(&self.panel.panes, self.panel.layout)).flatten() {
-            self.panel.set_layout(layout);
-            self.panel.panes = panes;
-            self.panel.focused_pane = focused_id.and_then(|f| panes.iter().position(|p| *p == Some(f))).unwrap_or(0);
-        }
         if let Some(closing) = self.terminals.close(id) {
             self.closing.retain(|c| !c.is_done());
             self.closing.push(closing);
@@ -1200,7 +1186,7 @@ impl TerminalState {
         for pane in &mut self.panes {
             pane.reset();
         }
-        self.shown = self.panel.panes;
+        self.shown = self.panel.slots();
         self.refresh_frame();
     }
 
@@ -1214,13 +1200,12 @@ impl TerminalState {
             return false;
         }
         self.renaming = None;
-        let slots = self.panel.layout.slots();
-        if self.panel.panes[..slots].iter().all(Option::is_some) {
+        if self.panel.is_full() {
             // No empty pane: it shows as a group of its own.
             self.panel.show_new_group();
             self.reshow_panes();
         }
-        let slot = (0..self.panel.layout.slots()).find(|&s| self.panel.panes[s].is_none()).unwrap_or(0);
+        let slot = self.panel.slot_for_new();
         self.panel.visible = true;
         self.focus_slot(slot);
         self.place(slot, id);
@@ -1296,7 +1281,7 @@ impl TerminalState {
     /// The person can see `id` now: it is in a pane of the panel on screen
     /// and the window has focus.
     fn watching(&self, id: TerminalId) -> bool {
-        self.window_focused && self.on_screen && self.shown[..self.panel.layout.slots()].contains(&Some(id))
+        self.window_focused && self.on_screen && self.shown.contains(&Some(id))
     }
 
     /// The app window gained or lost focus.
@@ -1329,7 +1314,7 @@ impl TerminalState {
         }
         self.renaming = None;
         self.panel.visible = true;
-        if !self.shown[..self.panel.layout.slots()].contains(&Some(id)) {
+        if !self.shown.contains(&Some(id)) {
             self.panel.show(id);
             self.reshow_panes();
         } else {
@@ -1340,17 +1325,17 @@ impl TerminalState {
     }
 
     fn focused_terminal(&self) -> Option<TerminalId> {
-        self.shown[self.panel.focused_pane.min(self.panel.layout.slots() - 1)]
+        self.shown[self.panel.focused_pane.min(MAX_PANES - 1)]
     }
 
     fn focus_slot(&mut self, slot: usize) {
-        self.panel.focused_pane = slot.min(self.panel.layout.slots() - 1);
+        self.panel.focus(slot);
     }
 
     /// Put `id` in `slot` of the panel (moving it out of any other pane).
     fn place(&mut self, slot: usize, id: TerminalId) {
-        panel::assign(&mut self.panel.panes, slot, id);
-        self.shown = self.panel.panes;
+        self.panel.assign(slot, id);
+        self.shown = self.panel.slots();
         self.panes[slot].reset();
     }
 
@@ -1364,8 +1349,8 @@ impl TerminalState {
 
     /// Size in cells of the pane in `slot`.
     fn grid(&self, cell: (f32, f32), slot: usize) -> (u16, u16) {
-        let sizes = panel::pane_sizes(self.body(), self.panel.layout, self.dock, &self.panel.splits);
-        let (w, h) = panel::pane_content(sizes[slot.min(MAX_PANES - 1)]);
+        let size = self.panel.pane_size(self.body(), self.dock, slot);
+        let (w, h) = panel::pane_content(size);
         panel::grid_for(w, h, cell.0, cell.1)
     }
 
@@ -1395,7 +1380,7 @@ impl TerminalState {
         if !self.terminals.is_exited(id) {
             return;
         }
-        let slot = self.shown[..self.panel.layout.slots()].iter().position(|p| *p == Some(id)).unwrap_or(0);
+        let slot = self.shown.iter().position(|p| *p == Some(id)).unwrap_or(0);
         let Some(new) = self.spawn(&rec.team, rec.cwd.clone(), slot) else { return };
         self.roster.replace_id(id, new);
         self.attention.remove(&id);
@@ -1406,7 +1391,7 @@ impl TerminalState {
         self.sent_visible.remove(&id);
         self.sent_size.remove(&id);
         self.panel.replace_id(id, new);
-        self.shown = self.panel.panes;
+        self.shown = self.panel.slots();
         self.focused = true;
     }
 
@@ -1457,14 +1442,14 @@ impl TerminalState {
     }
 
     fn refresh_frame(&mut self) {
-        let ids: Vec<TerminalId> = self.shown[..self.panel.layout.slots()].iter().flatten().copied().collect();
+        let ids: Vec<TerminalId> = self.shown.iter().flatten().copied().collect();
         for id in ids {
             self.refresh_frame_of(id);
         }
     }
 
     fn refresh_frame_of(&mut self, id: TerminalId) {
-        let Some(slot) = self.shown[..self.panel.layout.slots()].iter().position(|p| *p == Some(id)) else {
+        let Some(slot) = self.shown.iter().position(|p| *p == Some(id)) else {
             return;
         };
         if let Some(frame) = self.terminals.frame(id) {
@@ -1529,8 +1514,11 @@ mod tests {
         t.restore_records(vec![record("k1", "a"), record("k2", "a")]);
         t.restore_panel(&panel("columns", [Some("k2"), Some("closed"), None, None]));
         let back = t.stored_panel();
-        assert_eq!(back.panes, [Some("k2".to_string()), None, None, None]);
-        assert_eq!((back.visible, back.height, back.layout.as_str()), (true, Some(250.0), "columns"));
+        let tree = back.tree.clone().expect("saved as a tree");
+        assert!(tree.contains("k2") && !tree.contains("closed"), "{tree}");
+        assert_eq!(t.panel.slots(), [t.roster.id_of_key("k2"), None, None, None]);
+        assert_eq!(t.panel.pane_count(), 2, "the pane of a gone Terminal stays empty");
+        assert_eq!((back.visible, back.height, back.layout.as_str()), (true, Some(250.0), "tree"));
     }
 
     #[test]
@@ -1542,13 +1530,14 @@ mod tests {
         // Park the team Tab's panel, show the project Tab's, switch back.
         t.restore_panel(&team_tab);
         let parked_team = t.stored_panel();
+        assert_eq!(t.panel.pane_count(), 4);
         t.restore_panel(&project_tab);
         let parked_project = t.stored_panel();
+        assert_eq!(t.panel.pane_count(), 1);
         t.restore_panel(&parked_team);
         assert_eq!(t.stored_panel(), parked_team);
-        assert_eq!((parked_team.layout.as_str(), parked_team.visible), ("grid", true));
-        assert_eq!((parked_project.layout.as_str(), parked_project.visible), ("single", false));
-        assert_eq!(parked_team.panes[0], parked_project.panes[0], "one Terminal, two Tabs");
+        assert_eq!((parked_team.visible, parked_project.visible), (true, false));
+        assert_eq!(t.panel.slots()[0], t.roster.id_of_key("k1"), "one Terminal, two Tabs");
     }
 
     #[test]
@@ -1560,7 +1549,7 @@ mod tests {
         let old = t.roster.id_of_key("k1").unwrap();
         t.roster.replace_id(old, TerminalId(42));
         t.restore_panel(&parked);
-        assert_eq!(t.panel.panes[0], Some(TerminalId(42)));
+        assert_eq!(t.panel.slots()[0], Some(TerminalId(42)));
     }
 
     #[test]
@@ -1723,7 +1712,7 @@ mod tests {
         assert!(t.move_into(k1, &b));
         assert_eq!(t.owned_by(&a()), Vec::<TerminalId>::new());
         assert_eq!(t.owned_by(&b).len(), 2);
-        assert_eq!(t.panel.panes[0], Some(k1), "opens in a pane here");
+        assert_eq!(t.panel.slots()[0], Some(k1), "opens in a pane here");
         assert!(t.panel.visible);
         assert_eq!(
             t.take_record_changes(),
@@ -1733,7 +1722,7 @@ mod tests {
         // The Tab it left drops it from a parked panel on its next sync.
         t.restore_panel(&panel("single", [Some("k1"), None, None, None]));
         t.sync(Some(&a()));
-        assert_eq!(t.panel.panes[0], None);
+        assert_eq!(t.panel.slots()[0], None);
     }
 
     #[test]
@@ -1771,7 +1760,7 @@ mod tests {
         t.restore_panel(&StoredPanel::default());
         t.restore_panel(&layout);
         let (k1, k2) = (t.roster.id_of_key("k1").unwrap(), t.roster.id_of_key("k2").unwrap());
-        assert_eq!((t.panel.panes[0], t.panel.panes[1]), (Some(k2), Some(k1)));
+        assert_eq!((t.panel.slots()[0], t.panel.slots()[1]), (Some(k2), Some(k1)));
         assert_eq!(t.stored_panel(), layout);
     }
 
@@ -1875,12 +1864,12 @@ mod tests {
         for k in ["k3", "k4"] {
             let _ = t.update(TerminalMessage::Select(id(&t, k)), Some(&a()));
             t.sync(Some(&a()));
-            assert_eq!(t.panel.layout, Layout::Single, "{k} is alone");
+            assert_eq!(t.panel.pane_count(), 1, "{k} is alone");
             assert_eq!(t.focused_terminal(), Some(id(&t, k)));
         }
         let _ = t.update(TerminalMessage::Select(id(&t, "k2")), Some(&a()));
         t.sync(Some(&a()));
-        assert_eq!(t.panel.layout, Layout::Columns);
+        assert_eq!(t.panel.pane_count(), 2);
         assert_eq!(&t.shown[..2], &[Some(id(&t, "k1")), Some(id(&t, "k2"))], "same order as before");
         assert_eq!(t.focused_terminal(), Some(id(&t, "k2")));
         // Parked across a Tab switch, the split still belongs to its group.
@@ -1889,10 +1878,73 @@ mod tests {
         t.restore_panel(&StoredPanel::default());
         t.restore_panel(&parked);
         t.sync(Some(&a()));
-        assert_eq!(t.panel.layout, Layout::Single);
+        assert_eq!(t.panel.pane_count(), 1);
         let _ = t.update(TerminalMessage::Select(id(&t, "k1")), Some(&a()));
         t.sync(Some(&a()));
-        assert_eq!(t.panel.layout, Layout::Columns);
+        assert_eq!(t.panel.pane_count(), 2);
+    }
+
+    /// Four Terminals k1..k4 in a stored 2x2 grid, synced.
+    fn grid_of_four() -> TerminalState {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a"), record("k2", "a"), record("k3", "a"), record("k4", "a")]);
+        t.restore_panel(&panel("grid", [Some("k1"), Some("k2"), Some("k3"), Some("k4")]));
+        t.sync(Some(&a()));
+        t
+    }
+
+    #[test]
+    fn cycling_pane_focus_follows_tree_order_and_wraps() {
+        let mut t = grid_of_four();
+        let key = |t: &TerminalState| t.roster.key_of(t.focused_terminal().unwrap()).unwrap();
+        assert_eq!(key(&t), "k1");
+        let _ = t.update(TerminalMessage::CyclePane(1), Some(&a()));
+        assert_eq!(key(&t), "k2");
+        let _ = t.update(TerminalMessage::CyclePane(-1), Some(&a()));
+        let _ = t.update(TerminalMessage::CyclePane(-1), Some(&a()));
+        assert_eq!(key(&t), "k4");
+    }
+
+    #[test]
+    fn closing_a_shown_terminal_removes_its_pane() {
+        let mut t = grid_of_four();
+        let id = |t: &TerminalState, k: &str| t.roster.id_of_key(k).unwrap();
+        let k2 = id(&t, "k2");
+        let _ = t.update(TerminalMessage::CloseConfirmed(k2), Some(&a()));
+        t.sync(Some(&a()));
+        assert_eq!(t.panel.pane_count(), 3);
+        assert_eq!(t.shown[..3], [Some(id(&t, "k1")), Some(id(&t, "k3")), Some(id(&t, "k4"))]);
+        for k in ["k1", "k3", "k4"] {
+            let _ = t.update(TerminalMessage::CloseConfirmed(id(&t, k)), Some(&a()));
+        }
+        assert_eq!((t.panel.pane_count(), t.panel.slots()), (1, [None; MAX_PANES]));
+    }
+
+    #[test]
+    fn unsplit_goes_back_to_one_pane_and_the_others_stay_open() {
+        let mut t = grid_of_four();
+        let _ = t.update(TerminalMessage::Focus(2), Some(&a()));
+        let _ = t.update(TerminalMessage::Unsplit, Some(&a()));
+        t.sync(Some(&a()));
+        assert_eq!(t.panel.pane_count(), 1);
+        assert_eq!(t.roster.key_of(t.focused_terminal().unwrap()).as_deref(), Some("k3"));
+        assert_eq!(t.owned_by(&a()).len(), 4);
+    }
+
+    #[test]
+    fn dragging_a_divider_moves_weight_and_a_double_click_evens_it() {
+        let mut t = grid_of_four();
+        let before = t.panel.tree.clone();
+        let _ = t.update(
+            TerminalMessage::SplitDragStart { path: vec![0], after: 0, horizontal: true },
+            Some(&a()),
+        );
+        let _ = t.update(TerminalMessage::DragMove(400.0, 100.0), Some(&a()));
+        let _ = t.update(TerminalMessage::DragMove(480.0, 100.0), Some(&a()));
+        let _ = t.update(TerminalMessage::DragEnd, Some(&a()));
+        assert_ne!(t.panel.tree, before, "the first row's divider moved");
+        let _ = t.update(TerminalMessage::ResetSplit(vec![0]), Some(&a()));
+        assert_eq!(t.panel.tree, before);
     }
 
     #[test]

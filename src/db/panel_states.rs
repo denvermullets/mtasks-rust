@@ -66,7 +66,11 @@ pub fn save(conn: &Connection, rows: &[(Option<TabId>, StoredPanel)]) -> Result<
     tx.execute("DELETE FROM panel_states", [])?;
     for (tab, p) in rows {
         let tab_id = tab.map(|id| id.to_string()).unwrap_or_default();
-        let panes = serde_json::to_string(&p.panes).unwrap_or_else(|_| "[]".into());
+        // A row saved from the Pane tree leaves the old NOT NULL columns as placeholders.
+        let panes = match p.tree {
+            Some(_) => "[]".to_string(),
+            None => serde_json::to_string(&p.panes).unwrap_or_else(|_| "[]".into()),
+        };
         let splits = serde_json::to_string(&p.splits).unwrap_or_else(|_| "[]".into());
         let groups = serde_json::to_string(&p.groups).unwrap_or_else(|_| "[]".into());
         tx.execute(
@@ -193,7 +197,8 @@ mod tests {
     fn a_row_with_a_tree_round_trips_and_one_without_loads_none() {
         let conn = mem();
         let tree = r#"{"pane":"k1"}"#.to_string();
-        let with = StoredPanel { tree: Some(tree), ..panel("single", [Some("k1"), None, None, None]) };
+        // A row with a tree stores placeholders in the old columns.
+        let with = StoredPanel { tree: Some(tree), ..panel("tree", [None, None, None, None]) };
         let without = panel("grid", [None, None, None, None]);
         let (a, b) = (TabId::new(), TabId::new());
         save(&conn, &[(Some(a), with.clone()), (Some(b), without.clone())]).unwrap();

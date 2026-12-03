@@ -1,6 +1,7 @@
 //! Panel rules with no Iced and no engine: sizes, which Terminal a pane
 //! shows, and what Cmd+J does. `PanelState` is the active Tab's panel state;
 //! other Tabs park theirs as a `StoredPanel` (keys, not ids).
+use super::pane_tree::{normalize, screen_axis, PaneNode, PaneTree, ScreenAxis, SplitAxis, StoredTree};
 use super::TerminalId;
 use crate::db::panel_states::{StoredGroup, StoredPanel};
 use crate::window_arrangement::{arrange, Arrangement, Dock as ArrangedDock, Inputs};
@@ -25,6 +26,9 @@ pub const MAX_PANES: usize = 4;
 
 /// How the panel divides into panes. The dividers between them can be dragged
 /// (`Splits`).
+/// The panel's layout in the old storage format (Single, Columns, Grid). It
+/// survives only as conversion input: a row saved before the Pane tree
+/// becomes a tree through `PaneTree::from_layout`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Layout {
     #[default]
@@ -49,38 +53,6 @@ impl Layout {
         }
     }
 
-    /// Columns and rows of panes. Docked at a side, the panel is tall and
-    /// narrow, so its panes stack in one column instead.
-    pub fn grid(self, dock: Dock) -> (usize, usize) {
-        match (dock, self) {
-            (_, Layout::Single) => (1, 1),
-            (Dock::Bottom, Layout::Columns) => (2, 1),
-            (Dock::Bottom, Layout::Grid) => (2, 2),
-            (Dock::Left | Dock::Right, l) => (1, l.slots()),
-        }
-    }
-
-    /// The layout the strip's split button grows this one into, VS Code
-    /// style: one pane becomes two, two become four. `None` at four.
-    pub fn split(self) -> Option<Layout> {
-        match self {
-            Layout::Single => Some(Layout::Columns),
-            Layout::Columns => Some(Layout::Grid),
-            Layout::Grid => None,
-        }
-    }
-}
-
-impl Layout {
-    /// The name stored for this layout.
-    pub fn name(self) -> &'static str {
-        match self {
-            Layout::Single => "single",
-            Layout::Columns => "columns",
-            Layout::Grid => "grid",
-        }
-    }
-
     /// The layout stored under `name`; an unknown name is `Single`.
     pub fn from_name(name: &str) -> Layout {
         match name {
@@ -91,28 +63,33 @@ impl Layout {
     }
 }
 
-/// The Terminal in each pane, by slot. Slots past the layout are hidden: they
-/// keep their Terminal so growing the layout again brings it back.
+/// The Terminal in each slot of an old stored panel. Also what the panel
+/// draws now: slot `n` is the `n`th Pane of the tree (`PanelState::slots`).
 pub type Panes = [Option<TerminalId>; MAX_PANES];
 
 /// What one Tab remembers about its panel: whether it shows, how tall, the
-/// layout, which Terminal fills each pane and which pane has focus. Terminals
-/// themselves live outside. Each Tab parks its own.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// Pane tree and which Pane has focus. Terminals themselves live outside.
+/// Each Tab parks its own.
+#[derive(Debug, Clone, PartialEq)]
 pub struct PanelState {
     pub visible: bool,
     /// `None` means the default, a third of the window.
     pub height: Option<f32>,
-    pub layout: Layout,
-    pub panes: Panes,
-    /// Slot of the pane that has focus. Always inside the layout.
+    /// The Panes showing and how they share the panel.
+    pub tree: PaneTree,
+    /// Position (tree order, see `PaneTree::panes`) of the Pane that has
+    /// focus. Always inside the tree.
     pub focused_pane: usize,
-    /// How the panes share the panel.
-    pub splits: Splits,
     /// Split groups other than the one showing, as in VS Code: choosing one
     /// of their Terminals brings the whole split back. A Terminal in no
     /// group and not showing is alone, and shows in one pane.
     pub groups: Vec<Group>,
+}
+
+impl Default for PanelState {
+    fn default() -> Self {
+        PanelState { visible: false, height: None, tree: PaneTree::single_empty(), focused_pane: 0, groups: Vec::new() }
+    }
 }
 
 /// One entry of the strip: a group's Terminals, in pane order.
@@ -127,56 +104,34 @@ pub struct StripGroup {
 }
 
 /// A split parked while the panel shows another group: two or more
-/// Terminals with their layout, focus and splits.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Terminals with their tree and focus.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Group {
-    pub layout: Layout,
-    pub panes: Panes,
-    pub focused_pane: usize,
-    pub splits: Splits,
+    pub tree: PaneTree,
+    /// Tree-order position of the focused Pane.
+    pub focused: usize,
 }
 
 impl Group {
-    fn members(&self) -> impl Iterator<Item = TerminalId> + '_ {
-        self.panes[..self.layout.slots()].iter().flatten().copied()
+    fn members(&self) -> impl Iterator<Item = TerminalId> {
+        self.tree.panes().into_iter().flatten()
     }
 
-    fn to_stored(self, key_of: &impl Fn(TerminalId) -> Option<String>) -> StoredGroup {
+    fn focused_terminal(&self) -> Option<TerminalId> {
+        self.tree.panes().get(self.focused).copied().flatten()
+    }
+
+    fn to_stored(&self, key_of: &impl Fn(TerminalId) -> Option<String>) -> StoredGroup {
         StoredGroup {
-            layout: self.layout.name().to_string(),
-            panes: std::array::from_fn(|i| self.panes[i].and_then(key_of)),
-            focused_pane: self.focused_pane,
-            splits: self.splits.to_stored(),
+            tree: serde_json::from_str(&self.tree.to_json(key_of)).ok(),
+            focused: Some(self.focused),
             ..StoredGroup::default()
         }
     }
-
-    fn from_stored(g: &StoredGroup, id_of: &impl Fn(&str) -> Option<TerminalId>) -> Group {
-        let layout = Layout::from_name(&g.layout);
-        let mut panes: Panes = [None; MAX_PANES];
-        for (slot, key) in g.panes.iter().enumerate().take(layout.slots()) {
-            panes[slot] = key.as_deref().and_then(id_of);
-        }
-        Group {
-            layout,
-            panes,
-            focused_pane: g.focused_pane.min(layout.slots() - 1),
-            splits: Splits::from_stored(g.splits),
-        }
-    }
 }
 
-/// A grid direction: the columns (dividers run up and down) or the rows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Axis {
-    Cols,
-    Rows,
-}
-
-/// How the panes share the panel: a weight for each column and each row of
-/// the layout's grid, of which only the first few count. Equal weights split
-/// it evenly. A row's weights hold for every row (and a column's for every
-/// column), so a 2x2 grid stays a grid.
+/// A weight for each column and each row of an old layout's grid. Survives
+/// only as conversion input (`PaneTree::from_layout`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Splits {
     pub cols: [f32; MAX_PANES],
@@ -191,139 +146,155 @@ impl Default for Splits {
 
 impl Splits {
     /// Weights as stored; a missing, zero or damaged one is even (1).
-    pub fn from_stored([cols, rows]: [[f32; MAX_PANES]; 2]) -> Splits {
+    fn from_stored([cols, rows]: [[f32; MAX_PANES]; 2]) -> Splits {
         let clean = |w: [f32; MAX_PANES]| w.map(|w| if w.is_finite() && w > 0.0 { w } else { 1.0 });
         Splits { cols: clean(cols), rows: clean(rows) }
     }
+}
 
-    pub fn to_stored(self) -> [[f32; MAX_PANES]; 2] {
-        [self.cols, self.rows]
-    }
-
-    fn weights(&self, axis: Axis) -> &[f32; MAX_PANES] {
-        match axis {
-            Axis::Cols => &self.cols,
-            Axis::Rows => &self.rows,
+/// Run `f` on every Pane's Terminal slot, in tree order, with its position.
+fn for_each_pane(node: &mut PaneNode, seen: &mut usize, f: &mut impl FnMut(usize, &mut Option<TerminalId>)) {
+    match node {
+        PaneNode::Pane(t) => {
+            f(*seen, t);
+            *seen += 1;
+        }
+        PaneNode::Split { children, .. } => {
+            for c in children {
+                for_each_pane(&mut c.node, seen, f);
+            }
         }
     }
+}
 
-    /// Pixels each of `n` tracks along `axis` gets from `total`, the gaps
-    /// between them left out.
-    pub fn tracks(&self, axis: Axis, n: usize, total: f32) -> Vec<f32> {
-        let n = n.clamp(1, MAX_PANES);
-        let room = (total - PANE_GAP * (n - 1) as f32).max(0.0);
-        let w = &self.weights(axis)[..n];
-        let sum: f32 = w.iter().sum();
-        w.iter().map(|w| room * w / sum).collect()
+impl PaneTree {
+    fn each_pane(&mut self, mut f: impl FnMut(usize, &mut Option<TerminalId>)) {
+        for_each_pane(&mut self.root, &mut 0, &mut f);
     }
+}
 
-    /// The splits after the divider after track `index` moved `delta` pixels
-    /// (right or down is positive) from where it was in `self`. Only the two
-    /// tracks beside it change, and neither goes under `MIN_TRACK` (or half
-    /// the pair, when the pair is smaller than two).
-    pub fn dragged(&self, axis: Axis, n: usize, total: f32, index: usize, delta: f32) -> Splits {
-        let mut out = *self;
-        if index + 1 >= n.min(MAX_PANES) {
-            return out;
+/// The tree for an old-format panel: `layout`, `keys` (by slot), `splits`
+/// and focused slot. A key `id_of` doesn't know is an empty pane; one in two
+/// slots keeps only the first.
+fn convert_old(
+    layout: &str,
+    keys: &[Option<String>; MAX_PANES],
+    splits: [[f32; MAX_PANES]; 2],
+    focused: usize,
+    id_of: &impl Fn(&str) -> Option<TerminalId>,
+) -> PaneTree {
+    let mut panes: Panes = [None; MAX_PANES];
+    for (slot, key) in keys.iter().enumerate() {
+        let id = key.as_deref().and_then(id_of);
+        if id.is_some() && !panes.contains(&id) {
+            panes[slot] = id;
         }
-        let t = self.tracks(axis, n, total);
-        let pair = t[index] + t[index + 1];
-        if pair <= 0.0 {
-            return out;
-        }
-        let min = MIN_TRACK.min(pair / 2.0);
-        let first = (t[index] + delta).clamp(min, pair - min);
-        let w = match axis {
-            Axis::Cols => &mut out.cols,
-            Axis::Rows => &mut out.rows,
-        };
-        let sum = w[index] + w[index + 1];
-        w[index] = sum * first / pair;
-        w[index + 1] = sum - w[index];
-        out
     }
+    PaneTree::from_layout(Layout::from_name(layout), &panes, &Splits::from_stored(splits), focused).tree
 }
 
 impl PanelState {
     /// The Terminal in the focused pane.
     pub fn focused_terminal(&self) -> Option<TerminalId> {
-        self.panes[self.focused_pane.min(self.layout.slots() - 1)]
+        self.tree.panes().get(self.focused_pane).copied().flatten()
+    }
+
+    /// Panes showing, empty ones included.
+    pub fn pane_count(&self) -> usize {
+        self.tree.pane_count()
+    }
+
+    /// The Terminal in each pane, in tree order, padded with `None` to
+    /// `MAX_PANES`.
+    pub fn slots(&self) -> Panes {
+        let mut out: Panes = [None; MAX_PANES];
+        for (slot, id) in self.tree.panes().into_iter().take(MAX_PANES).enumerate() {
+            out[slot] = id;
+        }
+        out
     }
 
     /// The state with each pane's Terminal as its record `key`, which outlives
     /// a restart or a relaunch (a `TerminalId` doesn't). `key_of` is `None` for
-    /// a Terminal that no longer exists.
+    /// a Terminal that no longer exists. Only `tree` is written; the old
+    /// columns get placeholders (`layout = 'tree'`).
     pub fn to_stored(&self, key_of: impl Fn(TerminalId) -> Option<String>) -> StoredPanel {
         StoredPanel {
             visible: self.visible,
             height: self.height,
-            layout: self.layout.name().to_string(),
-            panes: std::array::from_fn(|i| self.panes[i].and_then(&key_of)),
+            layout: "tree".to_string(),
+            panes: Default::default(),
             focused_pane: self.focused_pane,
-            splits: self.splits.to_stored(),
+            splits: Default::default(),
             groups: self.groups.iter().map(|g| g.to_stored(&key_of)).collect(),
-            tree: None,
+            tree: Some(self.tree.to_json(&key_of)),
         }
     }
 
-    /// The state stored panel `p` describes. A pane whose key `id_of` can't
-    /// find (the Terminal was closed) comes back empty, and a key in two
-    /// panes keeps only the first.
-    pub fn from_stored(p: &StoredPanel, id_of: impl Fn(&str) -> Option<TerminalId>) -> PanelState {
-        let layout = Layout::from_name(&p.layout);
-        let mut panes: Panes = [None; MAX_PANES];
-        for (slot, key) in p.panes.iter().enumerate() {
-            let id = key.as_deref().and_then(&id_of);
-            if id.is_some() && !panes.contains(&id) {
-                panes[slot] = id;
-            }
-        }
+    /// The state stored panel `p` describes. A row with no `tree` is converted
+    /// from its old layout, slots and weights; every tree then goes through
+    /// `normalize`, so damaged JSON loads repaired, a Pane whose key `id_of`
+    /// can't find (the Terminal was closed) goes by the collapse rule, and a
+    /// key in two panes keeps only the first. `key_of` is `id_of`'s inverse.
+    pub fn from_stored(
+        p: &StoredPanel,
+        id_of: impl Fn(&str) -> Option<TerminalId>,
+        key_of: impl Fn(TerminalId) -> Option<String>,
+    ) -> PanelState {
+        let showing_json = match &p.tree {
+            Some(json) => json.clone(),
+            None => convert_old(&p.layout, &p.panes, p.splits, p.focused_pane, &id_of).to_json(&key_of),
+        };
+        let group_json: Vec<(String, usize)> = p
+            .groups
+            .iter()
+            .map(|g| match &g.tree {
+                Some(v) => (v.to_string(), g.focused.unwrap_or(0)),
+                None => (
+                    convert_old(&g.layout, &g.panes, g.splits, g.focused_pane, &id_of).to_json(&key_of),
+                    g.focused_pane,
+                ),
+            })
+            .collect();
+        let groups: Vec<StoredTree<'_>> =
+            group_json.iter().map(|(json, focused)| StoredTree { json, focused: *focused }).collect();
+        let n = normalize(StoredTree { json: &showing_json, focused: p.focused_pane }, &groups, &id_of);
         let mut state = PanelState {
             visible: p.visible,
             height: p.height,
-            layout,
-            panes,
-            focused_pane: p.focused_pane.min(layout.slots() - 1),
-            splits: Splits::from_stored(p.splits),
-            groups: p.groups.iter().map(|g| Group::from_stored(g, &id_of)).collect(),
+            tree: n.showing.tree,
+            focused_pane: n.showing.focused,
+            groups: n.groups.into_iter().map(|g| Group { tree: g.tree, focused: g.focused }).collect(),
         };
         state.tidy_groups(|_| true);
         state
     }
 
     /// The Terminals showing in the panel's panes.
-    fn shown_members(&self) -> impl Iterator<Item = TerminalId> + '_ {
-        self.panes[..self.layout.slots()].iter().flatten().copied()
+    fn shown_members(&self) -> impl Iterator<Item = TerminalId> {
+        self.tree.panes().into_iter().flatten()
     }
 
     /// Keep the groups consistent: members `keep` refuses (closed, or now
     /// another Tab's) and Terminals showing or already in an earlier group
-    /// leave; what's left packs to the front of the smallest layout that
-    /// holds it, and a group of one or none goes (its Terminal is alone).
+    /// leave, with empty panes; a group of one or none goes (its Terminal is
+    /// alone).
     pub fn tidy_groups(&mut self, keep: impl Fn(TerminalId) -> bool) {
         let mut seen: Vec<TerminalId> = self.shown_members().collect();
         let groups = std::mem::take(&mut self.groups);
-        for g in groups {
-            let focused = g.panes[g.focused_pane];
-            let mut panes = g.panes;
-            for p in panes.iter_mut().skip(g.layout.slots()) {
-                *p = None;
+        for mut g in groups {
+            let focused = g.focused_terminal();
+            while let Some(at) =
+                g.tree.panes().iter().position(|p| p.is_none_or(|id| !keep(id) || seen.contains(&id)))
+            {
+                g.tree.remove_pane_at(at, 0);
             }
-            for p in &mut panes {
-                if p.is_some_and(|id| !keep(id) || seen.contains(&id)) {
-                    *p = None;
-                }
-            }
-            let (panes, layout, splits) = match collapsed(&panes, g.layout) {
-                Some((panes, layout)) => (panes, layout, Splits::default()),
-                None => (panes, g.layout, g.splits),
-            };
-            if layout == Layout::Single {
+            if g.tree.pane_count() < 2 {
                 continue;
             }
-            seen.extend(panes.iter().flatten());
-            let focused_pane = focused.and_then(|f| panes.iter().position(|p| *p == Some(f))).unwrap_or(0);
-            self.groups.push(Group { layout, panes, focused_pane, splits });
+            seen.extend(g.members());
+            g.focused = focused.and_then(|f| g.tree.position_of_terminal(f)).unwrap_or(0);
+            self.groups.push(g);
         }
     }
 
@@ -333,29 +304,23 @@ impl PanelState {
         if self.shown_members().count() < 2 {
             return;
         }
-        let mut panes = self.panes;
-        for p in panes.iter_mut().skip(self.layout.slots()) {
-            *p = None;
-        }
-        self.groups.push(Group { layout: self.layout, panes, focused_pane: self.focused_pane, splits: self.splits });
+        self.groups.push(Group { tree: self.tree.clone(), focused: self.focused_pane });
     }
 
     /// Show the group `id` belongs to, focused on `id`'s pane: the split it
     /// is part of, or `id` alone in one pane. The group showing is parked
     /// when it is a split. A Terminal already showing just takes focus.
     pub fn show(&mut self, id: TerminalId) {
-        if let Some(slot) = self.panes[..self.layout.slots()].iter().position(|p| *p == Some(id)) {
-            self.focused_pane = slot;
+        if let Some(at) = self.tree.position_of_terminal(id) {
+            self.focused_pane = at;
             return;
         }
         let from = self.groups.iter().position(|g| g.members().any(|m| m == id));
         self.park_shown();
         match from.map(|i| self.groups.remove(i)) {
             Some(g) => {
-                self.layout = g.layout;
-                self.panes = g.panes;
-                self.splits = g.splits;
-                self.focused_pane = g.panes.iter().position(|p| *p == Some(id)).unwrap_or(0);
+                self.focused_pane = g.tree.position_of_terminal(id).unwrap_or(0);
+                self.tree = g.tree;
             }
             None => self.show_alone(Some(id)),
         }
@@ -369,10 +334,15 @@ impl PanelState {
     }
 
     fn show_alone(&mut self, id: Option<TerminalId>) {
-        self.layout = Layout::Single;
-        self.panes = [id, None, None, None];
-        self.splits = Splits::default();
+        self.tree = PaneTree { root: PaneNode::Pane(id) };
         self.focused_pane = 0;
+    }
+
+    /// Back to one pane showing the focused Terminal (or, with none focused,
+    /// the first one showing). The other Terminals stay open, on their own.
+    pub fn unsplit(&mut self) {
+        let keep = self.focused_terminal().or_else(|| self.shown_members().next());
+        self.show_alone(keep);
     }
 
     /// The strip's entries: one per group, in the order of each group's
@@ -391,7 +361,7 @@ impl PanelState {
                 StripGroup { focused, members: shown.clone(), showing: true }
             } else if let Some(g) = self.groups.iter().find(|g| g.members().any(|m| m == id)) {
                 let members: Vec<TerminalId> = g.members().collect();
-                StripGroup { focused: g.panes[g.focused_pane].unwrap_or(id), members, showing: false }
+                StripGroup { focused: g.focused_terminal().unwrap_or(id), members, showing: false }
             } else {
                 StripGroup { focused: id, members: vec![id], showing: false }
             };
@@ -404,9 +374,13 @@ impl PanelState {
     /// `old` got a new id (a restart, a restored shell starting): every pane
     /// and group showing it follows.
     pub fn replace_id(&mut self, old: TerminalId, new: TerminalId) {
-        let panes = std::iter::once(&mut self.panes).chain(self.groups.iter_mut().map(|g| &mut g.panes));
-        for p in panes.flatten().filter(|p| **p == Some(old)) {
-            *p = Some(new);
+        let trees = std::iter::once(&mut self.tree).chain(self.groups.iter_mut().map(|g| &mut g.tree));
+        for tree in trees {
+            tree.each_pane(|_, p| {
+                if *p == Some(old) {
+                    *p = Some(new);
+                }
+            });
         }
     }
 
@@ -416,107 +390,103 @@ impl PanelState {
         self.tidy_groups(|m| m != id);
     }
 
-    /// Choose a layout. Its panes start out even.
-    pub fn set_layout(&mut self, layout: Layout) {
-        if layout != self.layout {
-            self.layout = layout;
-            self.splits = Splits::default();
-        }
-    }
-
-    /// Move focus to the next (`1`) or previous (`-1`) pane, wrapping.
-    /// This is what Cmd+Shift+] and Cmd+Shift+[ call. Empty panes are skipped.
+    /// Move focus to the next (`1`) or previous (`-1`) pane in tree order,
+    /// wrapping. This is what Cmd+Shift+] and Cmd+Shift+[ call. Empty panes
+    /// are skipped.
     pub fn cycle_focus(&mut self, delta: i32) {
-        self.focused_pane = next_pane(&self.panes, self.layout, self.focused_pane, delta);
-    }
-}
-
-/// Put `id` in `slot`. A Terminal fills one pane per Tab, so it leaves any
-/// pane it was in, which is left empty.
-pub fn assign(panes: &mut Panes, slot: usize, id: TerminalId) {
-    for p in panes.iter_mut() {
-        if *p == Some(id) {
-            *p = None;
+        if let Some(to) = self.tree.cycle_focus(self.focused_pane, delta >= 0) {
+            self.focused_pane = to;
         }
     }
-    panes[slot] = Some(id);
-}
 
-/// The panes after the team's Terminals changed: Terminals it no longer owns
-/// or that appear twice are dropped, and a panel with every visible pane
-/// empty shows the team's first Terminal in the first pane.
-pub fn reconcile(panes: &Panes, owned_by_team: &[TerminalId], layout: Layout) -> Panes {
-    let mut out: Panes = [None; MAX_PANES];
-    for (i, p) in panes.iter().enumerate() {
-        let Some(id) = p.filter(|id| owned_by_team.contains(id)) else { continue };
-        if !out.contains(&Some(id)) {
-            out[i] = Some(id);
+    /// Focus the pane at `slot` (clamped into the tree).
+    pub fn focus(&mut self, slot: usize) {
+        self.focused_pane = slot.min(self.pane_count() - 1);
+    }
+
+    /// Put `id` in the pane at `slot`. A Terminal fills one pane per Tab, so
+    /// it leaves any pane it was in, which is left empty.
+    pub fn assign(&mut self, slot: usize, id: TerminalId) {
+        self.tree.each_pane(|at, p| {
+            if at == slot {
+                *p = Some(id);
+            } else if *p == Some(id) {
+                *p = None;
+            }
+        });
+    }
+
+    /// Where "New Terminal" puts its shell: the first empty pane, else the
+    /// focused one.
+    pub fn slot_for_new(&self) -> usize {
+        self.tree
+            .panes()
+            .iter()
+            .position(Option::is_none)
+            .unwrap_or_else(|| self.focused_pane.min(self.pane_count() - 1))
+    }
+
+    /// Whether every pane holds a Terminal (a new one would displace one).
+    pub fn is_full(&self) -> bool {
+        self.tree.panes().iter().all(Option::is_some)
+    }
+
+    /// The panes after the team's Terminals changed: Terminals it no longer
+    /// owns or that appear twice are emptied, and a panel with every pane
+    /// empty shows the team's first Terminal in the first pane.
+    pub fn reconcile(&mut self, owned_by_team: &[TerminalId]) {
+        let mut seen: Vec<TerminalId> = Vec::new();
+        self.tree.each_pane(|_, p| {
+            if let Some(id) = *p {
+                if owned_by_team.contains(&id) && !seen.contains(&id) {
+                    seen.push(id);
+                } else {
+                    *p = None;
+                }
+            }
+        });
+        if seen.is_empty() {
+            if let Some(first) = owned_by_team.first() {
+                self.assign(0, *first);
+            }
         }
     }
-    if out[..layout.slots()].iter().all(Option::is_none) {
-        if let Some(first) = owned_by_team.first() {
-            assign(&mut out, 0, *first);
+
+    /// The team's Terminals no pane shows: what an empty pane offers.
+    pub fn unshown(&self, owned_by_team: &[TerminalId]) -> Vec<TerminalId> {
+        let shown = self.tree.panes();
+        owned_by_team.iter().copied().filter(|id| !shown.contains(&Some(*id))).collect()
+    }
+
+    /// Remove the pane showing `id` (closed, or moved to another Tab) by the
+    /// collapse rule. Focus stays on the same Terminal when it survives.
+    pub fn remove_terminal(&mut self, id: TerminalId) {
+        if let Some(focus) = self.tree.remove_terminal(id, self.focused_pane) {
+            self.focused_pane = focus;
         }
     }
-    out
-}
 
-/// After a Terminal shown in a pane closed: the panes packed to the front
-/// and the smallest layout that still shows every one of them, when that is
-/// smaller than `layout` (two left of four is two panes; one left is one).
-/// `None` keeps the layout. Closing a split pane unsplits it, as in VS Code.
-pub fn collapsed(panes: &Panes, layout: Layout) -> Option<(Panes, Layout)> {
-    let filled: Vec<TerminalId> = panes[..layout.slots()].iter().flatten().copied().collect();
-    let target = match filled.len() {
-        0 | 1 => Layout::Single,
-        2 => Layout::Columns,
-        _ => Layout::Grid,
-    };
-    if target.slots() >= layout.slots() {
-        return None;
+    /// Split the focused pane along its longer side, given the panel body's
+    /// pixels. The new pane is empty and takes focus. `None` at four panes.
+    pub fn split(&mut self, body: (f32, f32), dock: Dock) -> Option<usize> {
+        let size = self.pane_size(body, dock, self.focused_pane);
+        let along_horizontal = screen_axis(SplitAxis::Along, dock) == ScreenAxis::Horizontal;
+        let at = self.tree.split_focused(self.focused_pane, size, along_horizontal)?;
+        self.focused_pane = at;
+        Some(at)
     }
-    let mut out: Panes = [None; MAX_PANES];
-    for (slot, id) in filled.into_iter().enumerate() {
-        out[slot] = Some(id);
+
+    /// Size in pixels of the pane at `slot` in a body of `body` on `dock`;
+    /// (0, 0) past the last pane.
+    pub fn pane_size(&self, body: (f32, f32), dock: Dock, slot: usize) -> (f32, f32) {
+        self.tree
+            .layout(body, dock)
+            .panes
+            .iter()
+            .find(|p| p.index == slot)
+            .map_or((0.0, 0.0), |p| (p.rect.w, p.rect.h))
     }
-    Some((out, target))
 }
-
-/// The team's Terminals no visible pane shows: what an empty pane offers.
-pub fn unshown(owned_by_team: &[TerminalId], panes: &Panes, layout: Layout) -> Vec<TerminalId> {
-    let shown = &panes[..layout.slots()];
-    owned_by_team.iter().copied().filter(|id| !shown.contains(&Some(*id))).collect()
-}
-
-/// The nearest pane holding a Terminal, `delta` steps (1 or -1) from
-/// `current` and wrapping within the layout. With no other pane to go to,
-/// focus stays where it is.
-pub fn next_pane(panes: &Panes, layout: Layout, current: usize, delta: i32) -> usize {
-    let mut slot = current.min(layout.slots() - 1);
-    for _ in 0..layout.slots() {
-        slot = next_slot(slot, layout, delta);
-        if panes[slot].is_some() {
-            return slot;
-        }
-    }
-    current.min(layout.slots() - 1)
-}
-
-/// The pane `delta` steps from `current`, wrapping within the layout.
-fn next_slot(current: usize, layout: Layout, delta: i32) -> usize {
-    let n = layout.slots() as i32;
-    ((current.min(layout.slots() - 1) as i32 + delta).rem_euclid(n)) as usize
-}
-
-/// Where "New Terminal" puts its shell: the first empty visible pane, else
-/// the focused one.
-pub fn slot_for_new(panes: &Panes, layout: Layout, focused: usize) -> usize {
-    panes[..layout.slots()]
-        .iter()
-        .position(Option::is_none)
-        .unwrap_or_else(|| focused.min(layout.slots() - 1))
-}
-
 
 /// Narrowest a right-docked panel gets.
 pub const MIN_WIDTH: f32 = 320.0;
@@ -566,24 +536,8 @@ pub fn pane_pixels(a: &Arrangement) -> (f32, f32) {
     ((panel.w - across).max(0.0), (panel.h - STRIP_HEIGHT).max(0.0))
 }
 
-/// Pixels (w, h) each pane of `layout` gets from a panel body of `body`, by
-/// slot. Slots fill the grid row by row; those past the layout are (0, 0).
-pub fn pane_sizes(body: (f32, f32), layout: Layout, dock: Dock, splits: &Splits) -> [(f32, f32); MAX_PANES] {
-    let (cols, rows) = layout.grid(dock);
-    let widths = splits.tracks(Axis::Cols, cols, body.0);
-    let heights = splits.tracks(Axis::Rows, rows, body.1);
-    std::array::from_fn(|slot| {
-        if slot < layout.slots() {
-            (widths[slot % cols], heights[slot / cols])
-        } else {
-            (0.0, 0.0)
-        }
-    })
-}
-
-
-/// Pixels available to each pane of `layout` docked at the bottom, panes
-/// split evenly.
+/// Pixels available to the first pane of `layout` docked at the bottom, even
+/// weights.
 #[cfg(test)]
 fn pane_size(window_w: f32, sidebar_w: f32, window_h: f32, requested: Option<f32>, layout: Layout) -> (f32, f32) {
     use crate::window_arrangement::SidebarSide;
@@ -598,7 +552,8 @@ fn pane_size(window_w: f32, sidebar_w: f32, window_h: f32, requested: Option<f32
         bottom_height: requested,
         properties_column: false,
     }));
-    pane_sizes(body, layout, Dock::Bottom, &Splits::default())[0]
+    let tree = PaneTree::from_layout(layout, &[None; MAX_PANES], &Splits::default(), 0).tree;
+    PanelState { tree, ..PanelState::default() }.pane_size(body, Dock::Bottom, 0)
 }
 
 /// Inset of a Terminal inside its pane's rounded panel, so text clears the
@@ -802,12 +757,6 @@ mod tests {
     }
 
     #[test]
-    fn docked_left_the_panes_stack_in_one_column() {
-        assert_eq!(Layout::Grid.grid(Dock::Left), (1, 4));
-        assert_eq!(Layout::Columns.grid(Dock::Left), (1, 2));
-    }
-
-    #[test]
     fn a_right_panel_on_a_narrow_window_never_squeezes_the_page_below_200() {
         let mut i = window(800.0, 600.0, SIDEBAR_WIDTH, ArrangedDock::Right);
         i.side_width = Some(700.0);
@@ -839,48 +788,57 @@ mod tests {
         (TerminalId(1), TerminalId(2), TerminalId(3))
     }
 
+    /// A state showing `panes` in an old-style `layout`, via the conversion.
+    fn state(layout: Layout, panes: Panes) -> PanelState {
+        let tree = PaneTree::from_layout(layout, &panes, &Splits::default(), 0).tree;
+        PanelState { tree, ..PanelState::default() }
+    }
+
     #[test]
     fn picking_a_terminal_shown_in_another_pane_moves_it() {
         let (a, b, _) = ids();
-        let mut panes: Panes = [Some(a), Some(b), None, None];
-        assign(&mut panes, 1, a);
-        assert_eq!(panes, [None, Some(a), None, None]);
+        let mut p = state(Layout::Columns, [Some(a), Some(b), None, None]);
+        p.assign(1, a);
+        assert_eq!(p.slots(), [None, Some(a), None, None]);
     }
 
     #[test]
     fn picking_into_a_filled_pane_replaces_it_without_losing_the_terminal() {
         let (a, b, c) = ids();
-        let mut panes: Panes = [Some(a), Some(b), None, None];
-        assign(&mut panes, 0, c);
-        assert_eq!(panes, [Some(c), Some(b), None, None]);
+        let mut p = state(Layout::Columns, [Some(a), Some(b), None, None]);
+        p.assign(0, c);
+        assert_eq!(p.slots(), [Some(c), Some(b), None, None]);
+        assert_eq!(p.unshown(&[a, b, c]), vec![a]);
     }
 
     #[test]
     fn a_pane_keeps_only_terminals_the_team_owns_and_none_twice() {
         let (a, b, c) = ids();
-        let panes: Panes = [Some(c), Some(b), None, None];
-        assert_eq!(reconcile(&panes, &[a, b], Layout::Columns), [None, Some(b), None, None]);
-        let twice: Panes = [Some(a), Some(a), None, None];
-        assert_eq!(reconcile(&twice, &[a], Layout::Columns), [Some(a), None, None, None]);
+        let mut p = state(Layout::Columns, [Some(c), Some(b), None, None]);
+        p.reconcile(&[a, b]);
+        assert_eq!(p.slots(), [None, Some(b), None, None]);
+        let mut twice = state(Layout::Columns, [Some(a), Some(a), None, None]);
+        twice.reconcile(&[a]);
+        assert_eq!(twice.slots(), [Some(a), None, None, None]);
     }
 
     #[test]
     fn an_empty_panel_shows_the_teams_first_terminal_in_the_first_pane() {
         let (a, b, _) = ids();
-        assert_eq!(reconcile(&[None; MAX_PANES], &[a, b], Layout::Columns), [Some(a), None, None, None]);
+        let mut p = state(Layout::Columns, [None; MAX_PANES]);
+        p.reconcile(&[a, b]);
+        assert_eq!(p.slots(), [Some(a), None, None, None]);
         // A move that empties pane 0 leaves it empty: pane 1 is still filled.
-        assert_eq!(reconcile(&[None, Some(a), None, None], &[a, b], Layout::Columns), [None, Some(a), None, None]);
+        let mut p = state(Layout::Columns, [None, Some(a), None, None]);
+        p.reconcile(&[a, b]);
+        assert_eq!(p.slots(), [None, Some(a), None, None]);
     }
 
     #[test]
     fn an_empty_pane_offers_the_terminals_no_pane_shows() {
         let (a, b, c) = ids();
-        let panes: Panes = [Some(a), None, None, None];
-        assert_eq!(unshown(&[a, b, c], &panes, Layout::Columns), vec![b, c]);
-    }
-
-    fn full() -> Panes {
-        [Some(TerminalId(1)), Some(TerminalId(2)), Some(TerminalId(3)), Some(TerminalId(4))]
+        let p = state(Layout::Columns, [Some(a), None, None, None]);
+        assert_eq!(p.unshown(&[a, b, c]), vec![b, c]);
     }
 
     fn key_of(id: TerminalId) -> Option<String> {
@@ -891,42 +849,58 @@ mod tests {
         key.strip_prefix("key")?.parse().ok().map(TerminalId)
     }
 
-    #[test]
-    fn panel_state_round_trips_through_keys() {
-        let state = PanelState {
-            visible: true,
-            height: Some(333.0),
-            layout: Layout::Grid,
-            panes: [Some(TerminalId(7)), None, Some(TerminalId(3)), None],
-            focused_pane: 2,
-            splits: Splits { cols: [2.0, 1.0, 1.0, 1.0], rows: [1.0, 0.5, 1.0, 1.0] },
-            groups: Vec::new(),
-        };
-        let stored = state.to_stored(key_of);
-        assert_eq!(stored.layout, "grid");
-        assert_eq!(stored.panes[0].as_deref(), Some("key7"));
-        assert_eq!(PanelState::from_stored(&stored, id_of), state);
+    fn load(stored: &StoredPanel) -> PanelState {
+        PanelState::from_stored(stored, id_of, key_of)
     }
 
     #[test]
-    fn a_pane_whose_terminal_is_gone_comes_back_empty() {
-        let mut stored = PanelState {
-            visible: true,
-            layout: Layout::Columns,
-            panes: [Some(TerminalId(1)), Some(TerminalId(2)), None, None],
-            ..PanelState::default()
+    fn panel_state_round_trips_through_keys_as_a_tree() {
+        let mut p = state(Layout::Grid, [Some(TerminalId(7)), Some(TerminalId(2)), Some(TerminalId(3)), None]);
+        p.visible = true;
+        p.height = Some(333.0);
+        p.focused_pane = 2;
+        let stored = p.to_stored(key_of);
+        assert_eq!((stored.layout.as_str(), stored.panes.clone()), ("tree", Default::default()));
+        assert!(stored.tree.is_some());
+        assert_eq!(load(&stored), p);
+    }
+
+    #[test]
+    fn an_old_row_converts_then_saves_as_a_tree() {
+        let mut old = StoredPanel { layout: "grid".into(), focused_pane: 3, ..StoredPanel::default() };
+        old.panes = [Some("key1".into()), Some("key2".into()), None, Some("key4".into())];
+        old.splits = [[3.0, 1.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0]];
+        let p = load(&old);
+        assert_eq!(p.slots(), [Some(TerminalId(1)), Some(TerminalId(2)), None, Some(TerminalId(4))]);
+        assert_eq!(p.focused_pane, 3);
+        let saved = p.to_stored(key_of);
+        assert_eq!((saved.layout.as_str(), saved.tree.is_some()), ("tree", true));
+        assert_eq!(load(&saved), p, "reloading reads it back the same");
+    }
+
+    #[test]
+    fn damaged_tree_json_loads_repaired() {
+        for bad in ["not json", "{\"split\":\"along\"}", ""] {
+            let stored = StoredPanel { tree: Some(bad.into()), focused_pane: 9, ..StoredPanel::default() };
+            let p = load(&stored);
+            assert_eq!((p.pane_count(), p.focused_pane), (1, 0), "{bad}");
         }
-        .to_stored(key_of);
-        stored.panes[1] = Some("closed-long-ago".into());
-        let back = PanelState::from_stored(&stored, id_of);
-        assert_eq!(back.panes, [Some(TerminalId(1)), None, None, None]);
+    }
+
+    #[test]
+    fn a_pane_whose_terminal_is_gone_goes_by_the_collapse_rule() {
+        let mut stored = state(Layout::Columns, [Some(TerminalId(1)), Some(TerminalId(2)), None, None]).to_stored(key_of);
+        stored.tree = stored.tree.map(|t| t.replace("key2", "closed-long-ago"));
+        let back = load(&stored);
+        assert_eq!(back.slots(), [Some(TerminalId(1)), None, None, None]);
+        assert_eq!(back.pane_count(), 1);
     }
 
     #[test]
     fn an_unknown_layout_is_single_and_focus_stays_inside_it() {
         let stored = StoredPanel { layout: "tiles".into(), focused_pane: 3, ..StoredPanel::default() };
-        let back = PanelState::from_stored(&stored, id_of);
-        assert_eq!((back.layout, back.focused_pane), (Layout::Single, 0));
+        let back = load(&stored);
+        assert_eq!((back.pane_count(), back.focused_pane), (1, 0));
     }
 
     #[test]
@@ -934,8 +908,8 @@ mod tests {
         let mut stored = StoredPanel { layout: "columns".into(), ..StoredPanel::default() };
         stored.panes[0] = Some("key5".into());
         stored.panes[1] = Some("key5".into());
-        let back = PanelState::from_stored(&stored, id_of);
-        assert_eq!(back.panes, [Some(TerminalId(5)), None, None, None]);
+        let back = load(&stored);
+        assert_eq!(back.slots(), [Some(TerminalId(5)), None, None, None]);
     }
 
     #[test]
@@ -948,33 +922,42 @@ mod tests {
 
     #[test]
     fn panes_cycle_both_ways_and_wrap() {
-        let p = full();
-        assert_eq!(next_pane(&p, Layout::Columns, 0, 1), 1);
-        assert_eq!(next_pane(&p, Layout::Columns, 1, 1), 0);
-        assert_eq!(next_pane(&p, Layout::Columns, 0, -1), 1);
-        // A slot past the layout (after shrinking) lands inside it.
-        assert_eq!(next_pane(&p, Layout::Columns, 3, 1), 0);
+        let (a, b, _) = ids();
+        let mut p = state(Layout::Columns, [Some(a), Some(b), None, None]);
+        p.cycle_focus(1);
+        assert_eq!(p.focused_pane, 1);
+        p.cycle_focus(1);
+        assert_eq!(p.focused_pane, 0);
+        p.cycle_focus(-1);
+        assert_eq!(p.focused_pane, 1);
     }
 
     #[test]
     fn cycling_with_one_pane_stays_put() {
-        let p = full();
-        assert_eq!(next_pane(&p, Layout::Single, 0, 1), 0);
-        assert_eq!(next_pane(&p, Layout::Single, 0, -1), 0);
-        assert_eq!(next_pane(&p, Layout::Single, 3, 1), 0);
+        let mut p = state(Layout::Single, [Some(TerminalId(1)), None, None, None]);
+        p.cycle_focus(1);
+        p.cycle_focus(-1);
+        assert_eq!(p.focused_pane, 0);
     }
 
     #[test]
     fn cycling_skips_empty_panes_and_stays_when_none_other_has_a_terminal() {
         let a = Some(TerminalId(1));
         let b = Some(TerminalId(2));
-        let p: Panes = [a, None, None, b];
-        assert_eq!(next_pane(&p, Layout::Grid, 0, 1), 3);
-        assert_eq!(next_pane(&p, Layout::Grid, 3, 1), 0);
-        assert_eq!(next_pane(&p, Layout::Grid, 0, -1), 3);
-        let lone: Panes = [None, a, None, None];
-        assert_eq!(next_pane(&lone, Layout::Grid, 1, 1), 1);
-        assert_eq!(next_pane(&[None; MAX_PANES], Layout::Columns, 0, 1), 0);
+        let mut p = state(Layout::Grid, [a, None, None, b]);
+        p.cycle_focus(1);
+        assert_eq!(p.focused_pane, 3);
+        p.cycle_focus(1);
+        assert_eq!(p.focused_pane, 0);
+        p.cycle_focus(-1);
+        assert_eq!(p.focused_pane, 3);
+        let mut lone = state(Layout::Grid, [None, a, None, None]);
+        lone.focused_pane = 1;
+        lone.cycle_focus(1);
+        assert_eq!(lone.focused_pane, 1);
+        let mut none = state(Layout::Columns, [None; MAX_PANES]);
+        none.cycle_focus(1);
+        assert_eq!(none.focused_pane, 0);
     }
 
     #[test]
@@ -983,66 +966,30 @@ mod tests {
         assert_eq!(pane_size(1100.0, SIDEBAR_WIDTH, 900.0, None, Layout::Columns), (432.0, 272.0));
     }
 
-    fn near(got: Vec<f32>, want: &[f32]) {
-        assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.01), "{got:?} != {want:?}");
-    }
-
-    #[test]
-    fn dragging_a_divider_moves_width_between_its_two_panes_only() {
-        // Three tracks of 100 in 308 (two 8 px gaps).
-        let even = Splits::default();
-        assert_eq!(even.tracks(Axis::Rows, 3, 316.0), vec![100.0, 100.0, 100.0]);
-        let s = even.dragged(Axis::Rows, 3, 316.0, 0, 30.0);
-        near(s.tracks(Axis::Rows, 3, 316.0), &[130.0, 70.0, 100.0]);
-        // The columns are untouched.
-        assert_eq!(s.cols, even.cols);
-        // A pane never goes under the minimum.
-        let s = even.dragged(Axis::Rows, 3, 316.0, 1, 500.0);
-        near(s.tracks(Axis::Rows, 3, 316.0), &[100.0, 140.0, MIN_TRACK]);
-        // No divider after the last track.
-        assert_eq!(even.dragged(Axis::Rows, 3, 316.0, 2, 10.0), even);
-    }
-
-    #[test]
-    fn split_panes_keep_their_share_as_the_panel_resizes() {
-        let s = Splits::default().dragged(Axis::Cols, 2, 408.0, 0, 100.0);
-        near(s.tracks(Axis::Cols, 2, 408.0), &[300.0, 100.0]);
-        near(s.tracks(Axis::Cols, 2, 808.0), &[600.0, 200.0]);
-    }
-
     #[test]
     fn a_grid_shares_its_column_split_across_both_rows() {
-        let mut s = Splits::default();
-        s.cols[0] = 3.0;
-        let sizes = pane_sizes((808.0, 408.0), Layout::Grid, Dock::Bottom, &s);
+        let tree = PaneTree::from_layout(
+            Layout::Grid,
+            &[None; MAX_PANES],
+            &Splits { cols: [3.0, 1.0, 1.0, 1.0], rows: [1.0; MAX_PANES] },
+            0,
+        )
+        .tree;
+        let p = PanelState { tree, ..PanelState::default() };
+        let sizes: Vec<_> = (0..4).map(|i| p.pane_size((808.0, 408.0), Dock::Bottom, i)).collect();
         assert_eq!(sizes, [(600.0, 200.0), (200.0, 200.0), (600.0, 200.0), (200.0, 200.0)]);
-        // Docked right the same layout is one column of four rows.
-        let sizes = pane_sizes((500.0, 424.0), Layout::Grid, Dock::Right, &s);
-        assert_eq!(sizes, [(500.0, 100.0); 4]);
     }
 
     #[test]
-    fn stored_splits_that_are_missing_or_damaged_read_as_even() {
-        let s = Splits::from_stored([[0.0, 2.0, f32::NAN, -1.0], [1.5; 4]]);
-        assert_eq!(s.cols, [1.0, 2.0, 1.0, 1.0]);
-        assert_eq!(s.rows, [1.5; 4]);
-    }
-
-    #[test]
-    fn a_new_layout_starts_even() {
-        let mut p = PanelState::default();
-        p.splits.cols[0] = 3.0;
-        p.set_layout(Layout::Columns);
-        assert_eq!(p.splits, Splits::default());
-    }
-
-    #[test]
-    fn docked_right_the_panes_stack_in_one_column() {
-        assert_eq!(Layout::Columns.grid(Dock::Right), (1, 2));
-        assert_eq!(Layout::Grid.grid(Dock::Right), (1, 4));
-        let even = Splits::default();
-        assert_eq!(pane_sizes((500.0, 824.0), Layout::Grid, Dock::Right, &even)[3], (500.0, 200.0));
-        assert_eq!(pane_sizes((500.0, 808.0), Layout::Columns, Dock::Right, &even)[1], (500.0, 400.0));
+    fn docked_at_a_side_a_grid_is_a_sideways_two_by_two() {
+        let p = state(Layout::Grid, [None; MAX_PANES]);
+        // Along runs top to bottom on a side Dock: two columns of two stacked.
+        for dock in [Dock::Left, Dock::Right] {
+            let sizes: Vec<_> = (0..4).map(|i| p.pane_size((508.0, 408.0), dock, i)).collect();
+            assert_eq!(sizes, [(250.0, 200.0); 4]);
+        }
+        let l = p.tree.layout((508.0, 408.0), Dock::Right);
+        assert!(l.panes[0].rect.y < l.panes[1].rect.y, "pane 1 is below pane 0, not beside it");
     }
 
     #[test]
@@ -1058,47 +1005,24 @@ mod tests {
     #[test]
     fn a_new_terminal_takes_an_empty_pane_before_replacing_the_focused_one() {
         let (a, b, _) = ids();
-        assert_eq!(slot_for_new(&[Some(a), None, None, None], Layout::Columns, 0), 1);
-        assert_eq!(slot_for_new(&[Some(a), Some(b), None, None], Layout::Columns, 1), 1);
-        assert_eq!(slot_for_new(&[None, Some(b), None, None], Layout::Columns, 1), 0);
-    }
-
-    #[test]
-    fn shrinking_hides_the_extra_terminals_without_dropping_them() {
-        let (a, b, c) = ids();
-        let d = TerminalId(4);
-        let grid: Panes = [Some(a), Some(b), Some(c), Some(d)];
-        let owned = [a, b, c, d];
-        // Down to one pane: the rest stay assigned, and are the ones offered.
-        assert_eq!(reconcile(&grid, &owned, Layout::Single), grid);
-        assert_eq!(unshown(&owned, &grid, Layout::Single), vec![b, c, d]);
-        assert_eq!(unshown(&owned, &grid, Layout::Columns), vec![c, d]);
-        assert_eq!(unshown(&owned, &grid, Layout::Grid), Vec::<TerminalId>::new());
-        // Growing again brings them back to the same panes.
-        assert_eq!(reconcile(&reconcile(&grid, &owned, Layout::Single), &owned, Layout::Grid), grid);
-    }
-
-    #[test]
-    fn shrinking_past_an_empty_first_pane_fills_it_without_duplicating() {
-        let (a, b, c) = ids();
-        let panes: Panes = [None, Some(b), Some(c), None];
-        let out = reconcile(&panes, &[a, b, c], Layout::Single);
-        assert_eq!(out, [Some(a), Some(b), Some(c), None]);
-        // The first Terminal came out of a hidden pane: it moves, never twice.
-        let hidden: Panes = [None, None, Some(a), None];
-        assert_eq!(reconcile(&hidden, &[a, b], Layout::Single), [Some(a), None, None, None]);
+        assert_eq!(state(Layout::Columns, [Some(a), None, None, None]).slot_for_new(), 1);
+        let mut full = state(Layout::Columns, [Some(a), Some(b), None, None]);
+        full.focused_pane = 1;
+        assert_eq!(full.slot_for_new(), 1);
+        assert!(full.is_full());
+        assert_eq!(state(Layout::Columns, [None, Some(b), None, None]).slot_for_new(), 0);
     }
 
     #[test]
     fn a_pick_in_a_four_pane_layout_moves_between_any_two_panes() {
         let (a, b, _) = ids();
-        let mut panes: Panes = [Some(a), None, None, Some(b)];
-        assign(&mut panes, 2, b);
-        assert_eq!(panes, [Some(a), None, Some(b), None]);
+        let mut p = state(Layout::Grid, [Some(a), None, None, Some(b)]);
+        p.assign(2, b);
+        assert_eq!(p.slots(), [Some(a), None, Some(b), None]);
     }
 
     fn split(a: TerminalId, b: TerminalId) -> PanelState {
-        PanelState { layout: Layout::Columns, panes: [Some(a), Some(b), None, None], ..PanelState::default() }
+        state(Layout::Columns, [Some(a), Some(b), None, None])
     }
 
     #[test]
@@ -1107,14 +1031,14 @@ mod tests {
         let mut p = split(a, b);
         p.focused_pane = 1;
         p.show(c);
-        assert_eq!((p.layout, p.panes), (Layout::Single, [Some(c), None, None, None]));
+        assert_eq!((p.pane_count(), p.slots()), (1, [Some(c), None, None, None]));
         // Either member brings the whole split back, focused on that member.
         p.show(a);
-        assert_eq!((p.layout, p.panes, p.focused_pane), (Layout::Columns, [Some(a), Some(b), None, None], 0));
+        assert_eq!((p.slots(), p.focused_pane), ([Some(a), Some(b), None, None], 0));
         assert!(p.groups.is_empty(), "c was alone, so nothing is parked for it");
         p.show(c);
         p.show(b);
-        assert_eq!((p.layout, p.panes, p.focused_pane), (Layout::Columns, [Some(a), Some(b), None, None], 1));
+        assert_eq!((p.slots(), p.focused_pane), ([Some(a), Some(b), None, None], 1));
     }
 
     #[test]
@@ -1122,7 +1046,7 @@ mod tests {
         let (a, b, _) = ids();
         let mut p = split(a, b);
         p.show(b);
-        assert_eq!((p.panes, p.focused_pane), ([Some(a), Some(b), None, None], 1));
+        assert_eq!((p.slots(), p.focused_pane), ([Some(a), Some(b), None, None], 1));
         assert!(p.groups.is_empty());
     }
 
@@ -1133,11 +1057,11 @@ mod tests {
         p.show(c);
         let key = |id: TerminalId| Some(id.0.to_string());
         let id_of = |k: &str| k.parse().ok().map(TerminalId);
-        assert_eq!(PanelState::from_stored(&p.to_stored(key), id_of), p);
+        assert_eq!(PanelState::from_stored(&p.to_stored(key), id_of, key), p);
         p.tidy_groups(|id| id != b);
         assert!(p.groups.is_empty(), "a is alone now");
         p.show(a);
-        assert_eq!((p.layout, p.panes), (Layout::Single, [Some(a), None, None, None]));
+        assert_eq!((p.pane_count(), p.slots()), (1, [Some(a), None, None, None]));
     }
 
     #[test]
@@ -1162,38 +1086,50 @@ mod tests {
         let (a, b, _) = ids();
         let mut p = split(a, b);
         p.show_new_group();
-        assert_eq!((p.layout, p.panes), (Layout::Single, [None; MAX_PANES]));
+        assert_eq!((p.pane_count(), p.slots()), (1, [None; MAX_PANES]));
         p.show(b);
-        assert_eq!(p.layout, Layout::Columns);
+        assert_eq!(p.pane_count(), 2);
     }
 
     #[test]
-    fn split_grows_one_pane_to_two_and_two_to_four() {
-        assert_eq!(Layout::Single.split(), Some(Layout::Columns));
-        assert_eq!(Layout::Columns.split(), Some(Layout::Grid));
-        assert_eq!(Layout::Grid.split(), None);
+    fn splitting_halves_the_focused_pane_along_its_longer_side_up_to_four() {
+        let (a, _, _) = ids();
+        let mut p = state(Layout::Single, [Some(a), None, None, None]);
+        // A wide body splits side by side, a tall one top and bottom.
+        assert_eq!(p.split((800.0, 200.0), Dock::Bottom), Some(1));
+        assert_eq!((p.pane_count(), p.focused_pane), (2, 1));
+        let mut tall = state(Layout::Single, [Some(a), None, None, None]);
+        tall.split((200.0, 800.0), Dock::Bottom);
+        let l = tall.tree.layout((200.0, 800.0), Dock::Bottom);
+        assert!(l.panes[1].rect.y > l.panes[0].rect.y);
+        p.split((800.0, 200.0), Dock::Bottom);
+        p.split((800.0, 200.0), Dock::Bottom);
+        assert_eq!(p.pane_count(), 4);
+        assert_eq!(p.split((800.0, 200.0), Dock::Bottom), None, "four is the most");
+        assert_eq!(p.pane_count(), 4);
     }
 
     #[test]
-    fn closing_a_split_pane_shrinks_to_the_panes_left() {
-        let (a, b, _) = ids();
-        assert_eq!(collapsed(&[None, Some(b), None, None], Layout::Columns), Some(([Some(b), None, None, None], Layout::Single)));
-        assert_eq!(
-            collapsed(&[Some(a), None, None, Some(b)], Layout::Grid),
-            Some(([Some(a), Some(b), None, None], Layout::Columns))
-        );
-        assert_eq!(collapsed(&[Some(a), None, None, None], Layout::Grid), Some(([Some(a), None, None, None], Layout::Single)));
-        assert_eq!(collapsed(&[Some(a), None, Some(b), Some(TerminalId(9))], Layout::Grid), None);
-        assert_eq!(collapsed(&[Some(a), None, None, None], Layout::Single), None);
+    fn closing_a_split_pane_removes_it_by_the_collapse_rule() {
+        let (a, b, c) = ids();
+        let mut p = state(Layout::Grid, [Some(a), Some(b), Some(c), None]);
+        p.focused_pane = 2;
+        p.remove_terminal(b);
+        assert_eq!(p.slots(), [Some(a), Some(c), None, None]);
+        assert_eq!(p.focused_pane, 1, "focus stays on c");
+        p.remove_terminal(a);
+        p.remove_terminal(c);
+        assert_eq!((p.pane_count(), p.slots()), (1, [None; MAX_PANES]));
     }
 
     #[test]
-    fn a_grid_has_four_panes_that_cycle_and_a_quarter_of_the_panel_each() {
-        assert_eq!(Layout::Grid.slots(), 4);
-        assert_eq!(next_pane(&full(), Layout::Grid, 3, 1), 0);
-        assert_eq!(next_pane(&full(), Layout::Grid, 0, -1), 3);
-        assert_eq!(pane_size(1100.0, SIDEBAR_WIDTH, 900.0, None, Layout::Grid), (432.0, 132.0));
-        assert_eq!(slot_for_new(&[Some(TerminalId(1)), Some(TerminalId(2)), None, None], Layout::Grid, 0), 2);
+    fn unsplit_keeps_only_the_focused_terminal_showing() {
+        let (a, b, c) = ids();
+        let mut p = state(Layout::Grid, [Some(a), Some(b), Some(c), None]);
+        p.focused_pane = 1;
+        p.unsplit();
+        assert_eq!((p.pane_count(), p.slots(), p.focused_pane), (1, [Some(b), None, None, None], 0));
+        assert_eq!(p.unshown(&[a, b, c]), vec![a, c], "the others stay open");
     }
 
     #[test]

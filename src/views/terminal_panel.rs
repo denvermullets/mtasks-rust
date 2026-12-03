@@ -19,7 +19,8 @@ use crate::views::text;
 use iced::{font, Color, Element, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::app::Message;
-use crate::terminal::panel::{Axis, Dock, Layout, PaneNotice, Splits, HANDLE_WIDTH, MAX_PANES, PANE_GAP, STRIP_HEIGHT};
+use crate::terminal::pane_tree::{screen_axis, PaneNode, PaneTree, ScreenAxis};
+use crate::terminal::panel::{Dock, PaneNotice, HANDLE_WIDTH, PANE_GAP, STRIP_HEIGHT};
 use crate::terminal::{
     links::Link, pointer, CursorShape, Frame, KeyMods, MouseAction, MouseButton, MouseInput, Rgb, RowData, Run,
     TerminalId, TerminalMessage, WheelInput,
@@ -545,10 +546,9 @@ pub struct PanelView<'a> {
     pub move_open: bool,
     /// The strip's menu (dock, folder, unsplit) is open.
     pub actions_open: bool,
-    pub layout: Layout,
-    /// How the panes share the panel.
-    pub splits: Splits,
-    /// One entry per pane of the layout, in slot order.
+    /// The panes and how they share the panel.
+    pub tree: &'a PaneTree,
+    /// One entry per pane of the tree, in tree order.
     pub slots: Vec<PaneView<'a>>,
     /// The team's Terminals, in strip order.
     pub items: Vec<StripItem>,
@@ -896,7 +896,7 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
     let menu = (p.move_open && !p.move_groups.is_empty()).then(|| move_menu(p.move_groups));
     // VS Code's split: one more pane, with a new Terminal in it. Docked
     // right the panes stack, so the icon divides across.
-    let can_split = p.layout.split().is_some();
+    let can_split = p.tree.can_split();
     let split_icon = match p.dock {
         Dock::Bottom => ICON_SPLIT_COLUMNS,
         Dock::Left | Dock::Right => ICON_SPLIT_ROWS,
@@ -912,7 +912,7 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
         .padding([3, 5])
         .on_press(Message::Terminal(TerminalMessage::ToggleActionsMenu))
         .style(icon_button_style(open));
-    let actions = open.then(|| actions_menu(p.dock, p.layout, p.dir_label, p.dir_blocked, p.can_clear_dir));
+    let actions = open.then(|| actions_menu(p.dock, p.tree.pane_count() > 1, p.dir_label, p.dir_blocked, p.can_clear_dir));
     strip = strip.push(dropdown(anchor, actions, ACTIONS_MENU_W, Message::Terminal(TerminalMessage::CloseActionsMenu)));
     // Hide the panel, as Cmd+J does. Every Terminal keeps running.
     let hide = button(strip_icon(ICON_CLOSE, t::text_secondary()))
@@ -940,23 +940,7 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
 
     // Panes take their share of the panel by weight; the gaps between them
     // are dividers that a drag moves (`SplitDragStart`).
-    let (cols, rows) = p.layout.grid(p.dock);
-    let col_parts = portions(&p.splits.cols, cols);
-    let row_parts = portions(&p.splits.rows, rows);
-    let mut grid = column![].width(Length::Fill).height(Length::Fill);
-    for (r, (row_part, panes)) in row_parts.iter().zip(pane_rows(p.slots, cols)).enumerate() {
-        if r > 0 {
-            grid = grid.push(divider(Axis::Rows, r - 1));
-        }
-        let mut line = row![].width(Length::Fill).height(Length::FillPortion(*row_part));
-        for (c, (col_part, pv)) in col_parts.iter().zip(panes).enumerate() {
-            if c > 0 {
-                line = line.push(divider(Axis::Cols, c - 1));
-            }
-            line = line.push(container(pane_body(pv)).width(Length::FillPortion(*col_part)).height(Length::Fill));
-        }
-        grid = grid.push(line);
-    }
+    let grid = tree_view(&p.tree.root, &mut Vec::new(), p.dock, &mut p.slots.into_iter());
     let grid = column![].width(Length::Fill).height(Length::Fill).push(menu).push(grid);
     match p.dock {
         Dock::Bottom => column![strip, grid].width(Length::Fill).height(Length::Fixed(p.height)).into(),
@@ -1048,7 +1032,7 @@ fn menu_row<'a>(label: &'a str, detail: Option<String>, on_press: Option<Message
 /// The strip's menu: dock side, the starting folder, and unsplit.
 fn actions_menu<'a>(
     dock: Dock,
-    layout: Layout,
+    split: bool,
     dir_label: Option<String>,
     dir_blocked: Option<&'static str>,
     can_clear_dir: bool,
@@ -1074,7 +1058,7 @@ fn actions_menu<'a>(
         // New shells start in the team's folder, or home, again.
         items = items.push(menu_row("Clear folder", None, Some(Message::Terminal(TerminalMessage::ClearDir))));
     }
-    if layout != Layout::Single {
+    if split {
         items = items.push(menu_row(
             "Unsplit",
             Some("One pane; the other Terminals stay open".to_string()),
@@ -1096,35 +1080,67 @@ fn actions_menu<'a>(
         .into()
 }
 
-/// The panes in slot order, split into rows of `cols`.
-fn pane_rows<T>(slots: Vec<T>, cols: usize) -> Vec<Vec<T>> {
-    let mut rows: Vec<Vec<T>> = Vec::new();
-    for (i, slot) in slots.into_iter().enumerate() {
-        if i % cols.max(1) == 0 {
-            rows.push(Vec::new());
+/// The panes under `node` as nested rows and columns: a split lays its
+/// children out by `dock`'s axis rule, each taking its weight's share, with a
+/// divider in each gap. `slots` yields the panes' views in tree order; `path`
+/// is where `node` sits (child indexes from the root).
+fn tree_view<'a>(
+    node: &'a PaneNode,
+    path: &mut Vec<usize>,
+    dock: Dock,
+    slots: &mut std::vec::IntoIter<PaneView<'a>>,
+) -> Element<'a, Message> {
+    let PaneNode::Split { axis, children } = node else {
+        return match slots.next() {
+            Some(pv) => container(pane_body(pv)).width(Length::Fill).height(Length::Fill).into(),
+            None => iced::widget::Space::new().into(),
+        };
+    };
+    let horizontal = screen_axis(*axis, dock) == ScreenAxis::Horizontal;
+    let parts = portions(children.iter().map(|c| c.weight));
+    let mut items: Vec<Element<'a, Message>> = Vec::new();
+    for (i, (child, part)) in children.iter().zip(parts).enumerate() {
+        if i > 0 {
+            items.push(divider(path, i - 1, horizontal));
         }
-        rows.last_mut().expect("pushed above").push(slot);
+        path.push(i);
+        let inner = tree_view(&child.node, path, dock, slots);
+        path.pop();
+        let cell = container(inner);
+        items.push(if horizontal {
+            cell.width(Length::FillPortion(part)).height(Length::Fill).into()
+        } else {
+            cell.height(Length::FillPortion(part)).width(Length::Fill).into()
+        });
     }
-    rows
+    if horizontal {
+        iced::widget::Row::with_children(items).width(Length::Fill).height(Length::Fill).into()
+    } else {
+        iced::widget::Column::with_children(items).width(Length::Fill).height(Length::Fill).into()
+    }
 }
 
-/// The first `n` weights as fill portions, which are whole numbers.
-fn portions(weights: &[f32; MAX_PANES], n: usize) -> Vec<u16> {
-    let w = &weights[..n.clamp(1, MAX_PANES)];
+/// Weights as fill portions, which are whole numbers. A weight that isn't a
+/// positive number counts as 1, as the tree's layout does.
+fn portions(weights: impl Iterator<Item = f32>) -> Vec<u16> {
+    let w: Vec<f32> = weights.map(|w| if w.is_finite() && w > 0.0 { w } else { 1.0 }).collect();
     let sum: f32 = w.iter().sum();
     w.iter().map(|w| ((w / sum) * 10_000.0).round().max(1.0) as u16).collect()
 }
 
-/// The gap after column or row `index` of the panes: a thin line in the
-/// middle of a strip wide enough to grab, which a drag moves.
-fn divider<'a>(axis: Axis, index: usize) -> Element<'a, Message> {
+/// The gap after child `after` of the split at `path`: a thin line in the
+/// middle of a strip wide enough to grab, which a drag moves and a double
+/// click evens out. `horizontal` is whether the children sit side by side,
+/// so the gap between them runs vertically.
+fn divider<'a>(path: &[usize], after: usize, horizontal: bool) -> Element<'a, Message> {
     use crate::views::panel_card::{sash, SashAxis};
-    // Cols sit side by side, so the gap between them runs vertically.
-    let gap_axis = match axis {
-        Axis::Cols => SashAxis::Vertical,
-        Axis::Rows => SashAxis::Horizontal,
-    };
-    sash(gap_axis, PANE_GAP, Message::Terminal(TerminalMessage::SplitDragStart(axis, index)), None)
+    let gap_axis = if horizontal { SashAxis::Vertical } else { SashAxis::Horizontal };
+    sash(
+        gap_axis,
+        PANE_GAP,
+        Message::Terminal(TerminalMessage::SplitDragStart { path: path.to_vec(), after, horizontal }),
+        Some(Message::Terminal(TerminalMessage::ResetSplit(path.to_vec()))),
+    )
 }
 
 #[cfg(test)]
@@ -1132,19 +1148,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_pane_lands_in_a_row() {
-        // Docked right: one pane per row, none skipped.
-        assert_eq!(pane_rows(vec![0, 1], 1), vec![vec![0], vec![1]]);
-        assert_eq!(pane_rows(vec![0, 1, 2, 3], 1), vec![vec![0], vec![1], vec![2], vec![3]]);
-        // Docked at the bottom: two to a row.
-        assert_eq!(pane_rows(vec![0, 1], 2), vec![vec![0, 1]]);
-        assert_eq!(pane_rows(vec![0, 1, 2, 3], 2), vec![vec![0, 1], vec![2, 3]]);
-    }
-
-    #[test]
-    fn portions_follow_the_weights_of_the_tracks_shown() {
-        assert_eq!(portions(&[3.0, 1.0, 9.0, 9.0], 2), vec![7500, 2500]);
-        assert_eq!(portions(&[1.0; MAX_PANES], 1), vec![10_000]);
+    fn portions_follow_the_weights() {
+        assert_eq!(portions([3.0, 1.0].into_iter()), vec![7500, 2500]);
+        assert_eq!(portions([1.0].into_iter()), vec![10_000]);
+        assert_eq!(portions([f32::NAN, 1.0].into_iter()), vec![5000, 5000]);
     }
 
     fn row_of(text: &str) -> Arc<RowData> {
