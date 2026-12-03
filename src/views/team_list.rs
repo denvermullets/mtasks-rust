@@ -308,6 +308,8 @@ fn team_block<'a>(
         .padding(iced::Padding { top: 7.0, right: 14.0, bottom: 7.0, left: ROW_PAD })
         .width(Length::Fill)
         .style(plain_row_style);
+    let header_button =
+        with_new_tab_menu(header_button, crate::app::NewTabTarget::Team(team.id.clone()));
 
     // The kebab only shows on the expanded team header (iced 0.13 has no
     // cheap hover state for a sidebar row).
@@ -367,7 +369,8 @@ fn team_block<'a>(
         let is_issues = view == View::Board;
         let active =
             is_selected && sidebar_row_view(current_view) == Some(view.clone()) && open_view_id.is_none();
-        subs = subs.push(sub_row(icon, label, active, Message::SelectTeamView(team.id.clone(), view)));
+        let row = sub_row(icon, label, active, Message::SelectTeamView(team.id.clone(), view.clone()));
+        subs = subs.push(with_new_tab_menu(row, crate::app::NewTabTarget::TeamPage(team.id.clone(), view)));
         if is_issues {
             for sv in saved_views.get(&team.id).into_iter().flatten() {
                 subs = subs.push(saved_view_row(sv, open_view_id, home, read_only));
@@ -550,6 +553,30 @@ fn saved_view_row<'a>(
         ..Default::default()
     });
     context_menu(open_btn, menu, SAVED_VIEW_MENU_WIDTH).into()
+}
+
+/// `content` with a right-click menu holding one item, "Open in new Tab"
+/// (ADR 0004: the only way, besides Cmd+T and Cmd+click, to get a new Tab).
+pub fn with_new_tab_menu<'a>(
+    content: impl Into<Element<'a, Message>>,
+    target: crate::app::NewTabTarget,
+) -> Element<'a, Message> {
+    let menu = container(
+        column![context_item("Open in new Tab", false, Some(Message::OpenInNewTab(target)))].spacing(0),
+    )
+    .width(Length::Fill)
+    .padding(space::S1)
+    .style(|_theme: &Theme| container::Style {
+        background: Some(iced::Background::Color(t::bg_secondary())),
+        border: Border { color: t::border(), width: 1.0, radius: radius::MD.into() },
+        shadow: iced::Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.4),
+            offset: iced::Vector::new(0.0, space::S1),
+            blur_radius: space::S3,
+        },
+        ..Default::default()
+    });
+    context_menu(content, menu, SAVED_VIEW_MENU_WIDTH).into()
 }
 
 /// Width of a Saved view's right-click menu.

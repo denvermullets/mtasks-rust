@@ -1224,6 +1224,25 @@ mod tests {
     }
 
     #[test]
+    fn walking_board_to_another_teams_project_to_a_third_teams_issue_keeps_one_tab() {
+        let mut set = TabSet::new(team("a"));
+        let id = set.active_id();
+        let steps = [
+            (View::ProjectDetail("p".into()), "b"),
+            (View::IssueDetail("i".into()), "c"),
+            (View::Board, "a"),
+        ];
+        for (view, selected) in steps {
+            if let Some(key) = follow_key(set.active_key(), &view, false, Some(selected)) {
+                assert!(set.set_key(id, key));
+            }
+            assert_eq!(set.tabs().len(), 1);
+            assert_eq!(set.active_id(), id);
+            assert_eq!(set.active_key(), &team(selected));
+        }
+    }
+
+    #[test]
     fn back_remembers_the_team_of_the_page_it_returns_to() {
         let from = DetailFrom {
             page: Some(View::ProjectDetail("p".into())),
