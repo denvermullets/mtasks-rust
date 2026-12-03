@@ -1384,6 +1384,9 @@ impl App {
             PaletteNav::SplitTerminal => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::Split))
             }
+            PaletteNav::UnsplitTerminal => {
+                return self.update(Message::Terminal(crate::terminal::TerminalMessage::Unsplit))
+            }
             PaletteNav::FocusTerminal => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::FocusTerminal))
             }

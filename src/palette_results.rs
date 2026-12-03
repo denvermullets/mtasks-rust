@@ -47,6 +47,9 @@ pub enum PaletteNav {
     /// Split the focused Pane (`TerminalMessage::Split`), as the strip's
     /// split button does.
     SplitTerminal,
+    /// Back to one Pane (`TerminalMessage::Unsplit`), as the strip menu's
+    /// "Unsplit" does.
+    UnsplitTerminal,
     /// Dock the Terminal panel on this edge (`Message::SetTerminalDock`).
     SetTerminalDock(crate::window_arrangement::Dock),
     /// Focus the open Tab at this position (`TabMessage::Focus`).
@@ -100,6 +103,7 @@ impl PaletteNav {
             | PaletteNav::ToggleProjectCardsStacked
             | PaletteNav::SetTerminalDock(_)
             | PaletteNav::SplitTerminal
+            | PaletteNav::UnsplitTerminal
             | PaletteNav::Settings
             | PaletteNav::WhatsNew
             | PaletteNav::ToggleSidebar
@@ -366,6 +370,13 @@ fn push_commands(needle: &str, data: &PaletteData, rows: &mut Vec<PaletteRow>) {
             primary: "Split Terminal".to_string(),
             secondary: "Split the focused pane along its longer side".to_string(),
             nav: PaletteNav::SplitTerminal,
+        });
+    }
+    if data.terminal_panel_showing && data.terminal_pane_count > 1 && name_matches(needle, "Unsplit") {
+        rows.push(PaletteRow {
+            primary: "Unsplit".to_string(),
+            secondary: "One pane; the other Terminals stay open".to_string(),
+            nav: PaletteNav::UnsplitTerminal,
         });
     }
     match data.terminal_focus {
@@ -1040,6 +1051,19 @@ mod tests {
         // Listed in the empty palette too.
         let d = PaletteData { terminal_panel_showing: true, terminal_pane_count: 1, ..PaletteData::default() };
         assert!(palette_results("", &d).iter().any(|r| r.nav == PaletteNav::SplitTerminal));
+    }
+
+    #[test]
+    fn unsplit_is_offered_only_while_showing_more_than_one_pane() {
+        let unsplit = |terminal_panel_showing, terminal_pane_count| {
+            let d = PaletteData { terminal_panel_showing, terminal_pane_count, ..PaletteData::default() };
+            palette_results("unsplit", &d).into_iter().find(|r| r.nav == PaletteNav::UnsplitTerminal)
+        };
+        assert!(unsplit(true, 1).is_none());
+        assert!(unsplit(false, 2).is_none());
+        let row = unsplit(true, 2).expect("offered with two panes");
+        assert_eq!(row.secondary, "One pane; the other Terminals stay open");
+        assert!(unsplit(true, 4).is_some());
     }
 
     #[test]
