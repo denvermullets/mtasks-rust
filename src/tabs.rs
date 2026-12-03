@@ -193,7 +193,7 @@ impl TabSet {
     }
 
     /// Like `from_tabs`, giving each key a fresh id.
-    #[allow(dead_code)] // the Tab API JRST-560 and JRST-561 build on
+    #[cfg(test)]
     pub fn from_keys(keys: Vec<TabKey>, active: usize, home: &TabKey) -> Self {
         let tabs = keys.into_iter().map(|key| Tab { id: TabId::new(), key }).collect();
         Self::from_tabs(tabs, active, home)
@@ -204,7 +204,7 @@ impl TabSet {
     }
 
     /// Every Tab's page, in bar order.
-    #[allow(dead_code)] // the Tab API JRST-560 and JRST-561 build on
+    #[cfg(test)]
     pub fn keys(&self) -> Vec<TabKey> {
         self.tabs.iter().map(|t| t.key.clone()).collect()
     }
@@ -237,21 +237,13 @@ impl TabSet {
     }
 
     /// The page the Tab with this id is on.
-    #[allow(dead_code)] // JRST-563 and later
+    #[cfg(test)]
     pub fn key_of(&self, id: TabId) -> Option<&TabKey> {
         self.get(id).map(|t| &t.key)
     }
 
-    /// The first Tab on `key`, if any. With duplicates allowed there can be
-    /// several; this is the one `open` would focus.
-    #[allow(dead_code)] // the Tab API JRST-560 and JRST-561 build on
-    pub fn find(&self, key: &TabKey) -> Option<&Tab> {
-        self.tabs.iter().find(|t| t.key == *key)
-    }
-
     /// Point the Tab with this id at another page. The id, position and
     /// everything stored under the id stay. Returns whether the page changed.
-    #[allow(dead_code)] // the Tab API JRST-560 and JRST-561 build on
     pub fn set_key(&mut self, id: TabId, key: TabKey) -> bool {
         let Some(index) = self.index_of(id) else { return false };
         if self.tabs[index].key == key {
@@ -277,7 +269,7 @@ impl TabSet {
 
     /// Focus the Tab with this id. An id that isn't open does nothing;
     /// returns whether the active Tab changed.
-    #[allow(dead_code)] // the Tab API JRST-560 and JRST-561 build on
+    #[cfg(test)]
     pub fn focus_id(&mut self, id: TabId) -> bool {
         self.index_of(id).is_some_and(|i| self.focus(i))
     }
@@ -328,7 +320,7 @@ impl TabSet {
 
     /// Open a new Tab on `key` at the end and focus it, even if other Tabs
     /// are already on that page. Returns the new Tab's id.
-    #[allow(dead_code)] // the Tab API JRST-560 and JRST-561 build on
+    #[cfg(test)]
     pub fn open_new(&mut self, key: TabKey) -> TabId {
         let tab = Tab { id: TabId::new(), key };
         let id = tab.id;
