@@ -20,6 +20,7 @@ pub struct SettingsFormState {
     pub terminal_font: fonts::FontChoice,
     pub terminal_size: u16,
     pub native_notifications: bool,
+    pub sidebar_side: crate::window_arrangement::SidebarSide,
     /// Window opacity in percent.
     pub window_opacity: u8,
     /// Background blur radius.
@@ -40,6 +41,7 @@ impl SettingsFormState {
             terminal_font: fonts::terminal_choice_for_key(&cfg.terminal_font),
             terminal_size: fonts::clamp_terminal_size(cfg.terminal_font_size).round() as u16,
             native_notifications: cfg.native_notifications,
+            sidebar_side: cfg.sidebar_side,
             window_opacity: cfg.window_opacity.clamp(t::MIN_WINDOW_OPACITY, 100),
             window_blur: cfg.window_blur.min(window_effects::MAX_BLUR_RADIUS),
             status: None,
@@ -172,6 +174,21 @@ pub fn view<'a>(
                     .on_toggle(Message::SettingsNativeNotificationsToggled)
                     .size(16)
                     .text_size(14),
+                ),
+        )
+        .push(
+            column![]
+                .spacing(4)
+                .push(text("Sidebar side").size(12).color(t::text_secondary()))
+                .push(
+                    pick_list(
+                        crate::window_arrangement::SidebarSide::ALL.to_vec(),
+                        Some(form.sidebar_side),
+                        Message::SettingsSidebarSideChanged,
+                    )
+                    .padding(10)
+                    .text_size(14)
+                    .width(Length::Fill),
                 ),
         )
         .push(updates_section(updates, form.update_note.as_deref(), ctx))

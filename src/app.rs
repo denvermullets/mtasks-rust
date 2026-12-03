@@ -524,6 +524,8 @@ pub enum Message {
     SettingsTerminalFontChanged(fonts::FontChoice),
     SettingsTerminalSizeChanged(u16),
     SettingsNativeNotificationsToggled(bool),
+    /// Sidebar side picked in Settings: saves to config.
+    SettingsSidebarSideChanged(crate::window_arrangement::SidebarSide),
     /// Window opacity slider moved (percent): applies live.
     SettingsWindowOpacityChanged(u8),
     /// Background blur slider moved (radius): applies live.
@@ -4287,6 +4289,7 @@ impl App {
         app.terminals.set_dock(crate::terminal::panel::Dock::from_name(&app.config.terminal_dock));
         app.terminals.set_width(app.config.terminal_panel_width);
         app.terminals.set_sidebar_width(app.sidebar_width());
+        app.terminals.set_sidebar_side(app.config.sidebar_side);
 
         // Restore the stored Tabs and focus the Home page's. Doing this before
         // anything reloads keeps `ensure_tab_set` from opening a stray team Tab.
@@ -7604,6 +7607,16 @@ impl App {
                 if let Some(ref mut form) = self.settings_form {
                     form.native_notifications = on;
                 }
+                self.save_config_change(new_cfg);
+            }
+
+            Message::SettingsSidebarSideChanged(side) => {
+                let mut new_cfg = self.config.clone();
+                new_cfg.sidebar_side = side;
+                if let Some(ref mut form) = self.settings_form {
+                    form.sidebar_side = side;
+                }
+                self.terminals.set_sidebar_side(side);
                 self.save_config_change(new_cfg);
             }
 
