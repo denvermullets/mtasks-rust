@@ -289,6 +289,90 @@ fn apply_drop_is_the_whole_drop_for_other_callers() {
     assert_eq!(t.apply_drop(k3, 0, DropZone::Centre), Err(DropRefusal::AlreadyHere));
 }
 
+// --- invalid drops and four Panes (JRST-597) ---
+
+use crate::terminal::pane_tree::{DropRefusal, DropZone};
+
+/// A grid of k1..k4 with k5 hidden.
+fn full_grid() -> TerminalState {
+    let mut t = TerminalState::new();
+    t.restore_records(["k1", "k2", "k3", "k4", "k5"].map(record).to_vec());
+    t.restore_panel(&StoredPanel {
+        visible: true,
+        height: Some(300.0),
+        layout: "grid".into(),
+        panes: ["k1", "k2", "k3", "k4"].map(|k| Some(k.to_string())),
+        ..StoredPanel::default()
+    });
+    t.sync(Some(&scope()));
+    t
+}
+
+#[test]
+fn a_chip_over_its_own_pane_previews_already_here_and_release_changes_nothing() {
+    let mut t = two_columns();
+    let before = t.stored_panel();
+    let at = centre(pane_rects(&mut t, "k2")[1]);
+    press(&mut t, "k2", (500.0, 690.0));
+    send(&mut t, M::ChipMove(at.0, at.1));
+    let p = t.chip_preview().expect("over a Pane");
+    assert_eq!(p.verdict, Err(DropRefusal::AlreadyHere));
+    send(&mut t, M::ChipEnd);
+    assert_eq!(t.stored_panel(), before);
+}
+
+#[test]
+fn an_edge_over_the_chips_own_pane_is_refused_too() {
+    let mut t = two_columns();
+    let before = t.stored_panel();
+    let at = near(pane_rects(&mut t, "k2")[1], Side::Left);
+    press(&mut t, "k2", (500.0, 690.0));
+    send(&mut t, M::ChipMove(at.0, at.1));
+    let p = t.chip_preview().unwrap();
+    assert_eq!((p.zone, p.verdict), (DropZone::Edge(crate::terminal::pane_tree::Edge::Left), Err(DropRefusal::AlreadyHere)));
+    send(&mut t, M::ChipEnd);
+    assert_eq!(t.stored_panel(), before);
+}
+
+#[test]
+fn with_four_panes_every_pane_is_only_a_centre_zone() {
+    let mut t = full_grid();
+    let rects = pane_rects(&mut t, "k5");
+    assert_eq!(rects.len(), 4);
+    press(&mut t, "k5", (500.0, 690.0));
+    for r in &rects {
+        for side in [Side::Left, Side::Right, Side::Top, Side::Bottom] {
+            let at = near(*r, side);
+            send(&mut t, M::ChipMove(at.0, at.1));
+            assert_eq!(t.chip_preview().map(|p| p.zone), Some(DropZone::Centre));
+        }
+    }
+    esc(&mut t);
+}
+
+#[test]
+fn with_four_panes_swap_and_show_here_still_work() {
+    let mut t = full_grid();
+    let at = near(pane_rects(&mut t, "k5")[3], Side::Right);
+    drag_chip_to(&mut t, "k5", at);
+    assert_eq!(keys(&t), names(&["k1", "k2", "k3", "k5"]));
+    let at = near(pane_rects(&mut t, "k1")[1], Side::Top);
+    drag_chip_to(&mut t, "k1", at);
+    assert_eq!(keys(&t), names(&["k2", "k1", "k3", "k5"]));
+}
+
+#[test]
+fn an_edge_drop_that_would_make_a_fifth_pane_is_refused_by_name() {
+    // The hit test never offers an edge at four Panes, so the preview can't
+    // reach this; the drop itself still refuses it, with the reason it would show.
+    let mut t = full_grid();
+    let k5 = id(&t, "k5");
+    let before = t.stored_panel();
+    let edge = DropZone::Edge(crate::terminal::pane_tree::Edge::Right);
+    assert_eq!(t.apply_drop(k5, 0, edge), Err(DropRefusal::FourPanes));
+    assert_eq!(t.stored_panel(), before);
+}
+
 // --- dropping on a Pane's edge (JRST-596) ---
 
 use crate::terminal::panel::Dock;
