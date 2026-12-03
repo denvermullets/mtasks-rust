@@ -301,6 +301,88 @@ fn merge_same_axis(axis: SplitAxis, children: &mut Vec<Child>) {
     }
 }
 
+// --- split ---
+
+impl PaneTree {
+    /// Whether another Pane fits (fewer than `MAX_PANES`).
+    pub fn can_split(&self) -> bool {
+        self.pane_count() < MAX_PANES
+    }
+
+    /// Split the focused Pane along its longer side, given its size in pixels
+    /// (`width`, `height`). A new empty Pane takes half of it, after the focused
+    /// one, and the returned position (tree order) is where focus goes. `None`
+    /// when `!can_split()` or `focused` is out of range; the tree is untouched.
+    ///
+    /// `along_horizontal` says which way `Along` runs on the current Dock: true on
+    /// a bottom Dock (left to right), false on a side Dock (top to bottom).
+    /// A tie (square Pane) splits side by side.
+    pub fn split_focused(
+        &mut self,
+        focused: usize,
+        (width, height): (f32, f32),
+        along_horizontal: bool,
+    ) -> Option<usize> {
+        if !self.can_split() || focused >= self.pane_count() {
+            return None;
+        }
+        let side_by_side = width >= height;
+        let axis = axis_for(side_by_side, along_horizontal);
+        Some(split_pane_at(&mut self.root, focused, axis, false, PaneNode::empty()))
+    }
+}
+
+/// The tree axis for a screen direction: `horizontal` for a left/right split.
+fn axis_for(horizontal: bool, along_horizontal: bool) -> SplitAxis {
+    if horizontal == along_horizontal {
+        SplitAxis::Along
+    } else {
+        SplitAxis::Across
+    }
+}
+
+/// Split the `target`th Pane (tree order) on `axis`, putting `new` before it
+/// when `new_first`, else after, each with half of the target's space. Joins the
+/// parent split when that is on `axis` too. Returns the new Pane's position.
+/// The caller guarantees the 4-Pane cap and that `target` exists.
+fn split_pane_at(
+    root: &mut PaneNode,
+    target: usize,
+    axis: SplitAxis,
+    new_first: bool,
+    new: PaneNode,
+) -> usize {
+    split_nth_pane(root, target, axis, new_first, new);
+    if new_first {
+        target
+    } else {
+        target + 1
+    }
+}
+
+fn split_nth_pane(node: &mut PaneNode, n: usize, axis: SplitAxis, new_first: bool, new: PaneNode) {
+    if matches!(node, PaneNode::Pane(_)) {
+        let old = std::mem::replace(node, PaneNode::empty());
+        let (a, b) = if new_first { (new, old) } else { (old, new) };
+        *node = PaneNode::Split {
+            axis,
+            children: vec![Child { weight: 1.0, node: a }, Child { weight: 1.0, node: b }],
+        };
+        return;
+    }
+    let PaneNode::Split { axis: parent_axis, children } = node else { unreachable!() };
+    let (i, n) = locate_child(children, n);
+    let is_leaf = matches!(children[i].node, PaneNode::Pane(_));
+    if is_leaf && *parent_axis == axis {
+        let half = children[i].weight / 2.0;
+        children[i].weight = half;
+        let at = if new_first { i } else { i + 1 };
+        children.insert(at, Child { weight: half, node: new });
+    } else {
+        split_nth_pane(&mut children[i].node, n, axis, new_first, new);
+    }
+}
+
 #[cfg(test)]
 mod json_tests {
     use super::*;
@@ -544,5 +626,108 @@ mod remove_tests {
         ));
         assert_eq!(tr.remove_pane_at(1, 1), 0);
         assert_eq!(tr, tree(PaneNode::filled(t(1))));
+    }
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+
+    fn t(n: u64) -> TerminalId {
+        TerminalId(n)
+    }
+    fn leaf(w: f32, n: u64) -> Child {
+        Child { weight: w, node: PaneNode::filled(t(n)) }
+    }
+    fn weights(n: &PaneNode) -> Vec<f32> {
+        let PaneNode::Split { children, .. } = n else { panic!("not a split") };
+        children.iter().map(|c| c.weight).collect()
+    }
+
+    #[test]
+    fn a_wide_pane_splits_side_by_side_and_a_tall_one_stacked() {
+        // Bottom Dock: along is left to right.
+        let mut wide = PaneTree { root: PaneNode::filled(t(1)) };
+        assert_eq!(wide.split_focused(0, (800.0, 300.0), true), Some(1));
+        assert!(matches!(wide.root, PaneNode::Split { axis: SplitAxis::Along, .. }));
+        let mut tall = PaneTree { root: PaneNode::filled(t(1)) };
+        tall.split_focused(0, (300.0, 800.0), true);
+        assert!(matches!(tall.root, PaneNode::Split { axis: SplitAxis::Across, .. }));
+    }
+
+    #[test]
+    fn on_a_side_dock_side_by_side_is_across() {
+        let mut tr = PaneTree { root: PaneNode::filled(t(1)) };
+        tr.split_focused(0, (800.0, 300.0), false);
+        assert!(matches!(tr.root, PaneNode::Split { axis: SplitAxis::Across, .. }));
+    }
+
+    #[test]
+    fn a_square_pane_splits_side_by_side() {
+        let mut tr = PaneTree { root: PaneNode::filled(t(1)) };
+        tr.split_focused(0, (500.0, 500.0), true);
+        assert!(matches!(tr.root, PaneNode::Split { axis: SplitAxis::Along, .. }));
+    }
+
+    #[test]
+    fn the_new_pane_is_empty_follows_the_target_and_takes_half() {
+        let mut tr = PaneTree { root: PaneNode::filled(t(1)) };
+        let focus = tr.split_focused(0, (800.0, 300.0), true);
+        assert_eq!(focus, Some(1));
+        assert_eq!(tr.panes(), vec![Some(t(1)), None]);
+        assert_eq!(weights(&tr.root), vec![1.0, 1.0]);
+    }
+
+    #[test]
+    fn a_same_axis_split_joins_the_parent_and_halves_the_targets_weight() {
+        let mut tr = PaneTree {
+            root: PaneNode::Split {
+                axis: SplitAxis::Along,
+                children: vec![leaf(1.0, 1), leaf(3.0, 2)],
+            },
+        };
+        let focus = tr.split_focused(1, (600.0, 300.0), true);
+        assert_eq!(focus, Some(2));
+        assert_eq!(tr.panes(), vec![Some(t(1)), Some(t(2)), None]);
+        assert_eq!(weights(&tr.root), vec![1.0, 1.5, 1.5]);
+    }
+
+    #[test]
+    fn a_cross_axis_split_nests_in_the_targets_place() {
+        let mut tr = PaneTree {
+            root: PaneNode::Split {
+                axis: SplitAxis::Along,
+                children: vec![leaf(1.0, 1), leaf(3.0, 2)],
+            },
+        };
+        let focus = tr.split_focused(1, (300.0, 600.0), true);
+        assert_eq!(focus, Some(2));
+        let PaneNode::Split { children, .. } = &tr.root else { panic!() };
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[1].weight, 3.0);
+        assert!(matches!(children[1].node, PaneNode::Split { axis: SplitAxis::Across, .. }));
+        assert_eq!(tr.panes(), vec![Some(t(1)), Some(t(2)), None]);
+    }
+
+    #[test]
+    fn a_split_is_refused_at_four_panes() {
+        let mut tr = PaneTree {
+            root: PaneNode::Split {
+                axis: SplitAxis::Along,
+                children: vec![leaf(1.0, 1), leaf(1.0, 2), leaf(1.0, 3), leaf(1.0, 4)],
+            },
+        };
+        let before = tr.clone();
+        assert!(!tr.can_split());
+        assert_eq!(tr.split_focused(0, (800.0, 300.0), true), None);
+        assert_eq!(tr, before);
+        assert!(PaneTree::single_empty().can_split());
+    }
+
+    #[test]
+    fn a_focus_out_of_range_is_refused() {
+        let mut tr = PaneTree::single_empty();
+        assert_eq!(tr.split_focused(3, (800.0, 300.0), true), None);
+        assert_eq!(tr, PaneTree::single_empty());
     }
 }
