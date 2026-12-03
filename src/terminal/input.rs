@@ -175,6 +175,23 @@ pub fn term_key(code: Code) -> Option<TermKey> {
         Code::Quote => ch('\''),
         Code::Semicolon => ch(';'),
         Code::Slash => ch('/'),
+        Code::Numpad0 => ch('0'),
+        Code::Numpad1 => ch('1'),
+        Code::Numpad2 => ch('2'),
+        Code::Numpad3 => ch('3'),
+        Code::Numpad4 => ch('4'),
+        Code::Numpad5 => ch('5'),
+        Code::Numpad6 => ch('6'),
+        Code::Numpad7 => ch('7'),
+        Code::Numpad8 => ch('8'),
+        Code::Numpad9 => ch('9'),
+        Code::NumpadDecimal => ch('.'),
+        Code::NumpadComma => ch(','),
+        Code::NumpadAdd => ch('+'),
+        Code::NumpadSubtract => ch('-'),
+        Code::NumpadMultiply => ch('*'),
+        Code::NumpadDivide => ch('/'),
+        Code::NumpadEqual => ch('='),
         Code::Space => Some(K::Space),
         Code::Enter | Code::NumpadEnter => Some(K::Enter),
         Code::Escape => Some(K::Escape),
@@ -305,6 +322,33 @@ mod tests {
             panic!();
         };
         assert_eq!((k.key, k.mods.alt), (TermKey::Backspace, true));
+    }
+
+    #[test]
+    fn numpad_keys_reach_the_shell_as_their_characters() {
+        let cases = [
+            (Code::Numpad0, '0'),
+            (Code::Numpad5, '5'),
+            (Code::Numpad9, '9'),
+            (Code::NumpadDecimal, '.'),
+            (Code::NumpadAdd, '+'),
+            (Code::NumpadSubtract, '-'),
+            (Code::NumpadMultiply, '*'),
+            (Code::NumpadDivide, '/'),
+            (Code::NumpadEqual, '='),
+        ];
+        for (code, c) in cases {
+            let text = c.to_string();
+            let Route::Send(k) = route(code, Modifiers::empty(), Some(&text)) else {
+                panic!("{code:?} must reach the shell");
+            };
+            assert_eq!(k.key, TermKey::Char(c));
+            assert_eq!(k.text.as_deref(), Some(text.as_str()));
+        }
+        let Route::Send(k) = route(Code::NumpadEnter, Modifiers::empty(), Some("\r")) else {
+            panic!("numpad Enter must be sent");
+        };
+        assert_eq!(k.key, TermKey::Enter);
     }
 
     #[test]

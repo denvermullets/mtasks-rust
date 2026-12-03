@@ -104,3 +104,40 @@ fn editing_keys_reach_the_shell_as_control_and_escape_sequences() {
     assert_eq!(cat_v_shows(routed(Code::ArrowLeft, Modifiers::ALT)), "^[b");
     assert_eq!(cat_v_shows(routed(Code::ArrowRight, Modifiers::ALT)), "^[f");
 }
+
+#[test]
+fn numpad_keys_type_into_the_shell() {
+    use crate::terminal::input::{route, Route};
+    use iced::keyboard::key::Code;
+    use iced::keyboard::Modifiers;
+    let mut t = terminals();
+    let id = t.spawn(sh_config("t1")).unwrap();
+    for c in "echo pad-$((".chars() {
+        t.send_key(id, key(c));
+    }
+    let pad = [
+        (Code::Numpad6, "6"),
+        (Code::NumpadMultiply, "*"),
+        (Code::Numpad7, "7"),
+        (Code::NumpadSubtract, "-"),
+        (Code::Numpad8, "8"),
+        (Code::NumpadDivide, "/"),
+        (Code::Numpad4, "4"),
+        (Code::NumpadAdd, "+"),
+        (Code::Numpad0, "0"),
+    ];
+    for (code, text) in pad {
+        let Route::Send(k) = route(code, Modifiers::empty(), Some(text)) else {
+            panic!("{code:?} must be sent");
+        };
+        t.send_key(id, k);
+    }
+    t.send_key(id, key(')'));
+    t.send_key(id, key(')'));
+    let Route::Send(k) = route(Code::NumpadEnter, Modifiers::empty(), Some("\r")) else {
+        panic!("numpad Enter must be sent");
+    };
+    t.send_key(id, k);
+    wait_for(&t, id, "numpad arithmetic", |f| f.contains_line("pad-40"));
+    close_all(t);
+}
