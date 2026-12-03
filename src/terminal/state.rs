@@ -356,7 +356,7 @@ impl TerminalState {
             TerminalMessage::DragStart => {
                 let start_size = match self.dock {
                     Dock::Bottom => self.height(),
-                    Dock::Right => self.panel_width(),
+                    Dock::Left | Dock::Right => self.panel_width(),
                 };
                 self.drag = Some(Drag { start: None, kind: DragKind::Panel { start_size } });
             }
@@ -374,7 +374,7 @@ impl TerminalState {
                             let start = *drag.start.get_or_insert(y);
                             self.panel.height = Some(panel::drag_height(&at, *start_size, start, y));
                         }
-                        (DragKind::Panel { start_size }, Dock::Right) => {
+                        (DragKind::Panel { start_size }, Dock::Left | Dock::Right) => {
                             let start = *drag.start.get_or_insert(x);
                             self.width = Some(panel::drag_width(&at, *start_size, start, x));
                         }
@@ -894,7 +894,7 @@ impl TerminalState {
             sidebar_side: SidebarSide::Left,
             sidebar_width: self.sidebar,
             sidebar_collapsed: self.sidebar <= 0.0,
-            dock: self.dock.into(),
+            dock: self.dock,
             panel_shown,
             side_width: self.width,
             bottom_height: self.panel.height,
@@ -969,10 +969,10 @@ impl TerminalState {
         }
     }
 
-    /// Width a right-docked panel takes from the page now (its edge handle
-    /// included), or 0 when it isn't showing there.
-    pub fn right_width(&self, scope: Option<&Scope>) -> f32 {
-        if self.dock == Dock::Right && self.panel_showing(scope) {
+    /// Width a side-docked (left or right) panel takes from the page now (its
+    /// edge handle included), or 0 when it isn't showing at a side.
+    pub fn side_panel_width(&self, scope: Option<&Scope>) -> f32 {
+        if self.dock.is_side() && self.panel_showing(scope) {
             self.panel_width()
         } else {
             0.0
@@ -1348,7 +1348,7 @@ impl TerminalState {
     fn body(&self) -> (f32, f32) {
         match self.dock {
             Dock::Bottom => panel::pane_pixels(&self.shown_arrangement()),
-            Dock::Right => self.body_size(),
+            Dock::Left | Dock::Right => self.body_size(),
         }
     }
 
@@ -1798,6 +1798,28 @@ mod tests {
         assert!(t.stored_panel().visible && t.focused);
         assert_eq!(t.focused_terminal(), Some(id));
         assert!(t.tab_need(Scope::tab_n(1)).is_none());
+    }
+
+    #[test]
+    fn switching_docks_keeps_the_sizes_and_a_left_drag_grows_toward_the_page() {
+        let mut t = TerminalState::new();
+        t.set_width(Some(500.0));
+        t.panel.height = Some(300.0);
+        let width = |t: &TerminalState| t.panel_width();
+        t.set_dock(Dock::Left);
+        assert_eq!(width(&t), 500.0);
+        t.set_dock(Dock::Right);
+        assert_eq!(width(&t), 500.0);
+        t.set_dock(Dock::Bottom);
+        t.set_dock(Dock::Left);
+        assert_eq!((t.width(), t.panel.height), (Some(500.0), Some(300.0)));
+        // The sash is on the right edge: moving it right widens the panel.
+        t.update(TerminalMessage::DragStart, None);
+        t.update(TerminalMessage::DragMove(700.0, 100.0), None);
+        t.update(TerminalMessage::DragMove(750.0, 100.0), None);
+        assert_eq!(t.width(), Some(550.0));
+        t.update(TerminalMessage::DragEnd, None);
+        assert_eq!(t.panel.height, Some(300.0));
     }
 
     #[test]

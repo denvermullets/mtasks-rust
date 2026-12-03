@@ -378,8 +378,8 @@ pub enum Message {
     /// Project page, Terminal showing: type this issue's jait MCP prompt into
     /// the focused Terminal (no Enter).
     SendIssuePrompt(String),
-    /// Palette: dock the Terminal panel at the bottom or down the right.
-    ToggleTerminalDock,
+    /// Dock the Terminal panel at the given edge, saving it to the config.
+    SetTerminalDock(crate::window_arrangement::Dock),
     /// Open this issue's dependency map (JRST-442): Dependencies tab, default
     /// depth. From the issue detail's button or the palette.
     OpenDependencyMap(String),
@@ -1376,7 +1376,9 @@ impl App {
             PaletteNav::ToggleProjectCardsStacked => {
                 return self.update(Message::ToggleProjectCardsStacked)
             }
-            PaletteNav::ToggleTerminalDock => return self.update(Message::ToggleTerminalDock),
+            PaletteNav::ToggleTerminalDock => {
+                return self.update(Message::SetTerminalDock(self.terminals.dock().cycled()))
+            }
             PaletteNav::FocusTerminal => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::FocusTerminal))
             }
@@ -1439,7 +1441,7 @@ impl App {
             terminal_focus: self.terminals.palette_focus(self.panel_scope().as_ref()),
             terminal_panel_showing: self.terminals.panel_showing(self.panel_scope().as_ref()),
             project_cards_stacked: self.config.project_cards_stacked,
-            terminal_dock_right: self.terminals.dock() == crate::terminal::panel::Dock::Right,
+            terminal_dock: self.terminals.dock(),
             update_ready: self.updater.view().ready.is_some(),
             tabs: self
                 .tab_labels()
@@ -4773,7 +4775,7 @@ impl App {
         task
     }
 
-    /// Store the right-docked panel's width once a drag ends. Device-wide.
+    /// Store the side-docked panel's width once a drag ends. Device-wide.
     fn save_panel_width(&mut self) {
         let width = self.terminals.width();
         if self.terminals.dragging() || width == self.config.terminal_panel_width {
@@ -7490,13 +7492,8 @@ impl App {
                 self.save_config_change(new_cfg);
             }
 
-            Message::ToggleTerminalDock => {
-                use crate::terminal::panel::Dock;
+            Message::SetTerminalDock(dock) => {
                 self.terminals.close_actions_menu();
-                let dock = match self.terminals.dock() {
-                    Dock::Bottom => Dock::Right,
-                    Dock::Right => Dock::Bottom,
-                };
                 self.terminals.set_dock(dock);
                 let mut new_cfg = self.config.clone();
                 new_cfg.terminal_dock = dock.name().to_string();
@@ -9135,10 +9132,10 @@ impl App {
         // The Terminal panel: under the page, or down its right side, as a
         // panel card of its own beside the page.
         let panel_scope = self.panel_scope();
-        let dock_right = self.terminals.dock() == crate::terminal::panel::Dock::Right;
+        let dock = self.terminals.dock();
         let mut terminal_panel = self.terminals.panel_view(panel_scope.as_ref(), &self.tab_titles());
-        let terminal_width = self.terminals.right_width(panel_scope.as_ref());
-        let right_panel = if dock_right { terminal_panel.take() } else { None };
+        let terminal_width = self.terminals.side_panel_width(panel_scope.as_ref());
+        let side_panel = if dock.is_side() { terminal_panel.take() } else { None };
 
         let main_pane: Element<'_, Message> = match self.view {
             View::MyIssues if my_empty.is_some() => iced::widget::container(
@@ -9438,8 +9435,11 @@ impl App {
         use crate::views::panel_card::{self, GUTTER};
         let page_card = panel_card::card(column![header, main_pane], Length::Fill, Length::Fill);
 
-        let panels: Element<'_, Message> = match right_panel {
-            // The Terminal panel leads with its drag handle, which spans the gap.
+        let panels: Element<'_, Message> = match side_panel {
+            // The Terminal panel's drag handle spans the gap to the page.
+            Some(panel) if dock == crate::window_arrangement::Dock::Left => {
+                row![panel, page_card].width(Length::Fill).height(Length::Fill).into()
+            }
             Some(panel) => row![page_card, panel].width(Length::Fill).height(Length::Fill).into(),
             None => page_card,
         };

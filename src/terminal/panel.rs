@@ -35,31 +35,9 @@ pub enum Layout {
     Grid,
 }
 
-/// Where the panel sits: under the page, or down its right side.
-/// Device-wide, stored in the config as "bottom" or "right".
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Dock {
-    #[default]
-    Bottom,
-    Right,
-}
-
-impl Dock {
-    pub fn name(self) -> &'static str {
-        match self {
-            Dock::Bottom => "bottom",
-            Dock::Right => "right",
-        }
-    }
-
-    /// The dock stored under `name`; anything unknown is `Bottom`.
-    pub fn from_name(name: &str) -> Dock {
-        match name {
-            "right" => Dock::Right,
-            _ => Dock::Bottom,
-        }
-    }
-}
+/// Where the panel sits: one enum shared with the window arrangement.
+/// Device-wide, stored in the config as "bottom", "left" or "right".
+pub use crate::window_arrangement::Dock;
 
 impl Layout {
     /// Panes the layout shows.
@@ -71,14 +49,14 @@ impl Layout {
         }
     }
 
-    /// Columns and rows of panes. Docked right, the panel is tall and
+    /// Columns and rows of panes. Docked at a side, the panel is tall and
     /// narrow, so its panes stack in one column instead.
     pub fn grid(self, dock: Dock) -> (usize, usize) {
         match (dock, self) {
             (_, Layout::Single) => (1, 1),
             (Dock::Bottom, Layout::Columns) => (2, 1),
             (Dock::Bottom, Layout::Grid) => (2, 2),
-            (Dock::Right, l) => (1, l.slots()),
+            (Dock::Left | Dock::Right, l) => (1, l.slots()),
         }
     }
 
@@ -548,15 +526,6 @@ pub const HANDLE_WIDTH: f32 = crate::window_arrangement::SASH_WIDTH;
 /// few pixels of the panel's bottom edge depend on it being exact.
 pub const STATUS_HEIGHT: f32 = 28.0;
 
-impl From<Dock> for crate::window_arrangement::Dock {
-    fn from(dock: Dock) -> Self {
-        match dock {
-            Dock::Bottom => Self::Bottom,
-            Dock::Right => Self::Right,
-        }
-    }
-}
-
 /// Bottom height the panel takes while dragging its strip: it grows as the
 /// pointer moves up (`y` shrinks), kept within the arrangement's limits.
 pub fn drag_height(at: &Inputs, start_height: f32, start_y: f32, y: f32) -> f32 {
@@ -564,11 +533,13 @@ pub fn drag_height(at: &Inputs, start_height: f32, start_y: f32, y: f32) -> f32 
     arrange(&wanted).panel.map_or(0.0, |p| p.h)
 }
 
-/// Side width the panel takes while dragging its sash. It grows as the pointer
-/// moves away from the sidebar-side edge the sash faces (`x` shrinks for a
-/// right-docked panel), kept within the arrangement's limits.
+/// Side width the panel takes while dragging its sash, which sits on the
+/// page-facing edge: the panel grows as the pointer moves toward the page
+/// (`x` shrinks for a right-docked panel, grows for a left-docked one), kept
+/// within the arrangement's limits.
 pub fn drag_width(at: &Inputs, start_width: f32, start_x: f32, x: f32) -> f32 {
-    let wanted = Inputs { panel_shown: true, side_width: Some(start_width + (start_x - x)), ..*at };
+    let moved = if at.dock == ArrangedDock::Left { x - start_x } else { start_x - x };
+    let wanted = Inputs { panel_shown: true, side_width: Some(start_width + moved), ..*at };
     arrange(&wanted).panel.map_or(0.0, |p| p.w)
 }
 
@@ -804,6 +775,34 @@ mod tests {
         assert!(outside(400.0, 400.0), "on the page");
         assert!(outside(1000.0, 895.0), "on the status bar");
         assert!(outside(1000.0, 30.0), "on the tab bar");
+    }
+
+    #[test]
+    fn dragging_right_widens_the_left_panel() {
+        let at = window(1220.0, 900.0, SIDEBAR_WIDTH, ArrangedDock::Left);
+        assert_eq!(drag_width(&at, 450.0, 670.0, 770.0), 550.0);
+        assert_eq!(drag_width(&at, 450.0, 770.0, 0.0), MIN_WIDTH);
+        assert_eq!(drag_width(&at, 450.0, 770.0, 1200.0), 800.0);
+    }
+
+    #[test]
+    fn a_left_panel_sits_right_of_the_sidebar_and_leaves_the_same_body() {
+        let mut i = window(1220.0, 900.0, SIDEBAR_WIDTH, ArrangedDock::Left);
+        i.side_width = Some(450.0);
+        let a = arrange(&i);
+        assert_eq!(a.panel.unwrap().x, SIDEBAR_WIDTH);
+        assert_eq!(a.panel_sash.unwrap().right(), a.panel.unwrap().right());
+        assert_eq!(a.page.x, SIDEBAR_WIDTH + 450.0);
+        assert_eq!(pane_pixels(&a), (450.0 - HANDLE_WIDTH, 900.0 - 36.0 - STATUS_HEIGHT - STRIP_HEIGHT));
+        // A press in the panel stays its own; one on the page leaves it.
+        assert!(!press_leaves_panel(&a, SIDEBAR_WIDTH + 10.0, 300.0));
+        assert!(press_leaves_panel(&a, SIDEBAR_WIDTH + 460.0, 300.0));
+    }
+
+    #[test]
+    fn docked_left_the_panes_stack_in_one_column() {
+        assert_eq!(Layout::Grid.grid(Dock::Left), (1, 4));
+        assert_eq!(Layout::Columns.grid(Dock::Left), (1, 2));
     }
 
     #[test]
@@ -1047,7 +1046,10 @@ mod tests {
     #[test]
     fn an_unknown_dock_is_bottom() {
         assert_eq!(Dock::from_name("right"), Dock::Right);
-        assert_eq!(Dock::from_name("left"), Dock::Bottom);
+        assert_eq!(Dock::from_name("left"), Dock::Left);
+        assert_eq!(Dock::from_name("top"), Dock::Bottom);
+        assert_eq!(Dock::from_name(Dock::Left.name()), Dock::Left);
+        assert_eq!(Dock::from_name(Dock::Bottom.name()), Dock::Bottom);
         assert_eq!(Dock::from_name(Dock::Right.name()), Dock::Right);
     }
 
