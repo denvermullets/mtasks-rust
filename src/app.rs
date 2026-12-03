@@ -9457,7 +9457,7 @@ impl App {
         let content: Element<'_, Message> = match &self.modal {
             Modal::DisplayOptions => {
                 let panel = display_panel::display_view(self.board_display(), self.save_view_block_reason());
-                iced::widget::stack![base, display_panel::popover(panel)].into()
+                modal_over(base, display_panel::popover(panel)).into()
             }
             Modal::FilterPanel => {
                 let panel = display_panel::filter_view(
@@ -9474,20 +9474,20 @@ impl App {
                         offer_unassigned: self.open_view.is_none(),
                     },
                 );
-                iced::widget::stack![base, display_panel::popover(panel)].into()
+                modal_over(base, display_panel::popover(panel)).into()
             }
             // Full pages in the main pane (see `form_page_view`), not overlays.
             Modal::IssueForm | Modal::ProjectForm | Modal::RecurringForm => base,
             Modal::Labels => {
                 if let Some(ref form) = self.label_form {
                     let modal = labels_view::modal_view(form, &self.labels);
-                    iced::widget::stack![base, modal].into()
+                    modal_over(base, modal).into()
                 } else {
                     base
                 }
             }
             Modal::CsvImport => match self.csv_import {
-                Some(ref state) => iced::widget::stack![base, csv_import::view(state)].into(),
+                Some(ref state) => modal_over(base, csv_import::view(state)).into(),
                 None => base,
             },
             Modal::DeleteConfirm(issue_id) => {
@@ -9499,7 +9499,7 @@ impl App {
                     .unwrap_or("this issue");
 
                 let confirm = delete_confirm_modal(issue_title);
-                iced::widget::stack![base, confirm].into()
+                modal_over(base, confirm).into()
             }
             Modal::QuitConfirm => {
                 let pending = self.updater.view().ready.map(|r| r.version);
@@ -9511,7 +9511,7 @@ impl App {
                     "Quit",
                     Message::QuitConfirmed,
                 );
-                iced::widget::stack![base, confirm].into()
+                modal_over(base, confirm).into()
             }
             Modal::RestartConfirm(version) => {
                 let confirm = crate::views::terminal_panel::confirm_modal_with(
@@ -9522,7 +9522,7 @@ impl App {
                     "Not now",
                     Message::CloseModal,
                 );
-                iced::widget::stack![base, confirm].into()
+                modal_over(base, confirm).into()
             }
             Modal::TabCloseConfirm(key) => {
                 let names = self.terminals.busy_names(*key);
@@ -9539,7 +9539,7 @@ impl App {
                     "Close",
                     Message::Tab(TabMessage::CloseConfirmed(*key)),
                 );
-                iced::widget::stack![base, confirm].into()
+                modal_over(base, confirm).into()
             }
             Modal::TerminalCloseConfirm(id) => {
                 let name = self.terminals.name_of(*id).unwrap_or_else(|| "this Terminal".into());
@@ -9549,7 +9549,7 @@ impl App {
                     "Close",
                     Message::Terminal(crate::terminal::TerminalMessage::CloseConfirmed(*id)),
                 );
-                iced::widget::stack![base, confirm].into()
+                modal_over(base, confirm).into()
             }
             Modal::UpdatePopover => match self.updater.view().ready {
                 Some(ready) => {
@@ -9563,7 +9563,7 @@ impl App {
                         on_image: None,
                     };
                     let pop = crate::views::update_chip::popover(&ready, self.updater.installed(), &ctx);
-                    iced::widget::stack![base, pop].into()
+                    modal_over(base, pop).into()
                 }
                 None => base,
             },
@@ -9577,7 +9577,7 @@ impl App {
                     pending_paths: None,
                     on_image: None,
                 };
-                iced::widget::stack![base, crate::views::whats_new::view(&ctx)].into()
+                modal_over(base, crate::views::whats_new::view(&ctx)).into()
             }
             Modal::Settings => {
                 if let Some(ref form) = self.settings_form {
@@ -9600,12 +9600,12 @@ impl App {
                         },
                         &ctx,
                     );
-                    iced::widget::stack![base, modal].into()
+                    modal_over(base, modal).into()
                 } else {
                     base
                 }
             }
-            Modal::NewDashboard => iced::widget::stack![
+            Modal::NewDashboard => modal_over(
                 base,
                 dashboard_form_modal(
                     "New dashboard",
@@ -9613,9 +9613,9 @@ impl App {
                     Message::NewDashboardSubmit,
                     &self.dashboard_form
                 )
-            ]
+            )
             .into(),
-            Modal::EditDashboard => iced::widget::stack![
+            Modal::EditDashboard => modal_over(
                 base,
                 dashboard_form_modal(
                     "Edit dashboard",
@@ -9623,9 +9623,9 @@ impl App {
                     Message::EditDashboardSubmit,
                     &self.dashboard_form
                 )
-            ]
+            )
             .into(),
-            Modal::NewGroup => iced::widget::stack![
+            Modal::NewGroup => modal_over(
                 base,
                 crate::views::group_form::modal(
                     &self.group_form.draft,
@@ -9635,9 +9635,9 @@ impl App {
                     self.group_form.error,
                     false
                 )
-            ]
+            )
             .into(),
-            Modal::EditGroup(_) => iced::widget::stack![
+            Modal::EditGroup(_) => modal_over(
                 base,
                 crate::views::group_form::modal(
                     &self.group_form.draft,
@@ -9647,17 +9647,17 @@ impl App {
                     self.group_form.error,
                     true
                 )
-            ]
+            )
             .into(),
-            Modal::SaveView => iced::widget::stack![
+            Modal::SaveView => modal_over(
                 base,
                 save_view_modal("Save view", &self.save_view_name, self.save_view_error)
-            ]
+            )
             .into(),
-            Modal::RenameSavedView(_) => iced::widget::stack![
+            Modal::RenameSavedView(_) => modal_over(
                 base,
                 save_view_modal("Rename view", &self.save_view_name, self.save_view_error)
-            ]
+            )
             .into(),
             Modal::DeleteDashboardConfirm(id) => {
                 let name = self
@@ -9669,10 +9669,10 @@ impl App {
                 let body = format!(
                     "Delete the dashboard \"{name}\" and its groups? Issues are not affected."
                 );
-                iced::widget::stack![
+                modal_over(
                     base,
                     delete_modal("Delete Dashboard?", body, Message::DeleteDashboardConfirmed)
-                ]
+                )
                 .into()
             }
             Modal::DeleteDashboardGroupConfirm(id) => {
@@ -9683,10 +9683,10 @@ impl App {
                     .map(|c| c.group.name.clone())
                     .unwrap_or_default();
                 let body = format!("Delete the group \"{name}\"? Issues are not affected.");
-                iced::widget::stack![
+                modal_over(
                     base,
                     delete_modal("Delete Group?", body, Message::DeleteDashboardGroupConfirmed)
-                ]
+                )
                 .into()
             }
             Modal::DeleteSavedViewConfirm(view_id) => {
@@ -9698,10 +9698,10 @@ impl App {
                     .map(|v| v.name.clone())
                     .unwrap_or_default();
                 let body = format!("Delete the view \"{name}\"? Issues are not affected.");
-                iced::widget::stack![
+                modal_over(
                     base,
                     delete_modal("Delete View?", body, Message::DeleteSavedViewConfirmed)
-                ]
+                )
                 .into()
             }
             Modal::DeleteLabelConfirm(label_id) => {
@@ -9712,7 +9712,7 @@ impl App {
                     .map(|l| l.name)
                     .unwrap_or_default();
                 let count = queries::label_issue_count(&conn, label_id).unwrap_or(0);
-                iced::widget::stack![base, delete_label_confirm_modal(name, count)].into()
+                modal_over(base, delete_label_confirm_modal(name, count)).into()
             }
             Modal::DeleteRecurringConfirm(id) => {
                 let title = self
@@ -9725,18 +9725,18 @@ impl App {
                     "Delete the recurring issue \"{title}\"? It will stop creating issues; \
                      issues it already created are kept."
                 );
-                iced::widget::stack![
+                modal_over(
                     base,
                     delete_modal("Delete Recurring Issue?", body, Message::DeleteRecurringConfirmed)
-                ]
+                )
                 .into()
             }
             Modal::DeleteCommentConfirm(comment_id) => {
                 let replies = queries::comment_reply_count(&self.db(), comment_id).unwrap_or(0);
-                iced::widget::stack![base, delete_comment_confirm_modal(replies)].into()
+                modal_over(base, delete_comment_confirm_modal(replies)).into()
             }
             Modal::Lightbox(state) => {
-                iced::widget::stack![base, crate::views::lightbox::view(state, &self.images)].into()
+                modal_over(base, crate::views::lightbox::view(state, &self.images)).into()
             }
             Modal::DeleteAttachmentConfirm(id) => {
                 let name = crate::db::attachments::get(&self.db(), id)
@@ -9745,10 +9745,10 @@ impl App {
                     .map(|a| a.filename)
                     .unwrap_or_default();
                 let body = format!("Delete the attachment \"{name}\"? This can't be undone.");
-                iced::widget::stack![
+                modal_over(
                     base,
                     delete_modal("Delete Attachment?", body, Message::DeleteAttachmentConfirmed)
-                ]
+                )
                 .into()
             }
             Modal::IssuePicker => match (&self.issue_picker, &self.issue_detail) {
@@ -9777,7 +9777,7 @@ impl App {
                     }
                     let modal =
                         issue_picker::view(picker, &self.issues, self.selected_team(), &excluded);
-                    iced::widget::stack![base, modal].into()
+                    modal_over(base, modal).into()
                 }
                 _ => base,
             },
@@ -9785,7 +9785,7 @@ impl App {
             Modal::PropertyPicker(state) if state.in_sidebar => base,
             Modal::PropertyPicker(state) => {
                 let window = iced::Size::new(self.window_width, self.window_height);
-                iced::widget::stack![base, property_picker::view(state, window)].into()
+                modal_over(base, property_picker::view(state, window)).into()
             }
             Modal::MoveTeam(issue_id) => {
                 let source = self
@@ -9794,22 +9794,22 @@ impl App {
                     .find(|i| i.id == *issue_id)
                     .map(|i| i.team_id.as_str());
                 let targets = team_picker::move_targets(&self.teams, source.unwrap_or_default());
-                iced::widget::stack![base, team_picker::view(&targets)].into()
+                modal_over(base, team_picker::view(&targets)).into()
             }
             Modal::RoadmapAdd(commitment) => {
                 let modal =
                     roadmap_view::add_modal_view(*commitment, &self.projects, self.selected_team());
-                iced::widget::stack![base, modal].into()
+                modal_over(base, modal).into()
             }
             Modal::TeamMembers(team_id) => match self.teams.iter().find(|t| t.id == *team_id) {
                 Some(team) => {
                     let modal = team_members::modal_view(team, &self.team_members);
-                    iced::widget::stack![base, modal].into()
+                    modal_over(base, modal).into()
                 }
                 None => base,
             },
             Modal::CommandPalette(palette) => {
-                iced::widget::stack![base, command_palette::view(palette)].into()
+                modal_over(base, command_palette::view(palette)).into()
             }
             Modal::None => base,
         };
@@ -10189,6 +10189,13 @@ fn save_view_modal<'a>(title: &'a str, name: &'a str, error: Option<&'static str
 
     crate::views::util::modal_backdrop(modal)
         .into()
+}
+
+/// `layer` stacked over `base` as a modal: `opaque` captures clicks over the
+/// layer and makes the stack hide the cursor from `base`, so nothing behind a
+/// modal gets clicks, hover or scroll.
+fn modal_over<'a>(base: Element<'a, Message>, layer: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    iced::widget::stack![base, iced::widget::opaque(layer)].into()
 }
 
 fn delete_modal<'a>(title: &'a str, body: String, confirm: Message) -> Element<'a, Message> {
