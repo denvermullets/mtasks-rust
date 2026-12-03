@@ -4412,6 +4412,11 @@ impl App {
         self.terminals.arrangement(self.panel_scope().as_ref()).sidebar.w
     }
 
+    /// The Tab bar's (shared window width, left x): see `tab_bar::tab_span`.
+    pub(crate) fn tab_span(&self) -> (f32, f32) {
+        tab_bar::tab_span(self.config.sidebar_side, self.drawn_sidebar_width(), self.window_width)
+    }
+
     fn save_config_change(&mut self, new_cfg: Config) {
         let saved = config::save(&new_cfg);
         self.config = new_cfg;
@@ -7413,10 +7418,14 @@ impl App {
             }
 
             Message::SidebarDragMove(x) => {
-                // The sidebar starts at the window's left edge, so its width
-                // is where the pointer is.
+                // A left sidebar starts at the window's left edge, so its
+                // width is where the pointer is; a right one, what's left of it.
                 if self.sidebar_drag {
-                    self.config.sidebar_width = Some(team_list::sidebar_width(Some(x)));
+                    let width = match self.config.sidebar_side {
+                        crate::window_arrangement::SidebarSide::Left => x,
+                        crate::window_arrangement::SidebarSide::Right => self.window_width - x,
+                    };
+                    self.config.sidebar_width = Some(team_list::sidebar_width(Some(width)));
                     self.terminals.set_sidebar_width(self.sidebar_width());
                 }
             }
@@ -9461,10 +9470,12 @@ impl App {
             .spacing(GUTTER)
             .width(Length::Fill)
             .height(Length::Fill);
-        // Left of the panels, the sidebar's resize handle is the gap.
-        let left_gap = if self.drawn_sidebar_width() > 0.0 { 0.0 } else { GUTTER };
+        // Beside the sidebar, its resize handle is the gap.
+        let sidebar_right = self.config.sidebar_side == crate::window_arrangement::SidebarSide::Right;
+        let sidebar_gap = if self.drawn_sidebar_width() > 0.0 { 0.0 } else { GUTTER };
+        let (left_gap, right_gap) = if sidebar_right { (GUTTER, sidebar_gap) } else { (sidebar_gap, GUTTER) };
         let panels = container(panels)
-            .padding(iced::Padding { top: 0.0, right: GUTTER, bottom: 0.0, left: left_gap })
+            .padding(iced::Padding { top: 0.0, right: right_gap, bottom: 0.0, left: left_gap })
             .width(Length::Fill)
             .height(Length::Fill);
 
@@ -9475,6 +9486,7 @@ impl App {
                 &self.tab_open_counts(),
                 &self.tab_unread(),
                 self.window_width,
+                self.config.sidebar_side,
                 self.drawn_sidebar_width(),
                 self.notif_unread_count > 0,
                 self.tab_drag.as_ref().filter(|d| d.moved).map(|d| d.index),
@@ -9487,18 +9499,21 @@ impl App {
 
         let sidebar_w = self.drawn_sidebar_width();
         // The sidebar sits straight on the window background, no fill of its own.
-        let layout = row![]
-            .push((sidebar_w > 0.0).then(|| {
-                container(row![
-                    container(sidebar_column).width(Length::Fill).height(Length::Fill),
-                    team_list::resize_handle(),
-                ])
+        let sidebar = (sidebar_w > 0.0).then(|| {
+            // The resize handle sits on the edge facing the page.
+            let body = container(sidebar_column).width(Length::Fill).height(Length::Fill);
+            let handle = team_list::resize_handle();
+            container(if sidebar_right { row![handle, body] } else { row![body, handle] })
                 .width(Length::Fixed(sidebar_w))
                 .height(Length::Fill)
-            }))
-            .push(main_content)
-            .width(Length::Fill)
-            .height(Length::Fill);
+        });
+        let layout = if sidebar_right {
+            row![].push(main_content).push(sidebar)
+        } else {
+            row![].push(sidebar).push(main_content)
+        }
+        .width(Length::Fill)
+        .height(Length::Fill);
 
         let base: Element<'_, Message> = container(layout)
             .width(Length::Fill)

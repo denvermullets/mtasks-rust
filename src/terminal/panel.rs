@@ -10,7 +10,7 @@ pub const MIN_HEIGHT: f32 = 120.0;
 pub const MAIN_MIN: f32 = 200.0;
 /// Height of the strip above the panes.
 pub const STRIP_HEIGHT: f32 = 28.0;
-/// Width of the left sidebar while expanded, which the panel doesn't cover.
+/// Default width of the sidebar while expanded, which the panel doesn't cover.
 /// Collapsed (Cmd+B) it takes no width.
 pub const SIDEBAR_WIDTH: f32 = 220.0;
 
@@ -554,7 +554,7 @@ pub fn press_leaves_panel(a: &Arrangement, x: f32, y: f32) -> bool {
 
 /// Pixels available to the whole panel body (every pane): the panel less its
 /// strip and, along the page, the sash that leads a side panel or the gutters
-/// around a bottom one (a collapsed sidebar leaves the left one to the panel).
+/// around a bottom one (a collapsed sidebar leaves its side's gutter to the panel).
 pub fn pane_pixels(a: &Arrangement) -> (f32, f32) {
     let Some(panel) = a.panel else { return (0.0, 0.0) };
     let gutter = crate::views::panel_card::GUTTER;
@@ -833,6 +833,21 @@ mod tests {
         assert_eq!(body(right), (450.0 - HANDLE_WIDTH, 900.0 - 36.0 - STATUS_HEIGHT - STRIP_HEIGHT));
         right.panel_shown = false;
         assert_eq!(body(right), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_right_sidebar_leaves_the_same_body_as_a_left_one() {
+        let body = |side, dock, collapsed_w: f32| {
+            let mut i = window(1220.0, 900.0, collapsed_w, dock);
+            i.sidebar_side = side;
+            i.side_width = Some(450.0);
+            pane_pixels(&arrange(&i))
+        };
+        for dock in [ArrangedDock::Bottom, ArrangedDock::Left, ArrangedDock::Right] {
+            for w in [SIDEBAR_WIDTH, 0.0] {
+                assert_eq!(body(SidebarSide::Left, dock, w), body(SidebarSide::Right, dock, w), "{dock:?} {w}");
+            }
+        }
     }
 
     fn ids() -> (TerminalId, TerminalId, TerminalId) {
