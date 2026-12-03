@@ -50,17 +50,19 @@ impl CommentDraft {
 
 /// The page an open issue was opened from, which Back returns to. One level
 /// per Tab, no history: issue A to issue B keeps the page, not A. A team
-/// Tab's issue has no origin (Back is the breadcrumb, as before), and a
-/// project Tab's Back always goes to the project, its root.
+/// Tab's issue has no origin (Back is the breadcrumb, as before).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DetailFrom {
     pub my_issues: bool,
     pub inbox: bool,
     /// The Dashboard's local id.
     pub dashboard: Option<String>,
-    /// The team-level page (Board, Roadmap, ...) a team Tab's issue was
-    /// opened from. Never an issue page.
+    /// The team-level page (Board, Roadmap, a project, ...) a team Tab's issue
+    /// was opened from. Never an issue page.
     pub page: Option<View>,
+    /// The team `page` belongs to. Navigation stays in the Tab, so an issue
+    /// from another team moves the Tab onto that team; Back goes home first.
+    pub page_team: Option<String>,
 }
 
 /// Where Back from a dependency map goes when the map was opened from a
@@ -100,10 +102,9 @@ pub enum Back {
     MyIssues,
     Inbox,
     Dashboard(String),
-    /// The Tab's root page: the project, in a project Tab.
-    TabRoot,
-    /// The page a team Tab's issue was opened from.
-    Page(View),
+    /// The page a team Tab's issue was opened from, and the team that page
+    /// belongs to (`None` when it wasn't recorded: stay on the current team).
+    Page(View, Option<String>),
 }
 
 /// The one level of Back for an open issue in the Tab `key`, or `None` when
@@ -117,13 +118,11 @@ pub fn back_target(key: &TabKey, from: &DetailFrom) -> Option<Back> {
         Some(Back::Inbox)
     } else if let Some(id) = &from.dashboard {
         Some(Back::Dashboard(id.clone()))
-    } else if matches!(key, TabKey::Project(_)) {
-        Some(Back::TabRoot)
     } else if matches!(key, TabKey::Team(_)) {
         from.page
             .clone()
             .filter(|v| !matches!(v, View::IssueDetail(_)))
-            .map(Back::Page)
+            .map(|view| Back::Page(view, from.page_team.clone()))
     } else {
         None
     }
@@ -191,23 +190,17 @@ impl ParkedTab {
     }
 }
 
-/// The Terminal strip the Tab `key` shows (ADR 0003). A project Tab shows its
-/// project's, on every page (an issue opened in it included); its team is
-/// `project_team`. A team Tab shows the team's own, or a project's while that
-/// project's page (`viewed_project`) is open in it. A cross-team Tab shows
-/// none, whatever page it is on: an issue opened there from another team
-/// switches the selected team, and must not bring that team's panel.
-pub fn panel_scope(
-    key: &TabKey,
-    project_team: Option<&str>,
-    viewed_project: Option<&str>,
-) -> Option<Scope> {
+/// The Terminal strip the Tab `key` shows (ADR 0003). A team Tab shows the
+/// team's own, or a project's while that project's page (`viewed_project`) is
+/// open in it. A cross-team Tab shows none, whatever page it is on: an issue
+/// opened there from another team switches the selected team, and must not
+/// bring that team's panel. JRST-562 replaces this with per-Tab Terminals.
+pub fn panel_scope(key: &TabKey, viewed_project: Option<&str>) -> Option<Scope> {
     match key {
         TabKey::Team(id) => Some(match viewed_project {
             Some(p) => Scope::project(id.as_str(), p),
             None => Scope::team(id.as_str()),
         }),
-        TabKey::Project(p) => project_team.map(|t| Scope::project(t, p.as_str())),
         TabKey::MyIssues | TabKey::Inbox | TabKey::Dashboard(_) => None,
     }
 }
@@ -343,8 +336,9 @@ pub enum Switch {
     Moved { from: Tab, to: Tab },
 }
 
-/// Focus the first Tab on `to`, opening one if none is. Navigation still
-/// opens or focuses this way until it stays in the active Tab (JRST-560).
+/// Focus the first Tab on `to`, opening one if none is. Navigation no longer
+/// does this (it stays in the active Tab, see `follow_key`); only revealing a
+/// Terminal's Tab still does, until JRST-562 gives Terminals a Tab.
 pub fn focus_key(set: &mut TabSet, to: TabKey) -> Switch {
     let from = set.active().clone();
     if from.key == to {
@@ -360,21 +354,35 @@ pub fn focus_team(set: &mut TabSet, team_id: &str) -> Switch {
 }
 
 /// The view a Tab parks under `key`. An open issue parks as itself in any
-/// Tab (a cross-team Tab keeps it as the Tab's page, ADR 0001). A team Tab's
-/// project detail parks as the Board; a project or cross-team Tab's other
-/// views park as that Tab's own page.
+/// Tab (a cross-team Tab keeps it as the Tab's page, ADR 0001). A team Tab
+/// parks whatever page it is on, a project's included; a cross-team Tab has
+/// one page of its own and parks that.
 pub fn parked_view(key: &TabKey, view: View) -> View {
     match (key, view) {
         (_, view) if view.issue_id().is_some() => view,
-        // Like ProjectDetail: a team Tab parks the Board, a project Tab keeps
-        // the map as its page.
-        (TabKey::Team(_), view) if view.project_id().is_some() => View::Board,
-        (TabKey::Project(_), view @ View::ProjectDependencyMap { .. }) => view,
         (TabKey::Team(_), other) => other,
-        // Project and cross-team Tabs have one page of their own. Whatever
-        // else the live view is parks as that page.
         (key, _) => root_view(key),
     }
+}
+
+/// The key the active Tab should have after navigation, or `None` when it
+/// already has it (ADR 0004: navigation stays in the Tab, and the Tab follows
+/// where it went). A cross-team page is its own key. An issue (or its map)
+/// opened from a cross-team page leaves the Tab where it is (`cross_origin`:
+/// the detail remembers a My Issues / Inbox / Dashboard origin). Anything
+/// else is a page of the selected team.
+pub fn follow_key(
+    active: &TabKey,
+    view: &View,
+    cross_origin: bool,
+    selected_team: Option<&str>,
+) -> Option<TabKey> {
+    let wanted = match cross_team_key(view) {
+        Some(key) => key,
+        None if active.is_cross_team() && cross_origin => return None,
+        None => TabKey::Team(selected_team?.to_string()),
+    };
+    (wanted != *active).then_some(wanted)
 }
 
 /// The view to restore for a parked Tab: an issue deleted while the Tab was
@@ -388,9 +396,9 @@ pub fn resolve_parked(
 ) -> (View, bool) {
     // `exists` answers for an issue id or a project id (a project map). Only
     // a project's detail is left to the caller, which has its own fallback.
-    let gone = match (&view, view.issue_id(), view.project_id()) {
-        (_, Some(id), _) => !exists(id),
-        (View::ProjectDependencyMap { .. }, _, Some(id)) => !exists(id),
+    let gone = match (view.issue_id(), view.project_id()) {
+        (Some(id), _) => !exists(id),
+        (_, Some(id)) => !exists(id),
         _ => false,
     };
     if gone {
@@ -400,28 +408,23 @@ pub fn resolve_parked(
     }
 }
 
-/// The text a Tab shows in the bar. A team reads "IDENT Name"; a project
-/// reads "Name · IDENT" with its team's identifier last, so a team and a
-/// project with similar names differ at a glance; a page is its name.
-/// Lookups return `(identifier, name)` for a team, `(name, team id)` for a
-/// project and the name for a Dashboard; a missing row gives a plain kind
-/// word, never an empty label.
+/// The text a Tab shows in the bar. A team reads "IDENT Name"; a Tab on a
+/// project (`project` is the project's name) reads "Name · IDENT" with its
+/// team's identifier last, so a team and a project with similar names differ
+/// at a glance; a page is its name. Lookups return `(identifier, name)` for a
+/// team and the name for a Dashboard; a missing row gives a plain kind word,
+/// never an empty label.
 pub fn label(
     key: &TabKey,
+    project: Option<&str>,
     team: impl Fn(&str) -> Option<(String, String)>,
-    project: impl Fn(&str) -> Option<(String, String)>,
     dashboard: impl Fn(&str) -> Option<String>,
 ) -> String {
     match key {
-        TabKey::Team(id) => team(id)
-            .map(|(identifier, name)| format!("{identifier} {name}"))
-            .unwrap_or_else(|| "Team".to_string()),
-        TabKey::Project(id) => match project(id) {
-            Some((name, team_id)) => match team(&team_id) {
-                Some((identifier, _)) => format!("{name} \u{b7} {identifier}"),
-                None => name,
-            },
-            None => "Project".to_string(),
+        TabKey::Team(id) => match (team(id), project) {
+            (Some((identifier, _)), Some(name)) => format!("{name} \u{b7} {identifier}"),
+            (Some((identifier, name)), None) => format!("{identifier} {name}"),
+            (None, _) => "Team".to_string(),
         },
         TabKey::MyIssues => "My Issues".to_string(),
         TabKey::Inbox => "Inbox".to_string(),
@@ -444,7 +447,6 @@ pub fn cross_team_key(view: &View) -> Option<TabKey> {
 pub fn root_view(key: &TabKey) -> View {
     match key {
         TabKey::Team(_) => View::Board,
-        TabKey::Project(id) => View::ProjectDetail(id.clone()),
         TabKey::MyIssues => View::MyIssues,
         TabKey::Inbox => View::Inbox,
         TabKey::Dashboard(id) => View::Dashboard(id.clone()),
@@ -452,14 +454,17 @@ pub fn root_view(key: &TabKey) -> View {
 }
 
 /// The page to store for a Tab so a relaunch can return to it: a team-level
-/// page, or the Tab's open Saved view on its board. An issue or project
-/// detail, and every page of a project or cross-team Tab, is the root (a
-/// team's Board, or the project or page itself).
+/// page, the project the Tab is on, or the Tab's open Saved view on its
+/// board. An open issue is the Board, and every page of a cross-team Tab is
+/// the root (the page itself).
 pub fn stored_page(key: &TabKey, view: &View, open_view: Option<&OpenView>) -> Page {
     if !matches!(key, TabKey::Team(_)) {
         return Page::Root;
     }
     match view {
+        View::ProjectDetail(id) | View::ProjectDependencyMap { project_id: id, .. } => {
+            Page::Project(id.clone())
+        }
         View::Board => open_view.map_or(Page::Board, |v| Page::SavedView(v.view_id.clone())),
         View::ProjectList => Page::Projects,
         View::Roadmap => Page::Roadmap,
@@ -478,8 +483,7 @@ pub fn page_view(key: &TabKey, page: &Page) -> View {
         Page::Projects => View::ProjectList,
         Page::Roadmap => View::Roadmap,
         Page::Recurring => View::RecurringIssues,
-        // Stored once a team-level Tab can be on a project (JRST-560); nothing
-        // writes it yet. The caller falls back if the project is gone.
+        // The caller falls back to the Board if the project is gone.
         Page::Project(id) => View::ProjectDetail(id.clone()),
         Page::Root | Page::Board | Page::SavedView(_) => View::Board,
     }
@@ -625,10 +629,10 @@ mod tests {
         let mut b = ParkedTab::new(View::Board, Some("b".into()));
         b.panel = Some(StoredPanel { height: Some(400.0), ..stored("columns", "kb") });
         parked.save(tid(&team("a")), a);
-        parked.save(tid(&TabKey::Project("p".into())), proj);
+        parked.save(tid(&team("p")), proj);
         parked.save(tid(&team("b")), b);
         let a = parked.take(tid(&team("a"))).unwrap().panel.unwrap();
-        let proj = parked.take(tid(&TabKey::Project("p".into()))).unwrap().panel.unwrap();
+        let proj = parked.take(tid(&team("p"))).unwrap().panel.unwrap();
         let b = parked.take(tid(&team("b"))).unwrap().panel.unwrap();
         assert_eq!((a.layout.as_str(), proj.layout.as_str(), b.layout.as_str()), ("grid", "single", "columns"));
         assert_eq!(a.panes[0], proj.panes[0], "one Terminal in two Tabs");
@@ -649,23 +653,16 @@ mod tests {
 
     #[test]
     fn only_team_and_project_tabs_show_a_panel() {
-        assert_eq!(panel_scope(&team("a"), None, None), Some(Scope::team("a")));
+        assert_eq!(panel_scope(&team("a"), None), Some(Scope::team("a")));
         // Even with another team's issue open in the Tab.
         for key in [TabKey::MyIssues, TabKey::Inbox, TabKey::Dashboard("d".into())] {
-            assert_eq!(panel_scope(&key, Some("other"), None), None);
+            assert_eq!(panel_scope(&key, None), None);
         }
     }
 
     #[test]
-    fn a_project_tab_shows_its_projects_strip_on_every_page() {
-        let p = TabKey::Project("p".into());
-        assert_eq!(panel_scope(&p, Some("a"), None), Some(Scope::project("a", "p")));
-        assert_eq!(panel_scope(&p, Some("a"), Some("p")), Some(Scope::project("a", "p")));
-    }
-
-    #[test]
     fn a_team_tab_shows_a_projects_strip_while_that_project_is_open() {
-        assert_eq!(panel_scope(&team("a"), None, Some("p")), Some(Scope::project("a", "p")));
+        assert_eq!(panel_scope(&team("a"), Some("p")), Some(Scope::project("a", "p")));
     }
 
     #[test]
@@ -673,7 +670,7 @@ mod tests {
         let has = |id: &str| id == "a";
         assert!(keeps_removed_team(&team("a"), has));
         assert!(!keeps_removed_team(&team("b"), has));
-        assert!(!keeps_removed_team(&TabKey::Project("a".into()), has));
+
         assert!(!keeps_removed_team(&TabKey::Dashboard("a".into()), has));
     }
 
@@ -681,7 +678,7 @@ mod tests {
     fn two_tabs_with_different_layouts_survive_store_and_launch() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::db::migrations::run(&conn).unwrap();
-        let project = TabKey::Project("p".into());
+        let project = team("p");
         let mut set = TabSet::new(team("a"));
         set.open(project.clone());
         set.open(TabKey::Inbox);
@@ -708,17 +705,17 @@ mod tests {
 
     #[test]
     fn launch_gives_each_open_team_or_project_tab_its_own_panel() {
-        let open = [tab(team("a")), tab(TabKey::Project("p".into())), tab(TabKey::MyIssues)];
+        let open = [tab(team("a")), tab(team("p")), tab(TabKey::MyIssues)];
         let rows = vec![
             (Some(tid(&team("a"))), stored("grid", "k1")),
-            (Some(tid(&TabKey::Project("p".into()))), stored("columns", "k2")),
+            (Some(tid(&team("p"))), stored("columns", "k2")),
             (Some(tid(&team("gone"))), stored("single", "k3")),
             (Some(tid(&TabKey::MyIssues)), stored("single", "k4")),
         ];
         let got = launch_panels(rows, &open, &open[0]);
         assert_eq!(got.len(), 2);
         assert_eq!(got[&tid(&team("a"))].layout, "grid");
-        assert_eq!(got[&tid(&TabKey::Project("p".into()))].layout, "columns");
+        assert_eq!(got[&tid(&team("p"))].layout, "columns");
     }
 
     #[test]
@@ -740,7 +737,7 @@ mod tests {
     #[test]
     fn an_open_issue_parks_as_itself_in_every_tab() {
         let detail = View::IssueDetail("i".into());
-        let project = TabKey::Project("p".into());
+        let project = team("p");
         assert_eq!(parked_view(&team("a"), detail.clone()), detail);
         assert_eq!(parked_view(&project, detail.clone()), detail);
         assert_eq!(parked_view(&TabKey::MyIssues, detail.clone()), detail);
@@ -754,10 +751,10 @@ mod tests {
         let none = |_: &str| false;
         let all = |_: &str| true;
         assert_eq!(resolve_parked(&team("a"), gone.clone(), none), (View::Board, true));
-        assert_eq!(
-            resolve_parked(&TabKey::Project("p".into()), gone.clone(), none),
-            (View::ProjectDetail("p".into()), true)
-        );
+        // A project deleted while its Tab was parked: the Tab goes to its root.
+        let project = View::ProjectDetail("p".into());
+        assert_eq!(resolve_parked(&team("a"), project.clone(), none), (View::Board, true));
+        assert_eq!(resolve_parked(&team("a"), project.clone(), all), (project, false));
         assert_eq!(resolve_parked(&TabKey::MyIssues, gone.clone(), none), (View::MyIssues, true));
         assert_eq!(resolve_parked(&TabKey::Inbox, gone.clone(), none), (View::Inbox, true));
         assert_eq!(
@@ -794,17 +791,17 @@ mod tests {
             back_target(&TabKey::Dashboard("d".into()), &dash),
             Some(Back::Dashboard("d".into()))
         );
-        assert_eq!(back_target(&TabKey::Project("p".into()), &none), Some(Back::TabRoot));
+
         assert_eq!(back_target(&team("a"), &none), None);
         let from_roadmap = DetailFrom { page: Some(View::Roadmap), ..none };
-        assert_eq!(back_target(&team("a"), &from_roadmap), Some(Back::Page(View::Roadmap)));
+        assert_eq!(back_target(&team("a"), &from_roadmap), Some(Back::Page(View::Roadmap, None)));
     }
 
     #[test]
     fn a_team_tab_goes_back_to_the_page_not_to_issue_a() {
         // The origin is a page, never an issue: opening B from A keeps it.
         let from = DetailFrom { page: Some(View::Board), ..DetailFrom::default() };
-        assert_eq!(back_target(&team("a"), &from), Some(Back::Page(View::Board)));
+        assert_eq!(back_target(&team("a"), &from), Some(Back::Page(View::Board, None)));
         let bad = DetailFrom { page: Some(View::IssueDetail("a".into())), ..DetailFrom::default() };
         assert_eq!(back_target(&team("a"), &bad), None);
     }
@@ -845,7 +842,7 @@ mod tests {
 
     #[test]
     fn other_views_park_as_their_tabs_page() {
-        let project = TabKey::Project("p".into());
+        let project = team("p");
         assert_eq!(parked_view(&team("a"), View::ProjectDetail("p".into())), View::Board);
         // Team-level pages and a project Tab's own page park as they are.
         assert_eq!(parked_view(&team("a"), View::RecurringIssues), View::RecurringIssues);
@@ -879,11 +876,20 @@ mod tests {
         }
     }
 
+    fn label_on(project: &str, key: &TabKey) -> String {
+        label(
+            key,
+            Some(project),
+            |id| (id == "t").then(|| ("JAIT".to_string(), "Desktop".to_string())),
+            |id| (id == "d").then(|| "Weekly".to_string()),
+        )
+    }
+
     fn label_of(key: &TabKey) -> String {
         label(
             key,
+            None,
             |id| (id == "t").then(|| ("JAIT".to_string(), "Desktop".to_string())),
-            |id| (id == "p").then(|| ("Desktop".to_string(), "t".to_string())),
             |id| (id == "d").then(|| "Weekly".to_string()),
         )
     }
@@ -891,7 +897,7 @@ mod tests {
     #[test]
     fn labels_say_what_each_tab_is() {
         assert_eq!(label_of(&team("t")), "JAIT Desktop");
-        assert_eq!(label_of(&TabKey::Project("p".into())), "Desktop \u{b7} JAIT");
+        assert_eq!(label_on("Desktop", &team("t")), "Desktop \u{b7} JAIT");
         assert_eq!(label_of(&TabKey::MyIssues), "My Issues");
         assert_eq!(label_of(&TabKey::Inbox), "Inbox");
         assert_eq!(label_of(&TabKey::Dashboard("d".into())), "Weekly");
@@ -899,20 +905,20 @@ mod tests {
 
     #[test]
     fn a_team_and_a_project_with_similar_names_get_different_labels() {
-        assert_ne!(label_of(&team("t")), label_of(&TabKey::Project("p".into())));
+        assert_ne!(label_of(&team("t")), label_on("Desktop", &team("t")));
     }
 
     #[test]
     fn a_missing_row_still_gets_a_label() {
         assert_eq!(label_of(&team("gone")), "Team");
-        assert_eq!(label_of(&TabKey::Project("gone".into())), "Project");
+        assert_eq!(label_on("Desktop", &team("gone")), "Team");
         assert_eq!(label_of(&TabKey::Dashboard("gone".into())), "Dashboard");
     }
 
     #[test]
     fn focus_key_opens_each_kind_once_and_reports_the_move() {
         let mut set = TabSet::new(team("a"));
-        for key in [TabKey::Project("p".into()), TabKey::MyIssues, TabKey::Inbox, TabKey::Dashboard("d".into())] {
+        for key in [team("p"), TabKey::MyIssues, TabKey::Inbox, TabKey::Dashboard("d".into())] {
             let from = set.active().clone();
             let Switch::Moved { from: got_from, to } = focus_key(&mut set, key.clone()) else { panic!() };
             assert_eq!((got_from, to.key), (from, key.clone()));
@@ -1104,7 +1110,7 @@ mod tests {
     #[test]
     fn a_draft_beats_parked_view_for_every_tab_kind() {
         let detail = View::IssueDetail("i".into());
-        for key in [team("a"), TabKey::Project("p".into()), TabKey::MyIssues, TabKey::Inbox, TabKey::Dashboard("d".into())] {
+        for key in [team("a"), team("p"), TabKey::MyIssues, TabKey::Inbox, TabKey::Dashboard("d".into())] {
             let tab = ParkedTab::new(parked_view(&key, detail.clone()), None)
                 .with_comment_draft(detail.clone(), Some(draft(detail.clone(), "x")));
             assert_eq!(tab.view, detail);
@@ -1191,10 +1197,13 @@ mod tests {
     }
 
     #[test]
-    fn an_issue_or_project_detail_in_a_team_tab_reopens_as_the_board() {
-        for view in [View::IssueDetail("i".into()), View::ProjectDetail("p".into())] {
-            assert_eq!(stored_page(&team("a"), &view, None), Page::Board);
+    fn a_project_page_is_stored_and_an_open_issue_reopens_as_the_board() {
+        for view in [View::ProjectDetail("p".into()), project_map(false)] {
+            let page = stored_page(&team("a"), &view, None);
+            assert_eq!(page, Page::Project("p".into()));
+            assert_eq!(page_view(&team("a"), &page), View::ProjectDetail("p".into()));
         }
+        assert_eq!(stored_page(&team("a"), &View::IssueDetail("i".into()), None), Page::Board);
         let open = saved_view("v1");
         assert_eq!(
             stored_page(&team("a"), &View::IssueDetail("i".into()), Some(&open)),
@@ -1203,14 +1212,43 @@ mod tests {
     }
 
     #[test]
-    fn project_and_cross_team_tabs_always_return_to_their_root() {
-        let project = TabKey::Project("p".into());
-        assert_eq!(stored_page(&project, &View::IssueDetail("i".into()), None), Page::Root);
-        assert_eq!(page_view(&project, &Page::Roadmap), View::ProjectDetail("p".into()));
+    fn cross_team_tabs_always_return_to_their_root() {
         for key in [TabKey::MyIssues, TabKey::Inbox, TabKey::Dashboard("d".into())] {
             assert_eq!(stored_page(&key, &View::Board, None), Page::Root);
             assert_eq!(page_view(&key, &Page::Board), root_view(&key));
         }
+    }
+
+    #[test]
+    fn navigation_moves_the_active_tab_to_the_page_it_reached() {
+        let project = View::ProjectDetail("p".into());
+        assert_eq!(follow_key(&team("a"), &View::Board, false, Some("a")), None);
+        assert_eq!(follow_key(&team("a"), &project, false, Some("b")), Some(team("b")));
+        assert_eq!(follow_key(&team("a"), &View::IssueDetail("i".into()), false, Some("c")), Some(team("c")));
+        // A cross-team page is its own key, from any Tab.
+        assert_eq!(follow_key(&team("a"), &View::Inbox, false, Some("a")), Some(TabKey::Inbox));
+        assert_eq!(
+            follow_key(&TabKey::Inbox, &View::Dashboard("d".into()), true, Some("a")),
+            Some(TabKey::Dashboard("d".into()))
+        );
+        // An issue opened from a cross-team page leaves the Tab on it.
+        assert_eq!(follow_key(&TabKey::MyIssues, &View::IssueDetail("i".into()), true, Some("b")), None);
+        // Leaving it for a team page moves the Tab onto the team.
+        assert_eq!(follow_key(&TabKey::MyIssues, &View::Board, false, Some("b")), Some(team("b")));
+        assert_eq!(follow_key(&team("a"), &View::Board, false, None), None);
+    }
+
+    #[test]
+    fn back_remembers_the_team_of_the_page_it_returns_to() {
+        let from = DetailFrom {
+            page: Some(View::ProjectDetail("p".into())),
+            page_team: Some("a".into()),
+            ..DetailFrom::default()
+        };
+        assert_eq!(
+            back_target(&team("c"), &from),
+            Some(Back::Page(View::ProjectDetail("p".into()), Some("a".into())))
+        );
     }
 
     #[test]
@@ -1244,7 +1282,7 @@ mod tests {
         let view = map(Hierarchy, 5);
         for key in [
             team("a"),
-            TabKey::Project("p".into()),
+            team("p"),
             TabKey::MyIssues,
             TabKey::Inbox,
             TabKey::Dashboard("d".into()),
@@ -1288,16 +1326,16 @@ mod tests {
     }
 
     #[test]
-    fn a_project_map_parks_in_its_project_tab_and_as_board_in_a_team_tab() {
-        let project = TabKey::Project("p".into());
-        assert_eq!(parked_view(&project, project_map(false)), project_map(false));
-        assert_eq!(parked_view(&team("a"), project_map(false)), View::Board);
+    fn a_project_page_parks_as_itself_in_a_team_tab() {
+        assert_eq!(parked_view(&team("a"), project_map(false)), project_map(false));
+        let page = View::ProjectDetail("p".into());
+        assert_eq!(parked_view(&team("a"), page.clone()), page);
         assert_eq!(parked_view(&TabKey::MyIssues, project_map(true)), View::MyIssues);
     }
 
     #[test]
     fn a_project_map_keeps_its_scope_across_a_park() {
-        let project = TabKey::Project("p".into());
+        let project = team("p");
         let mut parked = Parked::default();
         parked.save(tid(&project.clone()), ParkedTab::new(parked_view(&project, project_map(false)), None));
         assert_eq!(parked.take(tid(&project)).unwrap().view, project_map(false));
@@ -1305,13 +1343,9 @@ mod tests {
 
     #[test]
     fn a_project_map_of_a_gone_project_falls_back_to_the_tab_root() {
-        let project = TabKey::Project("p".into());
+        let project = team("a");
         assert_eq!(resolve_parked(&project, project_map(true), |_| true), (project_map(true), false));
-        assert_eq!(
-            resolve_parked(&project, project_map(true), |_| false),
-            (View::ProjectDetail("p".into()), true)
-        );
-        assert_eq!(resolve_parked(&team("a"), project_map(true), |_| false), (View::Board, true));
+        assert_eq!(resolve_parked(&project, project_map(true), |_| false), (View::Board, true));
     }
 
     #[test]
@@ -1334,10 +1368,5 @@ mod tests {
         let view = map(Dependencies, 3);
         assert_eq!(resolve_parked(&team("a"), view.clone(), |_| true), (view.clone(), false));
         assert_eq!(resolve_parked(&team("a"), view.clone(), |_| false), (View::Board, true));
-        let project = TabKey::Project("p".into());
-        assert_eq!(
-            resolve_parked(&project, view, |_| false),
-            (View::ProjectDetail("p".into()), true)
-        );
     }
 }
