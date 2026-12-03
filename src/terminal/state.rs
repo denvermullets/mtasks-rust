@@ -681,6 +681,23 @@ impl TerminalState {
         }
     }
 
+    /// A drag started (chip or panel grip): hold every Terminal's grid resize
+    /// until `end_drag`. `sync` keeps running; its resizes are held.
+    pub fn begin_drag(&mut self) {
+        self.terminals.begin_drag();
+    }
+
+    /// The drag ended, dropped or cancelled: each Terminal whose size ended
+    /// different gets one resize. Harmless when no drag is on.
+    pub fn end_drag(&mut self) {
+        self.terminals.end_drag();
+    }
+
+    /// Whether a drag is holding resizes back.
+    pub fn is_dragging(&self) -> bool {
+        self.terminals.is_dragging()
+    }
+
     /// Apply the Terminal font from config, live. The cell is measured again;
     /// `sync` then resizes the shown Terminal's grid and PTY to it, and a
     /// hidden Terminal follows when it is next shown.

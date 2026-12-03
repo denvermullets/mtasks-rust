@@ -55,6 +55,8 @@ impl Wake {
 struct Entry {
     team: String,
     engine: engine::Engine,
+    /// The grid size (cols, rows) the engine has been told to use.
+    size: (u16, u16),
 }
 
 /// A close in progress. `close` returns at once; `wait` blocks until the
@@ -105,7 +107,15 @@ pub struct Terminals {
     next_id: u64,
     entries: HashMap<TerminalId, Entry>,
     wake: Arc<Wake>,
+    /// A drag is in progress: `resize` is held back (see `begin_drag`).
+    dragging: bool,
+    /// While dragging, the latest resize asked for each Terminal.
+    held: HashMap<TerminalId, HeldResize>,
 }
+
+/// A resize held back during a drag: cols, rows, cell width and height.
+#[derive(Clone, Copy)]
+struct HeldResize(u16, u16, f32, f32);
 
 /// A pending `selected_text` answer from a Terminal's owner thread.
 pub struct SelectionRequest(std::sync::mpsc::Receiver<Option<String>>);
@@ -138,6 +148,8 @@ impl Terminals {
         Terminals {
             next_id: 1,
             entries: HashMap::new(),
+            dragging: false,
+            held: HashMap::new(),
             wake: Arc::new(Wake {
                 pending: AtomicBool::new(false),
                 notify: Box::new(notify),
@@ -153,10 +165,11 @@ impl Terminals {
     /// Start a shell in a new Terminal.
     pub fn spawn(&mut self, config: SpawnConfig) -> std::io::Result<TerminalId> {
         let team = config.team.clone();
+        let size = (config.cols, config.rows);
         let engine = engine::Engine::spawn(config, self.wake.clone())?;
         let id = TerminalId(self.next_id);
         self.next_id += 1;
-        self.entries.insert(id, Entry { team, engine });
+        self.entries.insert(id, Entry { team, engine, size });
         Ok(id)
     }
 
@@ -205,9 +218,23 @@ impl Terminals {
         }
     }
 
-    /// Resize the grid and the PTY to the pane showing this Terminal.
-    pub fn resize(&self, id: TerminalId, cols: u16, rows: u16, cell_w: f32, cell_h: f32) {
-        if let Some(e) = self.entries.get(&id) {
+    /// Resize the grid and the PTY to the pane showing this Terminal. While a
+    /// drag is in progress (`begin_drag`) nothing is sent: the latest size is
+    /// kept and applied once when the drag ends.
+    pub fn resize(&mut self, id: TerminalId, cols: u16, rows: u16, cell_w: f32, cell_h: f32) {
+        if !self.entries.contains_key(&id) {
+            return;
+        }
+        if self.dragging {
+            self.held.insert(id, HeldResize(cols, rows, cell_w, cell_h));
+            return;
+        }
+        self.apply_resize(id, HeldResize(cols, rows, cell_w, cell_h));
+    }
+
+    fn apply_resize(&mut self, id: TerminalId, HeldResize(cols, rows, cell_w, cell_h): HeldResize) {
+        if let Some(e) = self.entries.get_mut(&id) {
+            e.size = (cols, rows);
             e.engine.send(engine::Cmd::Resize {
                 cols,
                 rows,
@@ -215,6 +242,33 @@ impl Terminals {
                 cell_h,
             });
         }
+    }
+
+    /// A drag (a chip, or the panel's grip) started: hold every Terminal's
+    /// resize so programs aren't sent a SIGWINCH per edge crossing.
+    /// Starting again while held changes nothing.
+    pub fn begin_drag(&mut self) {
+        self.dragging = true;
+    }
+
+    /// The drag ended, dropped or cancelled alike: release the hold. Each
+    /// Terminal whose last asked-for size differs from the one it has gets
+    /// exactly one resize; one that ended where it started gets none.
+    /// Does nothing when no drag is in progress.
+    pub fn end_drag(&mut self) {
+        self.dragging = false;
+        let mut held: Vec<_> = self.held.drain().collect();
+        held.sort_by_key(|(id, _)| id.0);
+        for (id, r) in held {
+            if self.entries.get(&id).is_some_and(|e| e.size != (r.0, r.1)) {
+                self.apply_resize(id, r);
+            }
+        }
+    }
+
+    /// Whether a drag is holding resizes back.
+    pub fn is_dragging(&self) -> bool {
+        self.dragging
     }
 
     pub fn set_theme(&self, id: TerminalId, theme: TermTheme) {
