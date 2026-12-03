@@ -403,13 +403,15 @@ pub enum Message {
     OpenCommandPalette,
     /// The palette's text field changed.
     PaletteQueryChanged(String),
-    /// A palette row was chosen; closes the palette and navigates.
+    /// A palette row was chosen; closes the palette. A row that opens a page
+    /// opens it in a new Tab; a command acts in place.
     PaletteChoose(crate::palette_results::PaletteNav),
     /// Up/Down in the palette: move the highlight by this many rows (wraps).
     PaletteMove(i32),
     /// Enter in the palette: choose the highlighted row, if any.
     PaletteSubmit,
-    /// Cmd+T in the palette: open the highlighted result in a new Tab.
+    /// Cmd+T in the palette: the same as Enter (a page opens in a new Tab
+    /// either way), not the global Cmd+T.
     PaletteOpenInNewTab,
     /// The modifier keys changed (Cmd+click opens in a new Tab).
     ModifiersChanged(keyboard::Modifiers),
@@ -1338,6 +1340,72 @@ fn comment_has_content(body: &str, has_staged_files: bool) -> bool {
 
 impl App {
     /// Snapshot of what the command palette searches, taken when it opens.
+    /// Run a chosen palette row in the active Tab.
+    fn palette_go(&mut self, nav: PaletteNav) -> Task<Message> {
+        match nav {
+            // Same path as any other view navigation: commits open
+            // issue/project detail edits first.
+            PaletteNav::View(view) => return self.update(Message::NavigateToView(view)),
+            // Same path as a sidebar team click, so selection follows.
+            PaletteNav::Team { team_id, view } => {
+                return self.update(Message::SelectTeamView(team_id, view))
+            }
+            PaletteNav::SavedView(id) => return self.update(Message::OpenSavedView(id)),
+            PaletteNav::Dashboard(id) => return self.update(Message::OpenDashboard(id)),
+            PaletteNav::AttachFiles => return self.update(Message::PickAttachmentFiles),
+            PaletteNav::OpenProjectDependencyMap => {
+                if let View::ProjectDetail(id) = &self.view {
+                    return self.update(Message::OpenProjectDependencyMap(id.clone()));
+                }
+            }
+            PaletteNav::OpenDependencyMap => {
+                if let View::IssueDetail(id) = &self.view {
+                    return self.update(Message::OpenDependencyMap(id.clone()));
+                }
+            }
+            PaletteNav::ToggleProperties => {
+                return self.update(Message::ToggleProperties)
+            }
+            PaletteNav::ToggleProjectCardsStacked => {
+                return self.update(Message::ToggleProjectCardsStacked)
+            }
+            PaletteNav::ToggleTerminalDock => return self.update(Message::ToggleTerminalDock),
+            PaletteNav::FocusTerminal => {
+                return self.update(Message::Terminal(crate::terminal::TerminalMessage::FocusTerminal))
+            }
+            PaletteNav::HidePanel => {
+                return self.update(Message::Terminal(crate::terminal::TerminalMessage::Hide))
+            }
+            PaletteNav::FocusApp => {
+                return self.update(Message::Terminal(crate::terminal::TerminalMessage::FocusApp))
+            }
+            PaletteNav::Tab(i) => return self.update(Message::Tab(TabMessage::Focus(i))),
+            PaletteNav::Settings => return self.update(Message::OpenSettings),
+            PaletteNav::WhatsNew => return self.update(Message::OpenWhatsNew),
+            PaletteNav::RestartToUpdate => return self.update(Message::RestartNowClicked),
+            PaletteNav::ToggleSidebar => return self.update(Message::ToggleSidebar),
+            // Status renders only in Settings, so open it to make the check visible.
+            PaletteNav::CheckForUpdates => {
+                let open = self.update(Message::OpenSettings);
+                let check = self.update(Message::UpdateCheckClicked);
+                return Task::batch([open, check]);
+            }
+            PaletteNav::Issue(id) => {
+                let Ok(Some(issue)) = queries::get_issue(&self.db(), &id) else {
+                    return Task::none();
+                };
+                // The same rule as every other open path: in the
+                // active Tab. Commits open edits first.
+                return self.open_focused_issue(issue);
+            }
+            PaletteNav::Project { project_id, .. } => {
+                // The active Tab moves onto the project's team.
+                return self.update(Message::OpenProjectDetail(project_id));
+            }
+        }
+        Task::none()
+    }
+
     fn palette_data(&self) -> PaletteData {
         let conn = self.db();
         PaletteData {
@@ -7260,97 +7328,29 @@ impl App {
                 self.modal = Modal::None;
                 return self.update(Message::CreateProject);
             }
-            Message::PaletteSubmit => {
+            // Enter and Cmd+T both choose the highlighted row.
+            Message::PaletteSubmit | Message::PaletteOpenInNewTab => {
                 let nav = match self.modal {
                     Modal::CommandPalette(ref palette) => palette.chosen(),
                     _ => None,
                 };
                 if let Some(nav) = nav {
-                    // Enter opens in place, whatever modifiers are held;
-                    // only Cmd+T and Cmd+click open a new Tab.
-                    let held = std::mem::take(&mut self.modifiers);
-                    let task = self.update(Message::PaletteChoose(nav));
-                    self.modifiers = held;
-                    return task;
-                }
-            }
-            Message::PaletteOpenInNewTab => {
-                let nav = match self.modal {
-                    Modal::CommandPalette(ref palette) => palette.chosen(),
-                    _ => None,
-                };
-                if let Some(nav) = nav.filter(|n| n.opens_page()) {
-                    self.modal = Modal::None;
-                    return self.run_in_new_tab(Message::PaletteChoose(nav));
+                    return self.update(Message::PaletteChoose(nav));
                 }
             }
             Message::PaletteChoose(nav) => {
                 self.modal = Modal::None;
-                // Cmd+click on a result opens it in a new Tab.
-                if self.modifiers.command() && nav.opens_page() {
-                    return self.run_in_new_tab(Message::PaletteChoose(nav));
+                // A result that opens a page always opens in a new Tab, so the
+                // Tab the palette was opened over (and its Terminals) stays
+                // where it was. Commands act in place.
+                if nav.opens_page() {
+                    let open = self.open_new_tab();
+                    let held = std::mem::take(&mut self.modifiers);
+                    let go = self.palette_go(nav);
+                    self.modifiers = held;
+                    return Task::batch([open, go]);
                 }
-                match nav {
-                    // Same path as any other view navigation: commits open
-                    // issue/project detail edits first.
-                    PaletteNav::View(view) => return self.update(Message::NavigateToView(view)),
-                    // Same path as a sidebar team click, so selection follows.
-                    PaletteNav::Team { team_id, view } => {
-                        return self.update(Message::SelectTeamView(team_id, view))
-                    }
-                    PaletteNav::SavedView(id) => return self.update(Message::OpenSavedView(id)),
-                    PaletteNav::Dashboard(id) => return self.update(Message::OpenDashboard(id)),
-                    PaletteNav::AttachFiles => return self.update(Message::PickAttachmentFiles),
-                    PaletteNav::OpenProjectDependencyMap => {
-                        if let View::ProjectDetail(id) = &self.view {
-                            return self.update(Message::OpenProjectDependencyMap(id.clone()));
-                        }
-                    }
-                    PaletteNav::OpenDependencyMap => {
-                        if let View::IssueDetail(id) = &self.view {
-                            return self.update(Message::OpenDependencyMap(id.clone()));
-                        }
-                    }
-                    PaletteNav::ToggleProperties => {
-                        return self.update(Message::ToggleProperties)
-                    }
-                    PaletteNav::ToggleProjectCardsStacked => {
-                        return self.update(Message::ToggleProjectCardsStacked)
-                    }
-                    PaletteNav::ToggleTerminalDock => return self.update(Message::ToggleTerminalDock),
-                    PaletteNav::FocusTerminal => {
-                        return self.update(Message::Terminal(crate::terminal::TerminalMessage::FocusTerminal))
-                    }
-                    PaletteNav::HidePanel => {
-                        return self.update(Message::Terminal(crate::terminal::TerminalMessage::Hide))
-                    }
-                    PaletteNav::FocusApp => {
-                        return self.update(Message::Terminal(crate::terminal::TerminalMessage::FocusApp))
-                    }
-                    PaletteNav::Tab(i) => return self.update(Message::Tab(TabMessage::Focus(i))),
-                    PaletteNav::Settings => return self.update(Message::OpenSettings),
-                    PaletteNav::WhatsNew => return self.update(Message::OpenWhatsNew),
-                    PaletteNav::RestartToUpdate => return self.update(Message::RestartNowClicked),
-                    PaletteNav::ToggleSidebar => return self.update(Message::ToggleSidebar),
-                    // Status renders only in Settings, so open it to make the check visible.
-                    PaletteNav::CheckForUpdates => {
-                        let open = self.update(Message::OpenSettings);
-                        let check = self.update(Message::UpdateCheckClicked);
-                        return Task::batch([open, check]);
-                    }
-                    PaletteNav::Issue(id) => {
-                        let Ok(Some(issue)) = queries::get_issue(&self.db(), &id) else {
-                            return Task::none();
-                        };
-                        // The same rule as every other open path: in the
-                        // active Tab. Commits open edits first.
-                        return self.open_focused_issue(issue);
-                    }
-                    PaletteNav::Project { project_id, .. } => {
-                        // The active Tab moves onto the project's team.
-                        return self.update(Message::OpenProjectDetail(project_id));
-                    }
-                }
+                return self.palette_go(nav);
             }
 
             Message::ToggleHelp => {

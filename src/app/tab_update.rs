@@ -481,8 +481,14 @@ impl App {
             return;
         };
         let id = set.active_id();
+        let team_changed = matches!(&key, TabKey::Team(_));
         if let Some(set) = self.tab_set.as_mut() {
             set.set_key(id, key);
+        }
+        // Moving onto another team focuses the sidebar there, as a Tab
+        // switch does.
+        if team_changed {
+            self.focus_sidebar_on_active_team();
         }
     }
 
