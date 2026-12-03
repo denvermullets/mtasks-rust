@@ -128,9 +128,9 @@ pub fn delete_view_button<'a>(view_id: &str, read_only: bool) -> Element<'a, Mes
 /// Height of the macOS title bar, which the window draws its traffic lights in.
 const TITLEBAR_HEIGHT: f32 = 28.0;
 
-/// Themed strip behind the transparent macOS title bar (see `main.rs`). The
-/// title bar sits above this and handles window dragging and double-click zoom,
-/// so the strip has no interaction of its own.
+/// Themed strip behind the transparent macOS title bar (see `main.rs`). macOS
+/// still drags the window from here, but the app's view covers the title bar,
+/// so the strip catches double-clicks itself (see `titlebar.rs`).
 pub fn titlebar<'a>(title: String) -> Element<'a, Message> {
     let bar = container(text(title).size(t::type_scale::XS).color(t::text_muted()))
         .center_x(Length::Fill)
@@ -145,6 +145,7 @@ pub fn titlebar<'a>(title: String) -> Element<'a, Message> {
             background: Some(iced::Background::Color(t::border())),
             ..Default::default()
         });
+    let bar = iced::widget::mouse_area(bar).on_double_click(Message::TitlebarDoubleClick);
     iced::widget::column![bar, rule].into()
 }
 

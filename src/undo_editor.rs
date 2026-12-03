@@ -288,13 +288,23 @@ pub fn undo_key(press: &KeyPress) -> Option<EditorAction> {
 }
 
 /// Wrap an editor's key bindings so Cmd+Z / Cmd+Shift+Z undo and redo.
+///
+/// iced asks every editor's binding about every key press, focused or not, so
+/// an unfocused editor answers nothing here: otherwise its custom keys (Cmd+V
+/// image paste, Cmd+Enter submit, Enter commit) fire while the user types
+/// somewhere else, such as the Terminal (JRST-568).
 pub fn with_undo<M: Clone>(
     inner: impl Fn(KeyPress) -> Option<Binding<M>>,
     on_change: fn(EditorAction) -> M,
 ) -> impl Fn(KeyPress) -> Option<Binding<M>> {
-    move |press| match undo_key(&press) {
-        Some(a) => Some(Binding::Custom(on_change(a))),
-        None => inner(press),
+    move |press| {
+        if !matches!(press.status, Status::Focused { .. }) {
+            return None;
+        }
+        match undo_key(&press) {
+            Some(a) => Some(Binding::Custom(on_change(a))),
+            None => inner(press),
+        }
     }
 }
 
@@ -453,6 +463,22 @@ mod tests {
         assert!(undo_key(&press("z", Modifiers::empty(), Status::Focused { is_hovered: false })).is_none());
         assert!(undo_key(&press("z", cmd, Status::Active)).is_none());
         assert!(undo_key(&press("c", cmd, Status::Focused { is_hovered: false })).is_none());
+    }
+
+    #[test]
+    fn an_unfocused_editor_binds_no_keys_even_custom_ones() {
+        // The inner binding claims Cmd+V, the way the image-paste binding does.
+        let binding = with_undo(
+            |p: KeyPress| p.modifiers.command().then_some(Binding::Custom("paste-image")),
+            |_| "undo",
+        );
+        let cmd = Modifiers::COMMAND;
+        assert!(binding(press("v", cmd, Status::Active)).is_none());
+        assert!(binding(press("z", cmd, Status::Active)).is_none());
+        assert!(matches!(
+            binding(press("v", cmd, Status::Focused { is_hovered: false })),
+            Some(Binding::Custom("paste-image"))
+        ));
     }
 
     #[cfg(target_os = "macos")]

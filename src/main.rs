@@ -37,6 +37,7 @@ mod tab_state;
 mod tabs;
 mod terminal;
 mod theme;
+mod titlebar;
 mod undo_editor;
 mod undo_input;
 mod updater;

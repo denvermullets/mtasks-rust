@@ -359,6 +359,9 @@ pub enum Message {
     SidebarDragEnd,
     /// The sidebar's edge was double-clicked: back to the default width.
     SidebarWidthReset,
+    /// The title strip was double-clicked: zoom or minimize per the macOS
+    /// setting (JRST-536).
+    TitlebarDoubleClick,
     /// `/` or the palette command on the issue or project page: show or hide
     /// that page's Properties.
     ToggleProperties,
@@ -7380,6 +7383,9 @@ impl App {
                 self.save_config_change(new_cfg);
             }
 
+            Message::TitlebarDoubleClick => {
+                return crate::titlebar::double_click();
+            }
             Message::SidebarWidthReset => {
                 self.sidebar_drag = false;
                 let mut new_cfg = self.config.clone();
