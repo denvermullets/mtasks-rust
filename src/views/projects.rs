@@ -270,8 +270,59 @@ const COL_LEAD: f32 = 56.0;
 const COL_TARGET: f32 = 120.0;
 const COL_STATUS: f32 = 130.0;
 const COL_TREND: f32 = 90.0;
-/// Table width below which the Burndown column is hidden.
-const TREND_MIN_WIDTH: f32 = 760.0;
+/// The Name column never gets narrower than this; optional columns drop first.
+const NAME_MIN_WIDTH: f32 = 160.0;
+/// Pane width below which the controls row splits into two lines.
+const CONTROLS_ONE_LINE_MIN_WIDTH: f32 = 720.0;
+/// Pane width below which the "N projects" count is hidden.
+const CONTROLS_COUNT_MIN_WIDTH: f32 = 460.0;
+/// Pane width below which the "Sort by" caption is hidden.
+const CONTROLS_SORT_CAPTION_MIN_WIDTH: f32 = 420.0;
+
+/// Which optional table columns fit. Name and Status always show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Columns {
+    health: bool,
+    priority: bool,
+    lead: bool,
+    trend: bool,
+    target: bool,
+}
+
+impl Columns {
+    /// Drops columns least-important first (Burndown, Lead, Priority, Health,
+    /// Target) until Name keeps `NAME_MIN_WIDTH` in a table `width` wide. Pure.
+    fn fitting(width: f32) -> Self {
+        let mut cols = Columns { health: true, priority: true, lead: true, trend: true, target: true };
+        let needed = |c: &Columns| {
+            let fixed = [
+                (c.health, COL_HEALTH),
+                (c.priority, COL_PRIORITY),
+                (c.lead, COL_LEAD),
+                (c.trend, COL_TREND),
+                (c.target, COL_TARGET),
+                (true, COL_STATUS),
+            ];
+            2.0 * space::S4
+                + NAME_MIN_WIDTH
+                + fixed.iter().filter(|(on, _)| *on).map(|(_, w)| w + space::S3).sum::<f32>()
+        };
+        let drops: [fn(&mut Columns); 5] = [
+            |c| c.trend = false,
+            |c| c.lead = false,
+            |c| c.priority = false,
+            |c| c.health = false,
+            |c| c.target = false,
+        ];
+        for drop in drops {
+            if needed(&cols) <= width {
+                break;
+            }
+            drop(&mut cols);
+        }
+        cols
+    }
+}
 
 /// Full-pane Projects table: a controls row (sort + hide-completed + new), a
 /// column header, then one clickable row per project. `projects` arrives already
@@ -285,11 +336,54 @@ pub fn list_view<'a>(
     hide_completed: bool,
     issues: &'a [Issue],
 ) -> Element<'a, Message> {
-    // ---- Controls row: Sort by … | Hide completed | + New Project ----
+    // Everything is built inside `responsive`: which controls and columns fit
+    // depends on the pane width (the terminal panel can take much of it), and
+    // that is only known at layout.
+    let projects: Vec<&'a Project> = projects.to_vec();
+    let body = responsive(move |size| {
+        let controls = controls_row(&projects, sort, dir, hide_completed, size.width);
+        let table = table(&projects, members, issues, Columns::fitting(size.width));
+        column![]
+            .spacing(0)
+            .width(Length::Fill)
+            .push(container(controls).padding([10, 16]))
+            .push(
+                container(iced::widget::rule::horizontal(1)).style(|_theme: &Theme| container::Style {
+                    background: Some(iced::Background::Color(t::border())),
+                    ..Default::default()
+                }),
+            )
+            .push(table)
+            .into()
+    });
+
+    container(body)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_theme: &Theme| container::Style {
+            background: t::repaint(t::bg_primary()),
+            ..Default::default()
+        })
+        .into()
+}
+
+/// Sort by … | Hide completed | N projects | + New Project. Below
+/// `CONTROLS_ONE_LINE_MIN_WIDTH` the sort buttons take their own line, and the
+/// count and "Sort by" caption drop on very narrow panes.
+fn controls_row<'a>(
+    projects: &[&'a Project],
+    sort: ProjectSort,
+    dir: SortDir,
+    hide_completed: bool,
+    width: f32,
+) -> Element<'a, Message> {
     let mut sort_row = row![]
         .spacing(6)
         .align_y(Alignment::Center)
-        .push(text("Sort by").size(type_scale::XS).color(t::text_muted()));
+        .push(
+            (width >= CONTROLS_SORT_CAPTION_MIN_WIDTH)
+                .then(|| text("Sort by").size(type_scale::XS).color(t::text_muted())),
+        );
     for option in ProjectSort::ALL {
         let active = option == sort;
         let mut label = row![].spacing(space::S1).align_y(Alignment::Center).push(
@@ -334,135 +428,127 @@ pub fn list_view<'a>(
     } else {
         "Hide completed"
     };
-    let controls = row![]
-        .spacing(12)
-        .align_y(Alignment::Center)
-        .push(sort_row)
-        .push(iced::widget::space::horizontal())
-        .push(
-            button(
-                text(hide_label)
-                    .size(type_scale::XS)
-                    .color(t::text_secondary()),
-            )
-                .on_press(Message::ToggleHideCompletedProjects)
-                .padding([space::S1_5, space::S2_5])
-                .style(button::text),
-        )
-        .push(
-            text(format!(
-                "{} project{}",
-                projects.len(),
-                if projects.len() == 1 { "" } else { "s" }
-            ))
+    let hide_button = button(
+        text(hide_label)
             .size(type_scale::XS)
-            .color(t::text_muted()),
-        )
-        .push(
-            button(text("+ New Project").size(type_scale::XS))
-                .on_press(Message::CreateProject)
-                .padding([space::S1_5, space::S3])
-                .style(accent_button),
-        );
+            .color(t::text_secondary())
+            .wrapping(text::Wrapping::None),
+    )
+    .on_press(Message::ToggleHideCompletedProjects)
+    .padding([space::S1_5, space::S2_5])
+    .style(button::text);
+    let count = (width >= CONTROLS_COUNT_MIN_WIDTH).then(|| {
+        text(format!(
+            "{} project{}",
+            projects.len(),
+            if projects.len() == 1 { "" } else { "s" }
+        ))
+        .size(type_scale::XS)
+        .color(t::text_muted())
+        .wrapping(text::Wrapping::None)
+    });
+    let new_button = button(text("+ New Project").size(type_scale::XS).wrapping(text::Wrapping::None))
+        .on_press(Message::CreateProject)
+        .padding([space::S1_5, space::S3])
+        .style(accent_button);
 
-    // The fixed columns need ~750px; below that (min window 800 minus sidebar)
-    // the sparkline column is dropped so Name keeps room. Header + rows are
-    // built inside `responsive` since the available width is only known at layout.
-    let projects: Vec<&'a Project> = projects.to_vec();
-    let table = responsive(move |size| {
-        let show_trend = size.width >= TREND_MIN_WIDTH;
-        // ---- Column header ----
-        let mut header = row![]
-            .spacing(space::S3)
-            .padding([space::S2, space::S4])
+    if width >= CONTROLS_ONE_LINE_MIN_WIDTH {
+        row![]
+            .spacing(12)
             .align_y(Alignment::Center)
-            .push(header_cell("Name", Length::Fill))
-            .push(header_cell("Health", Length::Fixed(COL_HEALTH)))
-            .push(header_cell("Priority", Length::Fixed(COL_PRIORITY)))
-            .push(header_cell("Lead", Length::Fixed(COL_LEAD)));
-        if show_trend {
-            header = header.push(header_cell("Burndown", Length::Fixed(COL_TREND)));
-        }
-        header = header
-            .push(header_cell("Target", Length::Fixed(COL_TARGET)))
-            .push(header_cell("Status", Length::Fixed(COL_STATUS)));
-
-        // ---- Rows ----
-        let mut rows = column![].width(Length::Fill);
-        if projects.is_empty() {
-            rows = rows.push(
-                container(
-                    column![]
-                        .spacing(10)
-                        .align_x(Alignment::Center)
-                        .push(
-                            text("No projects yet")
-                                .size(type_scale::SM)
-                                .color(t::text_muted()),
-                        )
-                        .push(
-                            button(
-                                text("Create your first project")
-                                    .size(type_scale::SM)
-                                    .color(t::accent()),
-                            )
-                                .on_press(Message::CreateProject)
-                                .padding(0)
-                                .style(button::text),
-                        ),
-                )
-                .center_x(Length::Fill)
-                .padding(space::S10),
-            );
-        } else {
-            for &project in &projects {
-                rows = rows.push(project_row(project, members, issues, show_trend));
-                rows = rows.push(container(iced::widget::rule::horizontal(1)).style(|_theme: &Theme| {
-                    container::Style {
-                        background: Some(iced::Background::Color(
-                            t::border().scale_alpha(ROW_SEPARATOR_ALPHA),
-                        )),
-                        ..Default::default()
-                    }
-                }));
-            }
-        }
-
+            .push(sort_row)
+            .push(iced::widget::space::horizontal())
+            .push(hide_button)
+            .push(count)
+            .push(new_button)
+            .into()
+    } else {
         column![]
-            .spacing(0)
-            .width(Length::Fill)
-            .push(header)
+            .spacing(space::S2)
+            .push(sort_row)
             .push(
-                container(iced::widget::rule::horizontal(1)).style(|_theme: &Theme| container::Style {
-                    background: Some(iced::Background::Color(t::border())),
-                    ..Default::default()
-                }),
-            )
-            .push(
-                track(scrollable(rows), ScrollKey::Projects).height(Length::Fill),
+                row![]
+                    .spacing(12)
+                    .align_y(Alignment::Center)
+                    .push(hide_button)
+                    .push(count)
+                    .push(iced::widget::space::horizontal())
+                    .push(new_button),
             )
             .into()
-    });
+    }
+}
 
-    let body = column![]
+/// Column header + one row per project, showing only the `cols` that fit.
+fn table<'a>(
+    projects: &[&'a Project],
+    members: &'a [Member],
+    issues: &'a [Issue],
+    cols: Columns,
+) -> Element<'a, Message> {
+    let header = row![]
+        .spacing(space::S3)
+        .padding([space::S2, space::S4])
+        .align_y(Alignment::Center)
+        .push(header_cell("Name", Length::Fill))
+        .push(cols.health.then(|| header_cell("Health", Length::Fixed(COL_HEALTH))))
+        .push(cols.priority.then(|| header_cell("Priority", Length::Fixed(COL_PRIORITY))))
+        .push(cols.lead.then(|| header_cell("Lead", Length::Fixed(COL_LEAD))))
+        .push(cols.trend.then(|| header_cell("Burndown", Length::Fixed(COL_TREND))))
+        .push(cols.target.then(|| header_cell("Target", Length::Fixed(COL_TARGET))))
+        .push(header_cell("Status", Length::Fixed(COL_STATUS)));
+
+    let mut rows = column![].width(Length::Fill);
+    if projects.is_empty() {
+        rows = rows.push(
+            container(
+                column![]
+                    .spacing(10)
+                    .align_x(Alignment::Center)
+                    .push(
+                        text("No projects yet")
+                            .size(type_scale::SM)
+                            .color(t::text_muted()),
+                    )
+                    .push(
+                        button(
+                            text("Create your first project")
+                                .size(type_scale::SM)
+                                .color(t::accent()),
+                        )
+                        .on_press(Message::CreateProject)
+                        .padding(0)
+                        .style(button::text),
+                    ),
+            )
+            .center_x(Length::Fill)
+            .padding(space::S10),
+        );
+    } else {
+        for &project in projects {
+            rows = rows.push(project_row(project, members, issues, cols));
+            rows = rows.push(container(iced::widget::rule::horizontal(1)).style(|_theme: &Theme| {
+                container::Style {
+                    background: Some(iced::Background::Color(
+                        t::border().scale_alpha(ROW_SEPARATOR_ALPHA),
+                    )),
+                    ..Default::default()
+                }
+            }));
+        }
+    }
+
+    column![]
         .spacing(0)
         .width(Length::Fill)
-        .push(container(controls).padding([10, 16]))
+        .push(header)
         .push(
             container(iced::widget::rule::horizontal(1)).style(|_theme: &Theme| container::Style {
                 background: Some(iced::Background::Color(t::border())),
                 ..Default::default()
             }),
         )
-        .push(table);
-
-    container(body)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(|_theme: &Theme| container::Style {
-            background: t::repaint(t::bg_primary()),
-            ..Default::default()
-        })
+        .push(track(scrollable(rows), ScrollKey::Projects).height(Length::Fill))
         .into()
 }
 
@@ -476,18 +562,17 @@ fn project_row<'a>(
     project: &'a Project,
     members: &'a [Member],
     issues: &'a [Issue],
-    show_trend: bool,
+    cols: Columns,
 ) -> Element<'a, Message> {
     let behind = progress_chart::behind_schedule(project, issues, progress_chart::today());
     let (health_color, health_label) = project_health(project, behind);
     let priority = project.priority_enum();
 
-    let name_cell = container(
-        text(&project.name)
-            .size(type_scale::SM)
-            .color(t::text_primary())
-            .wrapping(text::Wrapping::None),
-    )
+    let name_cell = container(crate::views::truncated::truncated(
+        project.name.as_str(),
+        type_scale::SM,
+        t::text_primary(),
+    ))
     .width(Length::Fill);
 
     let health_cell = container(
@@ -523,7 +608,7 @@ fn project_row<'a>(
     let lead_cell =
         container(lead_avatar(project.lead_id.as_deref(), members)).width(Length::Fixed(COL_LEAD));
 
-    let trend_cell = show_trend.then(|| {
+    let trend_cell = cols.trend.then(|| {
         let trend_data = progress_chart::compute(project, issues, progress_chart::today());
         container(if trend_data.snapshots.is_empty() {
             text("\u{2014}")
@@ -559,11 +644,11 @@ fn project_row<'a>(
         .padding([space::S3, space::S4])
         .align_y(Alignment::Center)
         .push(name_cell)
-        .push(health_cell)
-        .push(priority_cell)
-        .push(lead_cell)
+        .push(cols.health.then_some(health_cell))
+        .push(cols.priority.then_some(priority_cell))
+        .push(cols.lead.then_some(lead_cell))
         .push(trend_cell)
-        .push(target_cell)
+        .push(cols.target.then_some(target_cell))
         .push(status_cell);
 
     // A flat button rather than a `mouse_area`, so the row can take the hover
@@ -731,5 +816,39 @@ fn is_past_date(date: &str) -> bool {
     match chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") {
         Ok(d) => d < chrono::Utc::now().date_naive(),
         Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: Columns = Columns { health: true, priority: true, lead: true, trend: true, target: true };
+
+    #[test]
+    fn a_wide_table_shows_every_column() {
+        assert_eq!(Columns::fitting(2000.0), ALL);
+    }
+
+    #[test]
+    fn columns_drop_least_important_first() {
+        let no_trend = Columns { trend: false, ..ALL };
+        // Just short of fitting everything: only Burndown goes.
+        let full = 2.0 * space::S4 + NAME_MIN_WIDTH
+            + [COL_HEALTH, COL_PRIORITY, COL_LEAD, COL_TREND, COL_TARGET, COL_STATUS]
+                .iter()
+                .map(|w| w + space::S3)
+                .sum::<f32>();
+        assert_eq!(Columns::fitting(full), ALL);
+        assert_eq!(Columns::fitting(full - 1.0), no_trend);
+        assert_eq!(Columns::fitting(full - COL_TREND - space::S3 - 1.0), Columns { lead: false, ..no_trend });
+    }
+
+    #[test]
+    fn a_tiny_table_keeps_only_name_and_status() {
+        assert_eq!(
+            Columns::fitting(100.0),
+            Columns { health: false, priority: false, lead: false, trend: false, target: false }
+        );
     }
 }
