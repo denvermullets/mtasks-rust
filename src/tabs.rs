@@ -415,15 +415,15 @@ impl TabSet {
         set
     }
 
-    /// Send every Tab on a team that a pull removed to the Home page (ADR
-    /// 0004): the Tab stays open with its id, position and Terminals, only its
-    /// page changes. `exists` is as for `prune`. Returns the Tabs moved, in
-    /// bar order. Run before `prune`, which closes what is left.
-    pub fn send_removed_teams_home(&mut self, exists: impl Fn(&TabKey) -> bool, home: &TabKey) -> Vec<TabId> {
+    /// Send every Tab on a team or Dashboard that a pull removed to the Home
+    /// page (ADR 0004): the Tab stays open with its id, position and
+    /// Terminals, only its page changes. `exists` is as for `prune`. My Issues
+    /// and Inbox can't be removed. Returns the Tabs moved, in bar order.
+    pub fn send_removed_home(&mut self, exists: impl Fn(&TabKey) -> bool, home: &TabKey) -> Vec<TabId> {
         let gone: Vec<TabId> = self
             .tabs
             .iter()
-            .filter(|t| matches!(t.key, TabKey::Team(_)) && !exists(&t.key))
+            .filter(|t| matches!(t.key, TabKey::Team(_) | TabKey::Dashboard(_)) && !exists(&t.key))
             .map(|t| t.id)
             .collect();
         for id in &gone {
@@ -871,7 +871,7 @@ mod tests {
     fn a_removed_teams_tab_goes_home_keeping_its_id_place_and_focus() {
         let mut tabs = set(&[team("a"), team("b"), team("c")], 1);
         let ids: Vec<TabId> = tabs.tabs().iter().map(|t| t.id).collect();
-        let moved = tabs.send_removed_teams_home(exists_except(&[team("b"), project("p")]), &home());
+        let moved = tabs.send_removed_home(exists_except(&[team("b"), project("p")]), &home());
         assert_eq!(moved, [ids[1]]);
         assert_eq!(tabs.keys(), [team("a"), home(), team("c")]);
         assert_eq!(tabs.tabs().iter().map(|t| t.id).collect::<Vec<_>>(), ids);
@@ -879,10 +879,21 @@ mod tests {
     }
 
     #[test]
-    fn only_team_tabs_go_home_when_their_team_is_removed() {
-        let mut tabs = set(&[project("p"), TabKey::Dashboard("d".into())], 0);
-        assert!(tabs.send_removed_teams_home(|_| false, &home()).is_empty());
-        assert_eq!(tabs.keys().len(), 2);
+    fn a_removed_dashboards_tab_goes_home_too() {
+        let dash = TabKey::Dashboard("d".into());
+        let mut tabs = set(&[team("a"), dash.clone()], 1);
+        let id = tabs.tabs()[1].id;
+        assert_eq!(tabs.send_removed_home(exists_except(&[dash]), &home()), [id]);
+        assert_eq!(tabs.keys(), [team("a"), home()]);
+        assert_eq!(tabs.active_id(), id);
+    }
+
+    #[test]
+    fn my_issues_and_inbox_never_go_home() {
+        // `exists` is true for them in the app; even asked, they are not "removed".
+        let mut tabs = set(&[TabKey::MyIssues, TabKey::Inbox], 0);
+        assert!(tabs.send_removed_home(|_| false, &home()).is_empty());
+        assert_eq!(tabs.keys(), [TabKey::MyIssues, TabKey::Inbox]);
     }
 
     #[test]

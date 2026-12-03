@@ -288,12 +288,12 @@ impl App {
         self.restore_scroll()
     }
 
-    /// Handle the Tabs whose team, project or Dashboard a pull removed. A
-    /// team's Tab goes to the Home page and keeps its Terminals (ADR 0004); a
-    /// project's or Dashboard's closes, Terminals included. An archived team
-    /// still exists, so it keeps its Tab. Run after the mirror is reloaded.
-    /// When the active Tab goes, a neighbour (or the Home page) takes over
-    /// and its parked state is restored.
+    /// Handle the Tabs whose team or Dashboard a pull removed. Such a Tab goes
+    /// to the Home page and keeps its id, panel and Terminals (ADR 0004); only
+    /// closing a Tab ends its Terminals. A Tab parked on a removed project
+    /// shows its team's page when next focused (see resolve_parked). An
+    /// archived team still exists, so it keeps its Tab. Run after the mirror
+    /// is reloaded. When the active Tab moves, it is restored on its new page.
     pub(super) fn close_removed_tabs(&mut self) -> Task<Message> {
         let home = self.home_tab_key();
         let Some(set) = self.tab_set.as_mut() else {
@@ -302,31 +302,23 @@ impl App {
         let (teams, dashboards) = (&self.teams, &self.dashboards);
         let exists = |key: &TabKey| tab_subject_exists(teams, dashboards, key);
         let active_before = set.active_id();
-        let rehomed = set.send_removed_teams_home(exists, &home);
-        let pruned = set.prune(exists, &home);
+        let rehomed = set.send_removed_home(exists, &home);
         let active = set.active().clone();
         for id in &rehomed {
             // The Tab is on the Home page now: what it parked for the removed
-            // team's page isn't its own any more. Its panel stays.
+            // page isn't its own any more. Its panel stays.
             self.restored_pages.remove(id);
             if let Some(draft) = self.parked_tabs.forget(*id).and_then(|p| p.comment_draft) {
                 self.drop_drafts(&draft.owner_ids());
             }
         }
-        for tab in &pruned.closed {
-            self.terminals.close_tab(tab.id);
-            if let Some(draft) = self.parked_tabs.forget(tab.id).and_then(|p| p.comment_draft) {
-                self.drop_drafts(&draft.owner_ids());
-            }
-        }
-        let mut task = Task::none();
-        if pruned.active_changed || rehomed.contains(&active_before) {
-            // The removed Tab's live state goes with it; edits can't commit to a
+        if rehomed.contains(&active_before) {
+            // The removed page's live state goes with it; edits can't commit to a
             // row that no longer exists.
             self.discard_live_composers();
-            task = self.restore_tab(&active);
+            return self.restore_tab(&active);
         }
-        task
+        Task::none()
     }
 
     /// The Tab the Home page opens, or `None` when it doesn't resolve.
