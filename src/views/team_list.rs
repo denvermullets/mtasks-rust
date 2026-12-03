@@ -401,8 +401,8 @@ const NESTED_PAD: f32 = ROW_PAD + TILE_W + TILE_GAP + 8.0;
 const GUIDE_X: f32 = SUB_PAD - 9.0;
 
 /// Tile colors, picked per team by hashing its identifier, so a team keeps
-/// its color across launches and machines. Mid-tone hues that read on both
-/// light and dark themes; the label color comes from `on_fill`.
+/// its color across launches and machines. The tile is a soft tint of the
+/// hue over the theme's menu background, labelled in the hue (see `t::tint`).
 const TILE_COLORS: [Color; 10] = [
     hex(0x6366f1), // indigo
     hex(0x0ea5e9), // sky
@@ -436,8 +436,11 @@ fn tile_color_index(identifier: &str) -> usize {
 /// out; the Home page team's carries an accent dot on its corner.
 fn team_tile<'a>(team: &Team, is_home: bool) -> Element<'a, Message> {
     let archived = team.archived_at.is_some();
-    let fill = if archived { t::border() } else { TILE_COLORS[tile_color_index(&team.identifier)] };
-    let label_color = if archived { t::text_muted() } else { t::on_fill(fill) };
+    let (fill, label_color) = if archived {
+        (t::border(), t::text_muted())
+    } else {
+        t::tint(TILE_COLORS[tile_color_index(&team.identifier)])
+    };
     let tile = container(
         text(team.identifier.clone())
             .size(9)
