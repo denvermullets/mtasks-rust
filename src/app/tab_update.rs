@@ -49,6 +49,10 @@ pub struct ClosedTab {
     pub tab: Tab,
     pub index: usize,
     pub page: Page,
+    /// The Tab's Terminal panel when it closed (visible, layout, which
+    /// Terminal is in which pane, by record key). `None` for a Tab that never
+    /// showed one.
+    pub panel: Option<crate::db::panel_states::StoredPanel>,
 }
 
 /// What "Open in new Tab" opens: the one entry for a new Tab besides Cmd+T
@@ -192,14 +196,22 @@ impl App {
         let Some(closed) = tab_state::close_index(set, index, &home) else {
             return Task::none();
         };
+        // The panel as it was: the live one for the active Tab, else the one
+        // parked with it. Taken before the shells stop (which remaps panes).
+        let parked = self.parked_tabs.forget(closed.tab.id);
+        let panel = if closed.tab.id == from.id {
+            Some(self.terminals.stored_panel())
+        } else {
+            parked.as_ref().and_then(|p| p.panel.clone())
+        };
         self.closed_tabs.retain(|c| c.tab.id != closed.tab.id);
-        self.closed_tabs.push(ClosedTab { tab: closed.tab.clone(), index, page });
+        self.closed_tabs.push(ClosedTab { tab: closed.tab.clone(), index, page, panel });
         if self.closed_tabs.len() > CLOSED_TABS_KEPT {
             let evicted = self.closed_tabs.remove(0);
             self.terminals.forget_tab(evicted.tab.id);
         }
         // The closed Tab's comment draft goes with it, staged files included.
-        if let Some(draft) = self.parked_tabs.forget(closed.tab.id).and_then(|p| p.comment_draft) {
+        if let Some(draft) = parked.and_then(|p| p.comment_draft) {
             self.drop_drafts(&draft.owner_ids());
         }
         // Shells stop; the records stay for Cmd+Shift+T.
@@ -263,6 +275,11 @@ impl App {
             let from = set.active().clone();
             set.reopen(closed.tab.clone(), closed.index);
             self.restored_pages.insert(closed.tab.id, closed.page);
+            // Its panel comes back as it was; its Terminals start when a pane
+            // shows them, as after a relaunch.
+            if let Some(panel) = closed.panel {
+                self.restored_panels.insert(closed.tab.id, panel);
+            }
             return self.apply_switch(Switch::Moved { from, to: closed.tab });
         }
         Task::none()

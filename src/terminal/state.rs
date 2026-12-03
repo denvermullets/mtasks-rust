@@ -1634,6 +1634,20 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_tabs_panel_layout_comes_back_onto_its_stopped_terminals() {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a"), record("k2", "a")]);
+        t.restore_panel(&panel("columns", [Some("k2"), Some("k1"), None, None]));
+        let layout = t.stored_panel();
+        t.stop_tab(Scope::tab_n(1));
+        t.restore_panel(&StoredPanel::default());
+        t.restore_panel(&layout);
+        let (k1, k2) = (t.roster.id_of_key("k1").unwrap(), t.roster.id_of_key("k2").unwrap());
+        assert_eq!((t.panel.panes[0], t.panel.panes[1]), (Some(k2), Some(k1)));
+        assert_eq!(t.stored_panel(), layout);
+    }
+
+    #[test]
     fn a_click_on_a_team_with_no_open_terminals_leaves_the_panel_alone() {
         let mut t = TerminalState::new();
         // Restored and not started: in the strip, but not open.
