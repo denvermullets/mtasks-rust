@@ -9655,10 +9655,10 @@ impl App {
         };
 
         // Overlay modals
-        let content: Element<'_, Message> = match &self.modal {
+        let modal_layer: Option<Element<'_, Message>> = match &self.modal {
             Modal::DisplayOptions => {
                 let panel = display_panel::display_view(self.board_display(), self.save_view_block_reason());
-                modal_over(base, display_panel::popover(panel)).into()
+                modal_layer(display_panel::popover(panel)).into()
             }
             Modal::FilterPanel => {
                 let panel = display_panel::filter_view(
@@ -9675,21 +9675,21 @@ impl App {
                         offer_unassigned: self.open_view.is_none(),
                     },
                 );
-                modal_over(base, display_panel::popover(panel)).into()
+                modal_layer(display_panel::popover(panel)).into()
             }
             // Full pages in the main pane (see `form_page_view`), not overlays.
-            Modal::IssueForm | Modal::ProjectForm | Modal::RecurringForm => base,
+            Modal::IssueForm | Modal::ProjectForm | Modal::RecurringForm => None,
             Modal::Labels => {
                 if let Some(ref form) = self.label_form {
                     let modal = labels_view::modal_view(form, &self.labels);
-                    modal_over(base, modal).into()
+                    modal_layer(modal).into()
                 } else {
-                    base
+                    None
                 }
             }
             Modal::CsvImport => match self.csv_import {
-                Some(ref state) => modal_over(base, csv_import::view(state)).into(),
-                None => base,
+                Some(ref state) => modal_layer(csv_import::view(state)).into(),
+                None => None,
             },
             Modal::DeleteConfirm(issue_id) => {
                 let issue_title = self
@@ -9700,7 +9700,7 @@ impl App {
                     .unwrap_or("this issue");
 
                 let confirm = delete_confirm_modal(issue_title);
-                modal_over(base, confirm).into()
+                modal_layer(confirm).into()
             }
             Modal::QuitConfirm => {
                 let pending = self.updater.view().ready.map(|r| r.version);
@@ -9712,7 +9712,7 @@ impl App {
                     "Quit",
                     Message::QuitConfirmed,
                 );
-                modal_over(base, confirm).into()
+                modal_layer(confirm).into()
             }
             Modal::RestartConfirm(version) => {
                 let confirm = crate::views::terminal_panel::confirm_modal_with(
@@ -9723,7 +9723,7 @@ impl App {
                     "Not now",
                     Message::CloseModal,
                 );
-                modal_over(base, confirm).into()
+                modal_layer(confirm).into()
             }
             Modal::TabCloseConfirm(key) => {
                 let names = self.terminals.busy_names(*key);
@@ -9740,7 +9740,7 @@ impl App {
                     "Close",
                     Message::Tab(TabMessage::CloseConfirmed(*key)),
                 );
-                modal_over(base, confirm).into()
+                modal_layer(confirm).into()
             }
             Modal::TerminalCloseConfirm(id) => {
                 let name = self.terminals.name_of(*id).unwrap_or_else(|| "this Terminal".into());
@@ -9750,7 +9750,7 @@ impl App {
                     "Close",
                     Message::Terminal(crate::terminal::TerminalMessage::CloseConfirmed(*id)),
                 );
-                modal_over(base, confirm).into()
+                modal_layer(confirm).into()
             }
             Modal::UpdatePopover => match self.updater.view().ready {
                 Some(ready) => {
@@ -9764,9 +9764,9 @@ impl App {
                         on_image: None,
                     };
                     let pop = crate::views::update_chip::popover(&ready, self.updater.installed(), &ctx);
-                    modal_over(base, pop).into()
+                    modal_layer(pop).into()
                 }
-                None => base,
+                None => None,
             },
             Modal::WhatsNew => {
                 let ctx = crate::views::body::BodyCtx {
@@ -9778,11 +9778,9 @@ impl App {
                     pending_paths: None,
                     on_image: None,
                 };
-                modal_over(base, crate::views::whats_new::view(&ctx)).into()
+                modal_layer(crate::views::whats_new::view(&ctx)).into()
             }
-            Modal::NewDashboard => modal_over(
-                base,
-                dashboard_form_modal(
+            Modal::NewDashboard => modal_layer(dashboard_form_modal(
                     "New dashboard",
                     "Create",
                     Message::NewDashboardSubmit,
@@ -9790,9 +9788,7 @@ impl App {
                 )
             )
             .into(),
-            Modal::EditDashboard => modal_over(
-                base,
-                dashboard_form_modal(
+            Modal::EditDashboard => modal_layer(dashboard_form_modal(
                     "Edit dashboard",
                     "Save",
                     Message::EditDashboardSubmit,
@@ -9800,9 +9796,7 @@ impl App {
                 )
             )
             .into(),
-            Modal::NewGroup => modal_over(
-                base,
-                crate::views::group_form::modal(
+            Modal::NewGroup => modal_layer(crate::views::group_form::modal(
                     &self.group_form.draft,
                     &self.teams,
                     &self.projects,
@@ -9812,9 +9806,7 @@ impl App {
                 )
             )
             .into(),
-            Modal::EditGroup(_) => modal_over(
-                base,
-                crate::views::group_form::modal(
+            Modal::EditGroup(_) => modal_layer(crate::views::group_form::modal(
                     &self.group_form.draft,
                     &self.teams,
                     &self.projects,
@@ -9824,14 +9816,10 @@ impl App {
                 )
             )
             .into(),
-            Modal::SaveView => modal_over(
-                base,
-                save_view_modal("Save view", &self.save_view_name, self.save_view_error)
+            Modal::SaveView => modal_layer(save_view_modal("Save view", &self.save_view_name, self.save_view_error)
             )
             .into(),
-            Modal::RenameSavedView(_) => modal_over(
-                base,
-                save_view_modal("Rename view", &self.save_view_name, self.save_view_error)
+            Modal::RenameSavedView(_) => modal_layer(save_view_modal("Rename view", &self.save_view_name, self.save_view_error)
             )
             .into(),
             Modal::DeleteDashboardConfirm(id) => {
@@ -9844,9 +9832,7 @@ impl App {
                 let body = format!(
                     "Delete the dashboard \"{name}\" and its groups? Issues are not affected."
                 );
-                modal_over(
-                    base,
-                    delete_modal("Delete Dashboard?", body, Message::DeleteDashboardConfirmed)
+                modal_layer(delete_modal("Delete Dashboard?", body, Message::DeleteDashboardConfirmed)
                 )
                 .into()
             }
@@ -9858,9 +9844,7 @@ impl App {
                     .map(|c| c.group.name.clone())
                     .unwrap_or_default();
                 let body = format!("Delete the group \"{name}\"? Issues are not affected.");
-                modal_over(
-                    base,
-                    delete_modal("Delete Group?", body, Message::DeleteDashboardGroupConfirmed)
+                modal_layer(delete_modal("Delete Group?", body, Message::DeleteDashboardGroupConfirmed)
                 )
                 .into()
             }
@@ -9873,9 +9857,7 @@ impl App {
                     .map(|v| v.name.clone())
                     .unwrap_or_default();
                 let body = format!("Delete the view \"{name}\"? Issues are not affected.");
-                modal_over(
-                    base,
-                    delete_modal("Delete View?", body, Message::DeleteSavedViewConfirmed)
+                modal_layer(delete_modal("Delete View?", body, Message::DeleteSavedViewConfirmed)
                 )
                 .into()
             }
@@ -9887,7 +9869,7 @@ impl App {
                     .map(|l| l.name)
                     .unwrap_or_default();
                 let count = queries::label_issue_count(&conn, label_id).unwrap_or(0);
-                modal_over(base, delete_label_confirm_modal(name, count)).into()
+                modal_layer(delete_label_confirm_modal(name, count)).into()
             }
             Modal::DeleteRecurringConfirm(id) => {
                 let title = self
@@ -9900,18 +9882,16 @@ impl App {
                     "Delete the recurring issue \"{title}\"? It will stop creating issues; \
                      issues it already created are kept."
                 );
-                modal_over(
-                    base,
-                    delete_modal("Delete Recurring Issue?", body, Message::DeleteRecurringConfirmed)
+                modal_layer(delete_modal("Delete Recurring Issue?", body, Message::DeleteRecurringConfirmed)
                 )
                 .into()
             }
             Modal::DeleteCommentConfirm(comment_id) => {
                 let replies = queries::comment_reply_count(&self.db(), comment_id).unwrap_or(0);
-                modal_over(base, delete_comment_confirm_modal(replies)).into()
+                modal_layer(delete_comment_confirm_modal(replies)).into()
             }
             Modal::Lightbox(state) => {
-                modal_over(base, crate::views::lightbox::view(state, &self.images)).into()
+                modal_layer(crate::views::lightbox::view(state, &self.images)).into()
             }
             Modal::DeleteAttachmentConfirm(id) => {
                 let name = crate::db::attachments::get(&self.db(), id)
@@ -9920,9 +9900,7 @@ impl App {
                     .map(|a| a.filename)
                     .unwrap_or_default();
                 let body = format!("Delete the attachment \"{name}\"? This can't be undone.");
-                modal_over(
-                    base,
-                    delete_modal("Delete Attachment?", body, Message::DeleteAttachmentConfirmed)
+                modal_layer(delete_modal("Delete Attachment?", body, Message::DeleteAttachmentConfirmed)
                 )
                 .into()
             }
@@ -9952,15 +9930,15 @@ impl App {
                     }
                     let modal =
                         issue_picker::view(picker, &self.issues, self.selected_team(), &excluded);
-                    modal_over(base, modal).into()
+                    modal_layer(modal).into()
                 }
-                _ => base,
+                _ => None,
             },
             // Drawn by the issue sidebar as the field's dropdown.
-            Modal::PropertyPicker(state) if state.in_sidebar => base,
+            Modal::PropertyPicker(state) if state.in_sidebar => None,
             Modal::PropertyPicker(state) => {
                 let window = iced::Size::new(self.window_width, self.window_height);
-                modal_over(base, property_picker::view(state, window)).into()
+                modal_layer(property_picker::view(state, window)).into()
             }
             Modal::MoveTeam(issue_id) => {
                 let source = self
@@ -9969,25 +9947,33 @@ impl App {
                     .find(|i| i.id == *issue_id)
                     .map(|i| i.team_id.as_str());
                 let targets = team_picker::move_targets(&self.teams, source.unwrap_or_default());
-                modal_over(base, team_picker::view(&targets)).into()
+                modal_layer(team_picker::view(&targets)).into()
             }
             Modal::RoadmapAdd(commitment) => {
                 let modal =
                     roadmap_view::add_modal_view(*commitment, &self.projects, self.selected_team());
-                modal_over(base, modal).into()
+                modal_layer(modal).into()
             }
             Modal::TeamMembers(team_id) => match self.teams.iter().find(|t| t.id == *team_id) {
                 Some(team) => {
                     let modal = team_members::modal_view(team, &self.team_members);
-                    modal_over(base, modal).into()
+                    modal_layer(modal).into()
                 }
-                None => base,
+                None => None,
             },
             Modal::CommandPalette(palette) => {
-                modal_over(base, command_palette::view(palette)).into()
+                modal_layer(command_palette::view(palette)).into()
             }
-            Modal::None => base,
+            Modal::None => None,
         };
+        // Always a stack, empty when no modal is open: wrapping `base` only
+        // while a modal shows changes the tree's shape, and iced then rebuilds
+        // the widget state underneath, scrolling the page back to the top.
+        let content: Element<'_, Message> = iced::widget::stack![
+            base,
+            modal_layer.unwrap_or_else(|| iced::widget::Space::new().width(0).height(0).into())
+        ]
+        .into();
 
         // The title strip goes outside the modals so they don't cover it, but
         // inside the stacks below: the hover card is placed in window coordinates.
@@ -10377,11 +10363,11 @@ fn save_view_modal<'a>(title: &'a str, name: &'a str, error: Option<&'static str
         .into()
 }
 
-/// `layer` stacked over `base` as a modal: `opaque` captures clicks over the
-/// layer and makes the stack hide the cursor from `base`, so nothing behind a
-/// modal gets clicks, hover or scroll.
-fn modal_over<'a>(base: Element<'a, Message>, layer: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    iced::widget::stack![base, iced::widget::opaque(layer)].into()
+/// `layer` as the modal stacked over the page: `opaque` captures clicks over
+/// the layer and makes the stack hide the cursor from the page, so nothing
+/// behind a modal gets clicks, hover or scroll.
+fn modal_layer<'a>(layer: impl Into<Element<'a, Message>>) -> Option<Element<'a, Message>> {
+    Some(iced::widget::opaque(layer))
 }
 
 fn delete_modal<'a>(title: &'a str, body: String, confirm: Message) -> Element<'a, Message> {

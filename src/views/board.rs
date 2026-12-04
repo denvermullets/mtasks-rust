@@ -608,7 +608,8 @@ fn issue_card<'a>(
         ),
         issue.id.clone(),
         Message::CardHover,
-    );
+    )
+    .track_rect();
     if data.deps.is_some() {
         crate::views::dep_overlay::dep_anchor(issue.id.clone(), card).into()
     } else {

@@ -14,6 +14,12 @@
 //! untranslated) gives the window rectangle. Enter always follows a pointer
 //! move, so that position is known when it matters.
 //!
+//! Inside also changes when the content scrolls under a still pointer. A
+//! scrollable hands its content the wheel event before it moves, so that event
+//! sees the old offset; the redraw that follows sees the new one, and the
+//! widget re-checks there too. Without it the hovered row lags a scroll behind
+//! the pointer, and a card shortcut acts on the row the list scrolled away.
+//!
 //! The widget never captures an event, so the row's own buttons (open, remove)
 //! and focus behave as before. Hand the result to `BodyHover::body_hover` with
 //! the widget's owner id, like a body span.
@@ -59,6 +65,7 @@ pub struct RowHover<'a, Message, T = Anchor> {
     anchor: T,
     on_hover: OnHover<'a, T, Message>,
     dismiss_on_press: bool,
+    track_rect: bool,
 }
 
 /// Wrap `content` as the hover anchor for `anchor`. `on_hover` gets this
@@ -69,7 +76,13 @@ pub fn row_hover<'a, Message, T: Clone + 'a>(
     anchor: T,
     on_hover: impl Fn(u64, Option<(T, Rectangle)>) -> Message + 'a,
 ) -> RowHover<'a, Message, T> {
-    RowHover { content: content.into(), anchor, on_hover: Box::new(on_hover), dismiss_on_press: false }
+    RowHover {
+        content: content.into(),
+        anchor,
+        on_hover: Box::new(on_hover),
+        dismiss_on_press: false,
+        track_rect: false,
+    }
 }
 
 impl<'a, Message, T> RowHover<'a, Message, T> {
@@ -80,6 +93,15 @@ impl<'a, Message, T> RowHover<'a, Message, T> {
         self.dismiss_on_press = true;
         self
     }
+
+    /// While inside, report the enter again whenever the row's window
+    /// rectangle moves (the list scrolled under a still pointer), so whatever
+    /// is anchored to the row lands beside it. Off for hover cards, where a
+    /// repeated enter would restart the card.
+    pub fn track_rect(mut self) -> Self {
+        self.track_rect = true;
+        self
+    }
 }
 
 struct State {
@@ -87,6 +109,8 @@ struct State {
     owner: u64,
     /// Last pointer position seen in a raw `CursorMoved` (window space).
     window_cursor: Option<Point>,
+    /// The rectangle last reported with an enter.
+    rect: Option<Rectangle>,
 }
 
 impl<'a, Message: 'a, T: Clone + 'a> Widget<Message, Theme, iced::Renderer> for RowHover<'a, Message, T> {
@@ -99,6 +123,7 @@ impl<'a, Message: 'a, T: Clone + 'a> Widget<Message, Theme, iced::Renderer> for 
             inside: InsideTracker::default(),
             owner: NEXT_OWNER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             window_cursor: None,
+            rect: None,
         })
     }
 
@@ -139,28 +164,34 @@ impl<'a, Message: 'a, T: Clone + 'a> Widget<Message, Theme, iced::Renderer> for 
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        if let Event::Mouse(mouse_event) = &event {
+        let redraw = matches!(event, Event::Window(iced::window::Event::RedrawRequested(_)));
+        if matches!(event, Event::Mouse(_)) || redraw {
             let state = tree.state.downcast_mut::<State>();
-            if let mouse::Event::CursorMoved { position } = mouse_event {
+            if let Event::Mouse(mouse::Event::CursorMoved { position }) = event {
                 state.window_cursor = Some(*position);
             }
             let bounds = layout.bounds();
+            // Content space inside a scrollable; window space otherwise.
+            // Without a seen move, fall back to the layout bounds.
+            let rect = match (cursor.position(), state.window_cursor) {
+                (Some(at), Some(w)) => window_rect(bounds, at, w),
+                _ => bounds,
+            };
             if let Some(entered) = state.inside.observe(cursor.is_over(bounds)) {
                 let hover = if entered {
-                    // Content space inside a scrollable; window space otherwise.
-                    // Without a seen move, fall back to the layout bounds.
-                    let rect = match (cursor.position(), state.window_cursor) {
-                        (Some(at), Some(w)) => window_rect(bounds, at, w),
-                        _ => bounds,
-                    };
+                    state.rect = Some(rect);
                     Some((self.anchor.clone(), rect))
                 } else {
+                    state.rect = None;
                     None
                 };
                 shell.publish((self.on_hover)(state.owner, hover));
+            } else if self.track_rect && state.inside.inside && redraw && state.rect != Some(rect) {
+                state.rect = Some(rect);
+                shell.publish((self.on_hover)(state.owner, Some((self.anchor.clone(), rect))));
             } else if self.dismiss_on_press
                 && state.inside.inside
-                && matches!(mouse_event, mouse::Event::ButtonPressed(_))
+                && matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_)))
             {
                 shell.publish((self.on_hover)(state.owner, None));
             }
