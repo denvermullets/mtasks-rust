@@ -712,11 +712,12 @@ pub enum Message {
     InboxOpenAt(usize),
     /// Mark the selected Inbox Notification read (`r`).
     InboxMarkRead,
-    /// Open the selected Notification's issue and mark it read (Enter).
+    /// Open the selected Notification's issue in a new Tab and mark it read
+    /// (Enter).
     InboxOpen,
     /// The one-shot fetch for a Notification's un-mirrored issue finished
-    /// (issue remote id, result).
-    InboxIssueFetched(i64, Result<(), String>),
+    /// (issue remote id, open in a new Tab, result).
+    InboxIssueFetched(i64, bool, Result<(), String>),
     /// Leave an issue detail opened from the Inbox and return there.
     BackToInbox,
     /// A native banner was clicked: open its Notification's issue, or the Inbox.
@@ -3158,7 +3159,7 @@ impl App {
             return self.open_issue_from_dashboard(dashboard_id, issue);
         }
         if self.view == View::Inbox {
-            return self.open_issue_from_inbox(issue);
+            return self.open_issue_from_inbox(issue, false);
         }
         if self.view == View::MyIssues {
             self.selected_team_id = Some(issue.team_id.clone());
@@ -3210,13 +3211,50 @@ impl App {
 
     /// Open `issue` from the Inbox: select its own team (like My Issues) so the
     /// detail is that team's, and remember to return to the Inbox on Back.
-    fn open_issue_from_inbox(&mut self, issue: Issue) -> Task<Message> {
+    /// With `new_tab`, it opens in a new Tab (on the Inbox, so Back works) and
+    /// the Tab the click came from stays on the Inbox.
+    fn open_issue_from_inbox(&mut self, issue: Issue, new_tab: bool) -> Task<Message> {
+        let tab = if new_tab { self.open_new_tab() } else { Task::none() };
         self.selected_team_id = Some(issue.team_id.clone());
         self.view = View::Board;
         self.reload_data();
         self.detail_from_my_issues = false;
         self.detail_from_inbox = true;
-        self.open_issue_detail(&issue)
+        Task::batch([tab, self.open_issue_detail(&issue)])
+    }
+
+    /// Open the selected Inbox Notification's issue and mark it read,
+    /// fetching the issue first when it isn't mirrored.
+    fn open_selected_inbox(&mut self, new_tab: bool) -> Task<Message> {
+        let Some(n) = self.mark_selected_inbox_read() else {
+            return Task::none();
+        };
+        let conn = self.db();
+        match crate::inbox::resolve_target(&conn, &n) {
+            crate::inbox::OpenTarget::Local(issue) => {
+                drop(conn);
+                self.open_issue_from_inbox(*issue, new_tab)
+            }
+            crate::inbox::OpenTarget::Fetch { team_remote_id, local_team_id, issue_remote_id } => {
+                let base_url = self.config.api_base_url.trim().to_string();
+                let token = self.config.api_token.clone().unwrap_or_default();
+                let Ok(client) = ApiClient::new(base_url, token) else {
+                    self.push_toast("Can't open issue: not signed in", ToastKind::Error, false);
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        SyncEngine::fetch_issue(&client, team_remote_id, &local_team_id, issue_remote_id)
+                            .await
+                    },
+                    move |r| Message::InboxIssueFetched(issue_remote_id, new_tab, r),
+                )
+            }
+            crate::inbox::OpenTarget::Unavailable => {
+                self.push_toast("This notification has no issue to open", ToastKind::Info, false);
+                Task::none()
+            }
+        }
     }
 
     /// Mark the selected Inbox Notification read in the mirror and refresh the
@@ -5805,37 +5843,8 @@ impl App {
             Message::InboxMarkRead => {
                 self.mark_selected_inbox_read();
             }
-            Message::InboxOpen => {
-                let Some(n) = self.mark_selected_inbox_read() else {
-                    return Task::none();
-                };
-                let conn = self.db();
-                match crate::inbox::resolve_target(&conn, &n) {
-                    crate::inbox::OpenTarget::Local(issue) => {
-                        drop(conn);
-                        return self.open_issue_from_inbox(*issue);
-                    }
-                    crate::inbox::OpenTarget::Fetch { team_remote_id, local_team_id, issue_remote_id } => {
-                        let base_url = self.config.api_base_url.trim().to_string();
-                        let token = self.config.api_token.clone().unwrap_or_default();
-                        let Ok(client) = ApiClient::new(base_url, token) else {
-                            self.push_toast("Can't open issue: not signed in", ToastKind::Error, false);
-                            return Task::none();
-                        };
-                        return Task::perform(
-                            async move {
-                                SyncEngine::fetch_issue(&client, team_remote_id, &local_team_id, issue_remote_id)
-                                    .await
-                            },
-                            move |r| Message::InboxIssueFetched(issue_remote_id, r),
-                        );
-                    }
-                    crate::inbox::OpenTarget::Unavailable => {
-                        self.push_toast("This notification has no issue to open", ToastKind::Info, false);
-                    }
-                }
-            }
-            Message::InboxIssueFetched(issue_remote_id, result) => {
+            Message::InboxOpen => return self.open_selected_inbox(true),
+            Message::InboxIssueFetched(issue_remote_id, new_tab, result) => {
                 if self.view != View::Inbox {
                     return Task::none();
                 }
@@ -5846,7 +5855,7 @@ impl App {
                     Err(_) => None,
                 };
                 match found {
-                    Some(issue) => return self.open_issue_from_inbox(issue),
+                    Some(issue) => return self.open_issue_from_inbox(issue, new_tab),
                     None => self.push_toast("Couldn't load that issue", ToastKind::Error, false),
                 }
             }
@@ -5867,6 +5876,12 @@ impl App {
                 if let crate::db::notifications::BannerTarget::Terminal(raw) = target {
                     return Task::batch([focus, self.reveal_terminal(crate::terminal::TerminalId(raw))]);
                 }
+                // A Notification opens in a new Tab (on the Inbox, then its
+                // issue), leaving the Tab you were on as it was.
+                let tab = match target {
+                    crate::db::notifications::BannerTarget::Notification(_) => self.open_new_tab(),
+                    _ => Task::none(),
+                };
                 self.commit_issue_detail();
                 self.commit_project_detail();
                 self.detail_from_my_issues = false;
@@ -5892,10 +5907,13 @@ impl App {
                 }
                 // Pruned locally: stay on the Inbox.
                 let open = match self.inbox.index_of(remote_id) {
-                    Some(i) => self.update(Message::InboxOpenAt(i)),
+                    Some(i) => {
+                        self.inbox.selected = i;
+                        self.open_selected_inbox(false)
+                    }
                     None => self.scroll_inbox_to_selection(),
                 };
-                return Task::batch([focus, open]);
+                return Task::batch([focus, tab, open]);
             }
             Message::InboxMarkAllRead => {
                 let conn = self.db();
