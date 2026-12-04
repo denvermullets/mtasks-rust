@@ -618,18 +618,27 @@ fn parent_block<'a>(parent: Option<&'a Issue>, team: Option<&'a Team>) -> Elemen
             .align_y(Alignment::Center)
             .push(text("Sub-issue of").size(type_scale::XS).color(t::text_muted()))
             .push(
+                // Title fills (and wraps in) the leftover width so Change /
+                // Remove keep their size on narrow panels.
                 button(
                     row![]
                         .spacing(space::S1_5)
+                        .align_y(Alignment::Start)
                         .push(
                             text(issue_identifier(p, team))
                                 .size(type_scale::XS)
                                 .color(t::text_muted()),
                         )
-                        .push(text(&p.title).size(type_scale::XS).color(t::text_primary())),
+                        .push(
+                            text(&p.title)
+                                .size(type_scale::XS)
+                                .color(t::text_primary())
+                                .width(Length::Fill),
+                        ),
                 )
                 .on_press(Message::OpenIssueDetail(p.id.clone()))
                 .padding(0)
+                .width(Length::Fill)
                 .style(button::text),
             )
             .push(link("Change", Message::OpenParentPicker))
@@ -1357,7 +1366,9 @@ fn referenced_in_section<'a>(
         let row_button = button(
             row![]
                 .spacing(space::S2)
-                .align_y(Alignment::Center)
+                // Top-align so the identifier sits on the title's first line
+                // when the title wraps.
+                .align_y(Alignment::Start)
                 .push(
                     text(issue_identifier(src, team))
                         .size(type_scale::XS)
