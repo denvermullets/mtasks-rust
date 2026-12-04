@@ -667,6 +667,9 @@ pub enum Message {
     CommentFilesPicked(Vec<std::path::PathBuf>),
     /// Remove a staged composer file (local attachment id) before sending.
     RemoveStagedFile(String),
+    /// × on a composer thumbnail (JRST-614): drop the pasted image's token from
+    /// the draft and cancel its upload (local attachment id).
+    RemoveComposerImage(String),
 
     // CSV import / export (sidebar footer)
     /// Export the selected team's issues via a native save dialog.
@@ -1951,6 +1954,18 @@ impl App {
         }
         self.detail_comment_authors =
             queries::comment_authors(conn, &self.detail_comments).unwrap_or_default();
+        self.load_composer_images(conn);
+    }
+
+    /// JRST-614: reload the pasted-image rows of the open comment and reply
+    /// drafts, for the thumbnail strips under the composers.
+    fn load_composer_images(&mut self, conn: &rusqlite::Connection) {
+        use crate::db::attachments::{list_for_owner, OwnerKind, UploadKind};
+        let Some(d) = self.comment_drafts_mut() else { return };
+        let mut rows = list_for_owner(conn, OwnerKind::Comment, &d.files.comment_id).unwrap_or_default();
+        rows.extend(list_for_owner(conn, OwnerKind::Comment, &d.files.reply_id).unwrap_or_default());
+        rows.retain(|a| a.upload_kind == UploadKind::InlineImage);
+        d.files.inline = rows;
     }
 
     /// JRST-214: a failed inline image was removed; drop its placeholder from the
@@ -7914,6 +7929,7 @@ impl App {
                         editor.perform(iced::widget::text_editor::Action::Edit(
                             iced::widget::text_editor::Edit::Paste(std::sync::Arc::new(text)),
                         ));
+                        self.load_composer_images(&conn);
                         self.pending_sync_count = sync_queue::pending_count(&conn).unwrap_or(0);
                     }
                     Err(reason) => self.push_toast(reason, ToastKind::Error, false),
@@ -8009,6 +8025,33 @@ impl App {
                 if !intake.refused.is_empty() {
                     self.push_toast(intake.refused.join("\n"), ToastKind::Error, false);
                 }
+                self.pending_sync_count = sync_queue::pending_count(&conn).unwrap_or(0);
+            }
+
+            Message::RemoveComposerImage(id) => {
+                let conn = self.db();
+                let Ok(Some(row)) = crate::db::attachments::get(&conn, &id) else {
+                    return Task::none();
+                };
+                if let (Some(uuid), Some(d)) = (row.placeholder_uuid.as_deref(), self.comment_drafts_mut()) {
+                    let editor = if row.owner_id == d.files.reply_id {
+                        Some(d.reply)
+                    } else if row.owner_id == d.files.comment_id {
+                        Some(d.comment)
+                    } else {
+                        None
+                    };
+                    if let Some(editor) = editor {
+                        let before = editor.text_without_trailing_newline();
+                        let after = crate::mentions::strip_placeholder(&before, uuid);
+                        if after != before {
+                            editor.replace_text(&after);
+                        }
+                    }
+                }
+                // Refuses synced rows, so a posted image can't be cancelled here.
+                let _ = crate::db::attachments::remove_local(&conn, &id);
+                self.load_composer_images(&conn);
                 self.pending_sync_count = sync_queue::pending_count(&conn).unwrap_or(0);
             }
 

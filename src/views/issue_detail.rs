@@ -78,6 +78,10 @@ pub struct ComposerFiles {
     pub files: Vec<Attachment>,
     /// Id the open inline reply will be inserted with (owns its pasted images).
     pub reply_id: String,
+    /// Pasted-image rows owned by `comment_id` or `reply_id` (JRST-614), for
+    /// the thumbnail strip under each composer. Reloaded from SQLite after a
+    /// paste and on every detail reload (so after each sync cycle).
+    pub inline: Vec<Attachment>,
 }
 
 impl Default for ComposerFiles {
@@ -86,6 +90,7 @@ impl Default for ComposerFiles {
             comment_id: uuid::Uuid::new_v4().to_string(),
             files: Vec::new(),
             reply_id: uuid::Uuid::new_v4().to_string(),
+            inline: Vec::new(),
         }
     }
 }
@@ -319,6 +324,7 @@ pub fn view<'a>(
                 reply_to: detail.reply_to.as_deref(),
                 reply_composer: &detail.reply_composer,
                 suggest: detail.suggest.as_ref(),
+                composer_files: &detail.composer_files,
                 comment_attachments,
                 images,
                 host,
@@ -1407,7 +1413,7 @@ fn comments_section<'a>(
         container(new_comment_composer(
             &detail.comment_composer,
             detail.suggest.as_ref(),
-            &detail.composer_files.files,
+            &detail.composer_files,
         ))
         .padding(iced::Padding::ZERO.top(space::S4)),
     );
@@ -1442,6 +1448,8 @@ pub struct ThreadCtx<'a, 'b> {
     pub reply_to: Option<&'a str>,
     pub reply_composer: &'a crate::undo_editor::UndoableContent,
     pub suggest: Option<&'a SuggestState>,
+    /// Owner ids + pasted-image rows of the open composers (reply thumbnails).
+    pub composer_files: &'a ComposerFiles,
     /// Files per comment, keyed by the comment's local id.
     pub comment_attachments: &'a CommentAttachments,
     /// Image fetch state, for attachment thumbnails.
@@ -1465,7 +1473,7 @@ pub fn push_thread<'a>(
     for (depth, comment) in thread {
         col = col.push(comment_row(depth, comment, ctx));
         if ctx.reply_to == Some(comment.id.as_str()) {
-            col = col.push(reply_composer(depth + 1, ctx.reply_composer, ctx.suggest));
+            col = col.push(reply_composer(depth + 1, ctx.reply_composer, ctx.suggest, ctx.composer_files));
             col = col.push(
                 suggestion_list(ctx.suggest, EditorTarget::Reply).map(|e| indent(depth + 1, e)),
             );
@@ -1478,8 +1486,10 @@ pub fn push_thread<'a>(
 pub fn new_comment_composer<'a>(
     content: &'a crate::undo_editor::UndoableContent,
     suggest: Option<&'a SuggestState>,
-    staged: &'a [Attachment],
+    files: &'a ComposerFiles,
 ) -> Element<'a, Message> {
+    let staged = &files.files;
+    let images = draft_images(&files.inline, &files.comment_id, &content.text());
     column![]
         .spacing(space::S2)
         .push(
@@ -1500,6 +1510,7 @@ pub fn new_comment_composer<'a>(
             .height(Length::Fixed(80.0)),
         )
         .push(suggestion_list(suggest, EditorTarget::Comment))
+        .push(thumbnail_strip(&images))
         .push((!staged.is_empty()).then(|| staged_chips(staged)))
         .push(
             row![]
@@ -1517,6 +1528,112 @@ pub fn new_comment_composer<'a>(
                         .style(small_button_style(button::secondary)),
                 ),
         )
+        .into()
+}
+
+/// The pasted images a composer draft still points at (JRST-614): `owner_id`'s
+/// inline rows whose `jait-pending://<uuid>` is in `draft`, in draft order. A
+/// token deleted by hand drops its image from the strip. Pure.
+pub fn draft_images<'a>(rows: &'a [Attachment], owner_id: &str, draft: &str) -> Vec<&'a Attachment> {
+    let mut found: Vec<(usize, &Attachment)> = rows
+        .iter()
+        .filter(|a| a.owner_id == owner_id)
+        .filter(|a| a.upload_kind == crate::db::attachments::UploadKind::InlineImage)
+        .filter(|a| a.outbox_path.is_some())
+        .filter_map(|a| {
+            let uuid = a.placeholder_uuid.as_deref()?;
+            let at = draft.find(&format!("{}{uuid})", crate::mentions::PENDING_SCHEME))?;
+            Some((at, a))
+        })
+        .collect();
+    found.sort_by_key(|(at, _)| *at);
+    found.into_iter().map(|(_, a)| a).collect()
+}
+
+/// How far a pasted image's upload has got, as its thumbnail shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThumbState {
+    Uploading,
+    /// Bytes are on the server; the row waits for the comment to be posted.
+    Uploaded,
+    Failed(String),
+}
+
+/// Pure: a pending inline row is uploaded once it has a signed id.
+pub fn thumb_state(a: &Attachment) -> ThumbState {
+    use crate::db::attachments::UploadState;
+    match a.upload_state {
+        UploadState::Failed => {
+            ThumbState::Failed(a.failure_reason.clone().unwrap_or_else(|| "unknown error".into()))
+        }
+        UploadState::Pending if a.signed_id.is_none() => ThumbState::Uploading,
+        _ => ThumbState::Uploaded,
+    }
+}
+
+/// Thumbnail height in the composer strip.
+const THUMB_HEIGHT: f32 = 64.0;
+/// Widest a thumbnail is drawn (very wide screenshots scale down to fit).
+const THUMB_MAX_WIDTH: f32 = 160.0;
+/// Opacity of a thumbnail whose upload hasn't finished.
+const THUMB_UPLOADING_OPACITY: f32 = 0.45;
+
+/// One thumbnail per pasted image still in the draft, with an × that removes
+/// the image and its token. Nothing when the draft has none.
+fn thumbnail_strip<'a>(images: &[&'a Attachment]) -> Option<Element<'a, Message>> {
+    if images.is_empty() {
+        return None;
+    }
+    let mut strip = row![].spacing(space::S2).align_y(Alignment::Start);
+    for a in images {
+        strip = strip.push(thumbnail(a));
+    }
+    Some(strip.wrap().into())
+}
+
+fn thumbnail<'a>(a: &'a Attachment) -> Element<'a, Message> {
+    let state = thumb_state(a);
+    let path = a.outbox_path.clone().unwrap_or_default();
+    let opacity = if state == ThumbState::Uploaded { 1.0 } else { THUMB_UPLOADING_OPACITY };
+    let picture = container(
+        iced::widget::image(path)
+            .height(Length::Fixed(THUMB_HEIGHT))
+            .content_fit(iced::ContentFit::ScaleDown)
+            .opacity(opacity),
+    )
+    .max_width(THUMB_MAX_WIDTH);
+    let status: Option<Element<'a, Message>> = match state {
+        ThumbState::Uploading => {
+            Some(text("Uploading…").size(type_scale::XS).color(t::text_muted()).into())
+        }
+        ThumbState::Uploaded => None,
+        ThumbState::Failed(reason) => Some(
+            iced::widget::tooltip(
+                button(text("Retry").size(type_scale::XS).color(t::danger()))
+                    .on_press(Message::RetryUpload(a.id.clone()))
+                    .padding(0)
+                    .style(button::text),
+                text(format!("Upload failed: {reason}")).size(type_scale::XS),
+                iced::widget::tooltip::Position::Bottom,
+            )
+            .into(),
+        ),
+    };
+    let remove = button(text("×").size(type_scale::SM).color(t::text_muted()))
+        .on_press(Message::RemoveComposerImage(a.id.clone()))
+        .padding([0.0, space::S1])
+        .style(button::text);
+    let footer = row![]
+        .spacing(space::S1)
+        .align_y(Alignment::Center)
+        .push(status)
+        .push(remove);
+    container(column![].spacing(space::S1).push(picture).push(footer).width(Length::Shrink))
+        .padding(space::S1)
+        .style(|_: &Theme| container::Style {
+            border: Border { color: t::border(), width: 1.0, radius: radius::SM.into() },
+            ..Default::default()
+        })
         .into()
 }
 
@@ -1600,7 +1717,9 @@ fn reply_composer<'a>(
     depth: usize,
     content: &'a crate::undo_editor::UndoableContent,
     suggest: Option<&'a SuggestState>,
+    files: &'a ComposerFiles,
 ) -> Element<'a, Message> {
+    let images = draft_images(&files.inline, &files.reply_id, &content.text());
     let body = column![]
         .spacing(space::S1_5)
         .push(
@@ -1620,6 +1739,7 @@ fn reply_composer<'a>(
             .size(type_scale::SM)
             .height(Length::Fixed(64.0)),
         )
+        .push(thumbnail_strip(&images))
         .push(
             row![]
                 .spacing(space::S2)
@@ -1976,5 +2096,75 @@ mod sub_issue_tests {
         canceled.canceled_at = Some("2026-01-01T00:00:00Z".into());
         assert_eq!(done_count(&[&open, &done, &canceled]), 2);
         assert_eq!(done_count(&[]), 0);
+    }
+}
+
+#[cfg(test)]
+mod composer_thumb_tests {
+    use super::*;
+    use crate::db::attachments::{OwnerKind, UploadKind, UploadState};
+    use crate::mentions::PENDING_SCHEME;
+
+    const U1: &str = "11111111-1111-4111-8111-111111111111";
+    const U2: &str = "22222222-2222-4222-8222-222222222222";
+
+    fn row(id: &str, owner: &str, uuid: &str) -> Attachment {
+        Attachment {
+            id: id.into(),
+            remote_id: None,
+            owner_kind: OwnerKind::Comment,
+            owner_id: owner.into(),
+            blob_id: None,
+            filename: "image.png".into(),
+            content_type: "image/png".into(),
+            byte_size: 10,
+            checksum: None,
+            created_at: String::new(),
+            upload_state: UploadState::Pending,
+            failure_reason: None,
+            outbox_path: Some(format!("/outbox/{id}.png")),
+            upload_kind: UploadKind::InlineImage,
+            placeholder_uuid: Some(uuid.into()),
+            signed_id: None,
+            blob_filename: None,
+        }
+    }
+
+    fn ids(found: Vec<&Attachment>) -> Vec<&str> {
+        found.into_iter().map(|a| a.id.as_str()).collect()
+    }
+
+    #[test]
+    fn only_images_whose_token_is_in_the_draft_show_in_draft_order() {
+        let rows = vec![row("a", "c1", U1), row("b", "c1", U2)];
+        let draft = format!("see ![image]({PENDING_SCHEME}{U2}) and ![image]({PENDING_SCHEME}{U1})");
+        assert_eq!(ids(draft_images(&rows, "c1", &draft)), ["b", "a"]);
+        // Token deleted by hand: its thumbnail goes.
+        let draft = format!("see ![image]({PENDING_SCHEME}{U2})");
+        assert_eq!(ids(draft_images(&rows, "c1", &draft)), ["b"]);
+        // A half-deleted token doesn't count.
+        let draft = format!("see ![image]({PENDING_SCHEME}{U2}");
+        assert!(draft_images(&rows, "c1", &draft).is_empty());
+    }
+
+    #[test]
+    fn other_owners_and_plain_attachments_are_left_out() {
+        let mut staged = row("s", "c1", U2);
+        staged.upload_kind = UploadKind::Attachment;
+        let rows = vec![row("r", "reply", U1), staged];
+        let draft = format!("![a]({PENDING_SCHEME}{U1}) ![b]({PENDING_SCHEME}{U2})");
+        assert!(draft_images(&rows, "c1", &draft).is_empty());
+        assert_eq!(ids(draft_images(&rows, "reply", &draft)), ["r"]);
+    }
+
+    #[test]
+    fn thumb_state_follows_the_upload() {
+        let mut a = row("a", "c1", U1);
+        assert_eq!(thumb_state(&a), ThumbState::Uploading);
+        a.signed_id = Some("sig".into());
+        assert_eq!(thumb_state(&a), ThumbState::Uploaded);
+        a.upload_state = UploadState::Failed;
+        a.failure_reason = Some("too big".into());
+        assert_eq!(thumb_state(&a), ThumbState::Failed("too big".into()));
     }
 }

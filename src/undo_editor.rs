@@ -214,6 +214,18 @@ impl UndoableContent {
         self.history.record(before, kind, changed);
     }
 
+    /// Replace the whole text as one undoable step (cursor ends at the end).
+    pub fn replace_text(&mut self, text: &str) {
+        // An empty paste may leave the selection; Backspace clears it.
+        let edit = if text.is_empty() { Edit::Backspace } else { Edit::Paste(Arc::new(text.to_string())) };
+        self.perform_as_one([Action::SelectAll, Action::Edit(edit)]);
+    }
+
+    /// The text without the trailing newline `Content::text` adds.
+    pub fn text_without_trailing_newline(&self) -> String {
+        self.text_only()
+    }
+
     /// Perform several actions as one undo step (inserting a suggestion is a
     /// run of Backspaces then a Paste).
     pub fn perform_as_one(&mut self, actions: impl IntoIterator<Item = Action>) {
@@ -351,6 +363,17 @@ mod tests {
         assert_eq!(text(&c), "hello ");
         c.apply(EditorAction::Redo);
         assert_eq!(text(&c), "hello world");
+    }
+
+    #[test]
+    fn replace_text_is_one_undo_step() {
+        let mut c = UndoableContent::with_text("a ![x](jait-pending://u) b");
+        c.replace_text("a  b");
+        assert_eq!(c.text_without_trailing_newline(), "a  b");
+        c.apply(EditorAction::Undo);
+        assert_eq!(c.text_without_trailing_newline(), "a ![x](jait-pending://u) b");
+        c.replace_text("");
+        assert_eq!(c.text_without_trailing_newline(), "");
     }
 
     #[test]

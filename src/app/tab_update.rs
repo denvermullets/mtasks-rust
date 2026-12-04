@@ -698,6 +698,7 @@ impl App {
             comment_id: draft.comment_id.clone(),
             files: draft.files.clone(),
             reply_id: draft.reply_id.clone(),
+            inline: Vec::new(),
         };
         match draft.owner.clone() {
             View::IssueDetail(id) => if let Ok(Some(issue)) = queries::get_issue(&conn, &id) {

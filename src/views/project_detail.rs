@@ -669,6 +669,7 @@ fn discussion_section<'a>(
         reply_to: detail.reply_to.as_deref(),
         reply_composer: &detail.reply_composer,
         suggest: detail.suggest.as_ref(),
+        composer_files: &detail.composer_files,
         comment_attachments,
         images,
         host,
@@ -678,7 +679,7 @@ fn discussion_section<'a>(
         container(new_comment_composer(
             &detail.comment_composer,
             detail.suggest.as_ref(),
-            &detail.composer_files.files,
+            &detail.composer_files,
         ))
         .padding(iced::Padding::ZERO.top(space::S4)),
     );
