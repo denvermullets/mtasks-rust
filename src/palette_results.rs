@@ -44,9 +44,17 @@ pub enum PaletteNav {
     /// Switch the project page between always-stacked cards and side by side
     /// when roomy (`Message::ToggleProjectCardsStacked`).
     ToggleProjectCardsStacked,
-    /// Dock the Terminal panel at the bottom or down the right
-    /// (`Message::ToggleTerminalDock`).
-    ToggleTerminalDock,
+    /// Split the focused Pane (`TerminalMessage::Split`), as the strip's
+    /// split button does.
+    SplitTerminal,
+    /// Back to one Pane (`TerminalMessage::Unsplit`), as the strip menu's
+    /// "Unsplit" does.
+    UnsplitTerminal,
+    /// A centre drop of this Terminal on the focused Pane
+    /// (`TerminalMessage::ShowOnFocusedPane`).
+    ShowTerminalHere(crate::terminal::TerminalId),
+    /// Dock the Terminal panel on this edge (`Message::SetTerminalDock`).
+    SetTerminalDock(crate::window_arrangement::Dock),
     /// Focus the open Tab at this position (`TabMessage::Focus`).
     Tab(usize),
     /// Open the Settings modal (`Message::OpenSettings`).
@@ -55,6 +63,8 @@ pub enum PaletteNav {
     WhatsNew,
     /// Collapse or expand the teams sidebar (`Message::ToggleSidebar`).
     ToggleSidebar,
+    /// Move the sidebar to this side (`Message::SettingsSidebarSideChanged`).
+    MoveSidebar(crate::window_arrangement::SidebarSide),
     /// Check for a newer Release (`Message::UpdateCheckClicked`).
     CheckForUpdates,
     /// Restart now (`Message::RestartNowClicked`); offered only while an Update is ready.
@@ -94,10 +104,14 @@ impl PaletteNav {
             | PaletteNav::HidePanel
             | PaletteNav::ToggleProperties
             | PaletteNav::ToggleProjectCardsStacked
-            | PaletteNav::ToggleTerminalDock
+            | PaletteNav::SetTerminalDock(_)
+            | PaletteNav::SplitTerminal
+            | PaletteNav::UnsplitTerminal
+            | PaletteNav::ShowTerminalHere(_)
             | PaletteNav::Settings
             | PaletteNav::WhatsNew
             | PaletteNav::ToggleSidebar
+            | PaletteNav::MoveSidebar(_)
             | PaletteNav::CheckForUpdates
             | PaletteNav::RestartToUpdate => "Command",
             PaletteNav::Tab(_) => "Tab",
@@ -168,10 +182,17 @@ pub struct PaletteData {
     pub terminal_focus: TerminalFocus,
     /// The Terminal panel is on screen, so it can be hidden.
     pub terminal_panel_showing: bool,
+    /// Panes in the showing panel, empty ones included (0 while it is hidden).
+    pub terminal_pane_count: usize,
+    /// This Tab's Terminals (name, in strip order) the focused Pane isn't
+    /// showing; empty while the panel is hidden.
+    pub other_terminals: Vec<(crate::terminal::TerminalId, String)>,
     /// The project page stacks its cards at every width.
     pub project_cards_stacked: bool,
-    /// The Terminal panel is docked right (else at the bottom).
-    pub terminal_dock_right: bool,
+    /// Where the Terminal panel is docked.
+    pub terminal_dock: crate::window_arrangement::Dock,
+    /// Which side the sidebar is on, so its move row names the other one.
+    pub sidebar_side: crate::window_arrangement::SidebarSide,
     /// A Staged update is ready to install (`UpdaterView.ready`).
     pub update_ready: bool,
 }
@@ -332,17 +353,51 @@ fn push_commands(needle: &str, data: &PaletteData, rows: &mut Vec<PaletteRow>) {
         }
     }
     if data.terminal_focus != TerminalFocus::Unavailable {
-        let name = if data.terminal_dock_right {
-            "Dock Terminal panel at the bottom"
-        } else {
-            "Dock Terminal panel on the right"
-        };
-        if name_matches(needle, name) {
-            rows.push(PaletteRow {
-                primary: name.to_string(),
-                secondary: "Every Tab's panel moves".to_string(),
-                nav: PaletteNav::ToggleTerminalDock,
-            });
+        use crate::window_arrangement::Dock;
+        for edge in data.terminal_dock.others() {
+            let name = match edge {
+                Dock::Bottom => "Dock Terminal panel at the bottom",
+                Dock::Left => "Dock Terminal panel on the left",
+                Dock::Right => "Dock Terminal panel on the right",
+            };
+            if name_matches(needle, name) {
+                rows.push(PaletteRow {
+                    primary: name.to_string(),
+                    secondary: "Every Tab's panel moves".to_string(),
+                    nav: PaletteNav::SetTerminalDock(edge),
+                });
+            }
+        }
+    }
+    if data.terminal_panel_showing
+        && data.terminal_pane_count < crate::terminal::pane_tree::MAX_PANES
+        && name_matches(needle, "Split Terminal")
+    {
+        rows.push(PaletteRow {
+            primary: "Split Terminal".to_string(),
+            secondary: "Split the focused pane along its longer side".to_string(),
+            nav: PaletteNav::SplitTerminal,
+        });
+    }
+    if data.terminal_panel_showing && data.terminal_pane_count > 1 && name_matches(needle, "Unsplit") {
+        rows.push(PaletteRow {
+            primary: "Unsplit".to_string(),
+            secondary: "One pane; the other Terminals stay open".to_string(),
+            nav: PaletteNav::UnsplitTerminal,
+        });
+    }
+    // Typed for, not listed by default, so the empty palette doesn't fill
+    // up with Terminal names.
+    if data.terminal_panel_showing && !needle.is_empty() {
+        for (id, terminal) in &data.other_terminals {
+            let name = format!("Show {terminal} here");
+            if name_matches(needle, &name) {
+                rows.push(PaletteRow {
+                    primary: name,
+                    secondary: String::new(),
+                    nav: PaletteNav::ShowTerminalHere(*id),
+                });
+            }
         }
     }
     match data.terminal_focus {
@@ -424,6 +479,21 @@ fn push_views(needle: &str, data: &PaletteData, rows: &mut Vec<PaletteRow>) {
             secondary: "Shortcut: \u{2318}B".to_string(),
             nav: PaletteNav::ToggleSidebar,
         });
+    }
+    // Typed for, not listed by default, named for the side it moves to.
+    {
+        use crate::window_arrangement::SidebarSide;
+        let (name, to) = match data.sidebar_side {
+            SidebarSide::Left => ("Move sidebar to the right", SidebarSide::Right),
+            SidebarSide::Right => ("Move sidebar to the left", SidebarSide::Left),
+        };
+        if !needle.is_empty() && name_matches(needle, name) {
+            rows.push(PaletteRow {
+                primary: name.to_string(),
+                secondary: "Also in Settings".to_string(),
+                nav: PaletteNav::MoveSidebar(to),
+            });
+        }
     }
     // Typed for, not listed by default, like the sidebar toggle.
     if !needle.is_empty() && name_matches(needle, "Check for updates") {
@@ -929,6 +999,25 @@ mod tests {
     }
 
     #[test]
+    fn the_move_sidebar_row_is_typed_only_and_named_for_the_other_side() {
+        use crate::window_arrangement::SidebarSide;
+        let left = data();
+        let right = PaletteData { sidebar_side: SidebarSide::Right, ..left.clone() };
+        let row = |d: &PaletteData| {
+            palette_results("move sidebar", d).into_iter().find(|r| matches!(r.nav, PaletteNav::MoveSidebar(_)))
+        };
+        let to_right = row(&left).unwrap();
+        assert_eq!(to_right.primary, "Move sidebar to the right");
+        assert_eq!(to_right.nav, PaletteNav::MoveSidebar(SidebarSide::Right));
+        let to_left = row(&right).unwrap();
+        assert_eq!(to_left.primary, "Move sidebar to the left");
+        assert_eq!(to_left.nav, PaletteNav::MoveSidebar(SidebarSide::Left));
+        for d in [&left, &right] {
+            assert!(palette_results("", d).iter().all(|r| !matches!(r.nav, PaletteNav::MoveSidebar(_))));
+        }
+    }
+
+    #[test]
     fn typing_recomputes_rows() {
         let mut state = PaletteState::new(PaletteData::default());
         assert_eq!(state.rows.len(), 7);
@@ -968,6 +1057,60 @@ mod tests {
         // Unfiltered, the commands are listed too.
         let all = palette_results("", &with(TerminalFocus::App));
         assert!(all.iter().any(|r| r.nav == PaletteNav::FocusTerminal));
+    }
+
+    #[test]
+    fn split_terminal_is_offered_only_while_showing_with_room() {
+        let split = |terminal_panel_showing, terminal_pane_count| {
+            let d = PaletteData { terminal_panel_showing, terminal_pane_count, ..PaletteData::default() };
+            palette_results("split", &d).into_iter().any(|r| r.nav == PaletteNav::SplitTerminal)
+        };
+        assert!(split(true, 1));
+        assert!(split(true, 3));
+        assert!(!split(true, 4));
+        assert!(!split(false, 1));
+        // Listed in the empty palette too.
+        let d = PaletteData { terminal_panel_showing: true, terminal_pane_count: 1, ..PaletteData::default() };
+        assert!(palette_results("", &d).iter().any(|r| r.nav == PaletteNav::SplitTerminal));
+    }
+
+    #[test]
+    fn unsplit_is_offered_only_while_showing_more_than_one_pane() {
+        let unsplit = |terminal_panel_showing, terminal_pane_count| {
+            let d = PaletteData { terminal_panel_showing, terminal_pane_count, ..PaletteData::default() };
+            palette_results("unsplit", &d).into_iter().find(|r| r.nav == PaletteNav::UnsplitTerminal)
+        };
+        assert!(unsplit(true, 1).is_none());
+        assert!(unsplit(false, 2).is_none());
+        let row = unsplit(true, 2).expect("offered with two panes");
+        assert_eq!(row.secondary, "One pane; the other Terminals stay open");
+        assert!(unsplit(true, 4).is_some());
+    }
+
+    #[test]
+    fn show_here_rows_are_typed_only_and_skip_the_focused_panes_terminal() {
+        use crate::terminal::TerminalId;
+        let d = PaletteData {
+            terminal_panel_showing: true,
+            // The caller has already left the focused Pane's Terminal out.
+            other_terminals: vec![(TerminalId(2), "build".into()), (TerminalId(3), "server".into())],
+            ..PaletteData::default()
+        };
+        let shows = |q: &str, d: &PaletteData| -> Vec<PaletteNav> {
+            palette_results(q, d)
+                .into_iter()
+                .map(|r| r.nav)
+                .filter(|n| matches!(n, PaletteNav::ShowTerminalHere(_)))
+                .collect()
+        };
+        assert!(shows("", &d).is_empty(), "absent from the empty query");
+        assert_eq!(shows("show", &d).len(), 2);
+        assert_eq!(shows("serv", &d), vec![PaletteNav::ShowTerminalHere(TerminalId(3))]);
+        let row = &palette_results("build", &d)[0];
+        assert_eq!(row.primary, "Show build here");
+        assert!(row.secondary.is_empty(), "the ticket gives no subtitle");
+        let hidden = PaletteData { terminal_panel_showing: false, ..d };
+        assert!(shows("show", &hidden).is_empty());
     }
 
     #[test]
@@ -1086,14 +1229,22 @@ mod tests {
     }
 
     #[test]
-    fn dock_command_offers_the_other_side_wherever_a_panel_can_show() {
-        let bottom = PaletteData { terminal_focus: TerminalFocus::App, ..PaletteData::default() };
-        let rows = palette_results("dock", &bottom);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].primary, "Dock Terminal panel on the right");
-        assert_eq!(rows[0].nav, PaletteNav::ToggleTerminalDock);
-        let right = PaletteData { terminal_dock_right: true, ..bottom };
-        assert_eq!(palette_results("dock", &right)[0].primary, "Dock Terminal panel at the bottom");
+    fn dock_commands_offer_each_other_edge_wherever_a_panel_can_show() {
+        use crate::window_arrangement::Dock;
+        let rows_for = |dock: Dock| {
+            let data = PaletteData { terminal_focus: TerminalFocus::App, terminal_dock: dock, ..PaletteData::default() };
+            palette_results("dock terminal", &data)
+                .into_iter()
+                .map(|r| (r.primary, r.secondary, r.nav))
+                .collect::<Vec<_>>()
+        };
+        let row = |name: &str, dock: Dock| (name.to_string(), "Every Tab's panel moves".to_string(), PaletteNav::SetTerminalDock(dock));
+        let bottom = row("Dock Terminal panel at the bottom", Dock::Bottom);
+        let left = row("Dock Terminal panel on the left", Dock::Left);
+        let right = row("Dock Terminal panel on the right", Dock::Right);
+        assert_eq!(rows_for(Dock::Bottom), vec![left.clone(), right.clone()]);
+        assert_eq!(rows_for(Dock::Left), vec![bottom.clone(), right]);
+        assert_eq!(rows_for(Dock::Right), vec![bottom, left]);
         assert!(palette_results("dock", &PaletteData::default()).is_empty());
     }
 

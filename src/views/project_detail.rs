@@ -199,12 +199,12 @@ pub fn view<'a>(
     // Width a right-docked Terminal panel takes from the page (0 when none);
     // any width stacks the Burndown and Issues cards.
     terminal_width: f32,
+    // The Terminal panel is showing on a side Dock: Properties go inline.
+    side_panel: bool,
     // The inline Properties card shows its "More" fields.
     more_properties: bool,
     // The Terminal panel is on screen: issue rows offer to send their prompt.
     terminal_showing: bool,
-    // The right-docked Terminal panel, placed between the page and Properties.
-    terminal: Option<Element<'a, Message>>,
     // The open date field calendar, if any.
     date_picker_state: Option<&date_picker::DatePickerState>,
 ) -> Element<'a, Message> {
@@ -248,7 +248,7 @@ pub fn view<'a>(
         );
 
     // ---- Properties: down the right side, or in the header under the title ----
-    let placement = util::properties_placement(properties_open, terminal_width);
+    let placement = util::properties_placement(properties_open, side_panel);
     let props = properties(project, detail, members, date_picker_state);
     let (inline_props, sidebar_panel) = match placement {
         util::PropertiesPlacement::Hidden => (None, None),
@@ -337,8 +337,7 @@ pub fn view<'a>(
             )
                 .width(Length::Fill)
                 .height(Length::Fill),
-        )
-        .push(terminal);
+        );
     // Properties are hidden until `/` (or the palette) shows them.
     match sidebar_panel {
         Some(panel) => page.push(util::vertical_divider()).push(panel).into(),

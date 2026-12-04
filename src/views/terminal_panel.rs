@@ -19,7 +19,8 @@ use crate::views::text;
 use iced::{font, Color, Element, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::app::Message;
-use crate::terminal::panel::{Axis, Dock, Layout, PaneNotice, Splits, HANDLE_WIDTH, MAX_PANES, PANE_GAP, STRIP_HEIGHT};
+use crate::terminal::pane_tree::{screen_axis, PaneNode, PaneTree, ScreenAxis};
+use crate::terminal::panel::{Dock, PaneNotice, HANDLE_WIDTH, PANE_GAP, STRIP_HEIGHT};
 use crate::terminal::{
     links::Link, pointer, CursorShape, Frame, KeyMods, MouseAction, MouseButton, MouseInput, Rgb, RowData, Run,
     TerminalId, TerminalMessage, WheelInput,
@@ -545,10 +546,9 @@ pub struct PanelView<'a> {
     pub move_open: bool,
     /// The strip's menu (dock, folder, unsplit) is open.
     pub actions_open: bool,
-    pub layout: Layout,
-    /// How the panes share the panel.
-    pub splits: Splits,
-    /// One entry per pane of the layout, in slot order.
+    /// The panes and how they share the panel.
+    pub tree: &'a PaneTree,
+    /// One entry per pane of the tree, in tree order.
     pub slots: Vec<PaneView<'a>>,
     /// The team's Terminals, in strip order.
     pub items: Vec<StripItem>,
@@ -642,6 +642,8 @@ pub struct StripItem {
     pub exited: bool,
     /// What its program is waiting on the person for, shown as a dot.
     pub need: Option<crate::terminal::Need>,
+    /// Its chip is being dragged: it shows dimmed.
+    pub dragging: bool,
     /// The text being typed while this Terminal is renamed.
     pub editing: Option<String>,
 }
@@ -717,25 +719,150 @@ fn strip_button<'a>(item: StripItem) -> Element<'a, Message> {
             .into();
     }
     let label = if item.exited { format!("{} (exited)", item.name) } else { item.name };
-    let (active, id) = (item.active, item.id);
-    let content = row![text(label).size(12)]
+    let (active, id, dim) = (item.active, item.id, if item.dragging { CHIP_DIMMED } else { 1.0 });
+    let color = if active { t::text_primary() } else { t::text_secondary() };
+    let content = row![text(label).size(12).color(fade(color, dim))]
         .push(item.need.map(attention_dot))
         .spacing(6)
         .align_y(iced::Alignment::Center);
-    button(content)
+    // The chip's press is ours, not a button's: released under the drag
+    // threshold it is the click it used to be (`ChipEnd`: choosing the
+    // Terminal already shown renames it), past it a drag of the Terminal.
+    let chip = container(content).padding([2, 8]).style(move |_theme: &Theme| container::Style {
+        background: active.then(|| iced::Background::Color(fade(t::bg_card_focused(), dim))),
+        border: iced::Border { radius: 4.0.into(), ..Default::default() },
+        ..Default::default()
+    });
+    iced::widget::mouse_area(chip)
+        .on_press(Message::Terminal(TerminalMessage::ChipPress(id, active)))
+        .interaction(mouse::Interaction::Pointer)
+        .into()
+}
+
+/// How much of itself the source chip keeps while it is dragged.
+const CHIP_DIMMED: f32 = 0.35;
+
+fn fade(c: Color, by: f32) -> Color {
+    Color { a: c.a * by, ..c }
+}
+
+/// What to draw over the Pane a dragged chip is over: `rect` is the Pane in
+/// window pixels.
+pub struct DropPreview {
+    pub rect: crate::window_arrangement::Rect,
+    pub zone: crate::terminal::pane_tree::DropZone,
+    pub verdict: Result<crate::terminal::pane_tree::DropKind, crate::terminal::pane_tree::DropRefusal>,
+}
+
+/// The dashed accent outline of a centre drop.
+struct DashedOutline;
+
+impl canvas::Program<Message> for DashedOutline {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let outline = canvas::Path::rounded_rectangle(
+            Point::new(1.0, 1.0),
+            Size::new(bounds.width - 2.0, bounds.height - 2.0),
+            8.0.into(),
+        );
+        let mut stroke = canvas::Stroke::default().with_color(t::accent()).with_width(2.0);
+        stroke.line_dash = canvas::LineDash { segments: &[6.0, 4.0], offset: 0 };
+        frame.stroke(&outline, stroke);
+        vec![frame.into_geometry()]
+    }
+}
+
+/// The preview over the Pane under a dragged chip: a dashed outline with
+/// "Swap" / "Show here" for a centre drop, a 3px glowing accent line outside
+/// the edge for a split, and a red tint with the reason when it is refused.
+pub fn drop_preview<'a>(p: DropPreview) -> Element<'a, Message> {
+    use crate::terminal::pane_tree::{DropZone, Edge};
+    let r = p.rect;
+    let placed = |x: f32, y: f32, w: f32, h: f32, inner: Element<'a, Message>| -> Element<'a, Message> {
+        container(container(inner).width(Length::Fixed(w)).height(Length::Fixed(h)))
+            .padding(iced::Padding { top: y, left: x, right: 0.0, bottom: 0.0 })
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    };
+    let label = |s: String, color: Color| -> Element<'a, Message> {
+        container(text(s).size(12).color(color)).center_x(Length::Fill).center_y(Length::Fill).into()
+    };
+    // The half of the Pane an edge drop would take.
+    let half = |edge: Edge| match edge {
+        Edge::Left => (r.x, r.y, r.w / 2.0, r.h),
+        Edge::Right => (r.x + r.w / 2.0, r.y, r.w / 2.0, r.h),
+        Edge::Top => (r.x, r.y, r.w, r.h / 2.0),
+        Edge::Bottom => (r.x, r.y + r.h / 2.0, r.w, r.h / 2.0),
+    };
+    match (p.verdict, p.zone) {
+        (Err(why), zone) => {
+            let (x, y, w, h) = match zone {
+                DropZone::Centre => (r.x, r.y, r.w, r.h),
+                DropZone::Edge(e) => half(e),
+            };
+            let tint = container(label(why.reason().to_string(), t::text_primary()))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_theme: &Theme| container::Style {
+                    background: Some(iced::Background::Color(fade(t::danger(), 0.25))),
+                    border: iced::Border { radius: 8.0.into(), width: 1.0, color: t::danger() },
+                    ..Default::default()
+                });
+            placed(x, y, w, h, tint.into())
+        }
+        (Ok(kind), DropZone::Centre) => {
+            let outline = Canvas::new(DashedOutline).width(Length::Fill).height(Length::Fill);
+            let body = iced::widget::stack![outline, label(kind.label().to_string(), t::accent())];
+            placed(r.x, r.y, r.w, r.h, body.into())
+        }
+        (Ok(_), DropZone::Edge(edge)) => {
+            const LINE: f32 = 3.0;
+            let (x, y, w, h) = match edge {
+                Edge::Left => (r.x - LINE, r.y, LINE, r.h),
+                Edge::Right => (r.x + r.w, r.y, LINE, r.h),
+                Edge::Top => (r.x, r.y - LINE, r.w, LINE),
+                Edge::Bottom => (r.x, r.y + r.h, r.w, LINE),
+            };
+            let line = container(iced::widget::Space::new()).width(Length::Fill).height(Length::Fill).style(
+                |_theme: &Theme| container::Style {
+                    background: Some(iced::Background::Color(t::accent())),
+                    shadow: iced::Shadow {
+                        color: fade(t::accent(), 0.8),
+                        offset: iced::Vector::new(0.0, 0.0),
+                        blur_radius: 8.0,
+                    },
+                    ..Default::default()
+                },
+            );
+            placed(x, y, w, h, line.into())
+        }
+    }
+}
+
+/// The chip ghost that follows the pointer during a chip drag.
+/// `alpha` is 1 while dragged and falls to 0 as a cancelled drag's ghost fades.
+pub fn chip_ghost<'a>(name: String, x: f32, y: f32, alpha: f32) -> Element<'a, Message> {
+    let label = container(text(name).size(12).color(fade(t::text_primary(), alpha)))
         .padding([2, 8])
-        // Choosing the Terminal already shown renames it.
-        .on_press(Message::Terminal(if active {
-            TerminalMessage::RenameStart(id)
-        } else {
-            TerminalMessage::Select(id)
-        }))
-        .style(move |_theme: &Theme, _status| button::Style {
-            background: active.then(|| iced::Background::Color(t::bg_card_focused())),
-            text_color: if active { t::text_primary() } else { t::text_secondary() },
-            border: iced::Border { radius: 4.0.into(), ..Default::default() },
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(iced::Background::Color(fade(t::bg_card_focused(), alpha))),
+            border: iced::Border { radius: 4.0.into(), width: 1.0, color: fade(t::accent(), alpha) },
             ..Default::default()
-        })
+        });
+    container(label)
+        .padding(iced::Padding { top: y + 12.0, left: x + 12.0, right: 0.0, bottom: 0.0 })
+        .width(Length::Fill)
+        .height(Length::Fill)
         .into()
 }
 
@@ -872,7 +999,7 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
         ),
     )
     .width(Length::Fill);
-    let mut strip = row![names].spacing(6).align_y(iced::Alignment::Center);
+    let mut strip = row![grip(), names].spacing(6).align_y(iced::Alignment::Center);
     strip = strip.push(
         button(text("+").size(13))
             .padding([0, 8])
@@ -896,10 +1023,10 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
     let menu = (p.move_open && !p.move_groups.is_empty()).then(|| move_menu(p.move_groups));
     // VS Code's split: one more pane, with a new Terminal in it. Docked
     // right the panes stack, so the icon divides across.
-    let can_split = p.layout.split().is_some();
+    let can_split = p.tree.can_split();
     let split_icon = match p.dock {
         Dock::Bottom => ICON_SPLIT_COLUMNS,
-        Dock::Right => ICON_SPLIT_ROWS,
+        Dock::Left | Dock::Right => ICON_SPLIT_ROWS,
     };
     let split = button(strip_icon(split_icon, if can_split { t::text_secondary() } else { t::text_muted() }))
         .padding([3, 5])
@@ -912,7 +1039,7 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
         .padding([3, 5])
         .on_press(Message::Terminal(TerminalMessage::ToggleActionsMenu))
         .style(icon_button_style(open));
-    let actions = open.then(|| actions_menu(p.dock, p.layout, p.dir_label, p.dir_blocked, p.can_clear_dir));
+    let actions = open.then(|| actions_menu(p.dock, p.tree.pane_count() > 1, p.dir_label, p.dir_blocked, p.can_clear_dir));
     strip = strip.push(dropdown(anchor, actions, ACTIONS_MENU_W, Message::Terminal(TerminalMessage::CloseActionsMenu)));
     // Hide the panel, as Cmd+J does. Every Terminal keeps running.
     let hide = button(strip_icon(ICON_CLOSE, t::text_secondary()))
@@ -935,50 +1062,67 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
             .on_press(Message::Terminal(TerminalMessage::DragStart))
             .interaction(mouse::Interaction::ResizingVertically)
             .into(),
-        Dock::Right => strip.into(),
+        Dock::Left | Dock::Right => strip.into(),
     };
 
     // Panes take their share of the panel by weight; the gaps between them
     // are dividers that a drag moves (`SplitDragStart`).
-    let (cols, rows) = p.layout.grid(p.dock);
-    let col_parts = portions(&p.splits.cols, cols);
-    let row_parts = portions(&p.splits.rows, rows);
-    let mut grid = column![].width(Length::Fill).height(Length::Fill);
-    for (r, (row_part, panes)) in row_parts.iter().zip(pane_rows(p.slots, cols)).enumerate() {
-        if r > 0 {
-            grid = grid.push(divider(Axis::Rows, r - 1));
-        }
-        let mut line = row![].width(Length::Fill).height(Length::FillPortion(*row_part));
-        for (c, (col_part, pv)) in col_parts.iter().zip(panes).enumerate() {
-            if c > 0 {
-                line = line.push(divider(Axis::Cols, c - 1));
-            }
-            line = line.push(container(pane_body(pv)).width(Length::FillPortion(*col_part)).height(Length::Fill));
-        }
-        grid = grid.push(line);
-    }
+    let grid = tree_view(&p.tree.root, &mut Vec::new(), p.dock, &mut p.slots.into_iter());
     let grid = column![].width(Length::Fill).height(Length::Fill).push(menu).push(grid);
     match p.dock {
         Dock::Bottom => column![strip, grid].width(Length::Fill).height(Length::Fixed(p.height)).into(),
-        Dock::Right => {
+        Dock::Left | Dock::Right => {
             // Pane sizes come from the body as laid out: its height depends on
             // the bars above it, which the Terminal state doesn't know.
             let body = crate::views::measure::measure(grid, |size| {
                 Message::Terminal(TerminalMessage::BodySize(size))
             });
-            // The handle is the gap left of the panel.
+            // The handle is the gap on the panel's page-facing edge.
             let handle = crate::views::panel_card::sash(
                 crate::views::panel_card::SashAxis::Vertical,
                 HANDLE_WIDTH,
                 Message::Terminal(TerminalMessage::DragStart),
                 None,
             );
-            row![handle, column![strip, body].width(Length::Fill).height(Length::Fill)]
+            let content = column![strip, body].width(Length::Fill).height(Length::Fill);
+            let sides: Element<'a, Message> = if p.dock == Dock::Left { row![content, handle].into() } else { row![handle, content].into() };
+            container(sides)
                 .width(Length::Fixed(p.width))
                 .height(Length::Fill)
                 .into()
         }
     }
+}
+
+/// The strip's grip, the only handle that moves the panel. Its press is its
+/// own: the strip's resize drag and the Terminal never see it.
+fn grip<'a>() -> Element<'a, Message> {
+    let dots = container(text("\u{22ee}\u{22ee}").size(13).color(t::text_muted()))
+        .padding([2, 4])
+        .style(|_theme: &Theme| container::Style {
+            border: iced::Border { radius: 4.0.into(), ..Default::default() },
+            ..Default::default()
+        });
+    iced::widget::mouse_area(dots)
+        .on_press(Message::Terminal(TerminalMessage::GripPress))
+        .interaction(mouse::Interaction::Grab)
+        .into()
+}
+
+/// The small "Terminal panel" label that follows the pointer during a move.
+pub fn move_ghost<'a>(x: f32, y: f32) -> Element<'a, Message> {
+    let label = container(text("Terminal panel").size(12).color(t::text_primary()))
+        .padding([2, 8])
+        .style(|_theme: &Theme| container::Style {
+            background: Some(iced::Background::Color(t::bg_card_focused())),
+            border: iced::Border { radius: 4.0.into(), width: 1.0, color: t::text_muted() },
+            ..Default::default()
+        });
+    container(label)
+        .padding(iced::Padding { top: y + 12.0, left: x + 12.0, right: 0.0, bottom: 0.0 })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 const ICON_SPLIT_COLUMNS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2"><rect x="1.6" y="2.6" width="12.8" height="10.8" rx="2"/><path d="M8 2.6v10.8"/></svg>"##;
@@ -1046,16 +1190,20 @@ fn menu_row<'a>(label: &'a str, detail: Option<String>, on_press: Option<Message
 /// The strip's menu: dock side, the starting folder, and unsplit.
 fn actions_menu<'a>(
     dock: Dock,
-    layout: Layout,
+    split: bool,
     dir_label: Option<String>,
     dir_blocked: Option<&'static str>,
     can_clear_dir: bool,
 ) -> Element<'a, Message> {
-    let dock_label = match dock {
-        Dock::Bottom => "Dock right",
-        Dock::Right => "Dock bottom",
-    };
-    let mut items = column![menu_row(dock_label, None, Some(Message::ToggleTerminalDock))].spacing(2);
+    let mut items = column![].spacing(2);
+    for edge in dock.others() {
+        let label = match edge {
+            Dock::Bottom => "Dock bottom",
+            Dock::Left => "Dock left",
+            Dock::Right => "Dock right",
+        };
+        items = items.push(menu_row(label, None, Some(Message::SetTerminalDock(edge))));
+    }
     let folder_detail = match dir_blocked {
         Some(reason) => Some(reason.to_string()),
         None => Some(dir_label.unwrap_or_else(|| "New Terminals start in home".to_string())),
@@ -1069,7 +1217,7 @@ fn actions_menu<'a>(
         // New shells start in the team's folder, or home, again.
         items = items.push(menu_row("Clear folder", None, Some(Message::Terminal(TerminalMessage::ClearDir))));
     }
-    if layout != Layout::Single {
+    if split {
         items = items.push(menu_row(
             "Unsplit",
             Some("One pane; the other Terminals stay open".to_string()),
@@ -1091,35 +1239,67 @@ fn actions_menu<'a>(
         .into()
 }
 
-/// The panes in slot order, split into rows of `cols`.
-fn pane_rows<T>(slots: Vec<T>, cols: usize) -> Vec<Vec<T>> {
-    let mut rows: Vec<Vec<T>> = Vec::new();
-    for (i, slot) in slots.into_iter().enumerate() {
-        if i % cols.max(1) == 0 {
-            rows.push(Vec::new());
+/// The panes under `node` as nested rows and columns: a split lays its
+/// children out by `dock`'s axis rule, each taking its weight's share, with a
+/// divider in each gap. `slots` yields the panes' views in tree order; `path`
+/// is where `node` sits (child indexes from the root).
+fn tree_view<'a>(
+    node: &'a PaneNode,
+    path: &mut Vec<usize>,
+    dock: Dock,
+    slots: &mut std::vec::IntoIter<PaneView<'a>>,
+) -> Element<'a, Message> {
+    let PaneNode::Split { axis, children } = node else {
+        return match slots.next() {
+            Some(pv) => container(pane_body(pv)).width(Length::Fill).height(Length::Fill).into(),
+            None => iced::widget::Space::new().into(),
+        };
+    };
+    let horizontal = screen_axis(*axis, dock) == ScreenAxis::Horizontal;
+    let parts = portions(children.iter().map(|c| c.weight));
+    let mut items: Vec<Element<'a, Message>> = Vec::new();
+    for (i, (child, part)) in children.iter().zip(parts).enumerate() {
+        if i > 0 {
+            items.push(divider(path, i - 1, horizontal));
         }
-        rows.last_mut().expect("pushed above").push(slot);
+        path.push(i);
+        let inner = tree_view(&child.node, path, dock, slots);
+        path.pop();
+        let cell = container(inner);
+        items.push(if horizontal {
+            cell.width(Length::FillPortion(part)).height(Length::Fill).into()
+        } else {
+            cell.height(Length::FillPortion(part)).width(Length::Fill).into()
+        });
     }
-    rows
+    if horizontal {
+        iced::widget::Row::with_children(items).width(Length::Fill).height(Length::Fill).into()
+    } else {
+        iced::widget::Column::with_children(items).width(Length::Fill).height(Length::Fill).into()
+    }
 }
 
-/// The first `n` weights as fill portions, which are whole numbers.
-fn portions(weights: &[f32; MAX_PANES], n: usize) -> Vec<u16> {
-    let w = &weights[..n.clamp(1, MAX_PANES)];
+/// Weights as fill portions, which are whole numbers. A weight that isn't a
+/// positive number counts as 1, as the tree's layout does.
+fn portions(weights: impl Iterator<Item = f32>) -> Vec<u16> {
+    let w: Vec<f32> = weights.map(|w| if w.is_finite() && w > 0.0 { w } else { 1.0 }).collect();
     let sum: f32 = w.iter().sum();
     w.iter().map(|w| ((w / sum) * 10_000.0).round().max(1.0) as u16).collect()
 }
 
-/// The gap after column or row `index` of the panes: a thin line in the
-/// middle of a strip wide enough to grab, which a drag moves.
-fn divider<'a>(axis: Axis, index: usize) -> Element<'a, Message> {
+/// The gap after child `after` of the split at `path`: a thin line in the
+/// middle of a strip wide enough to grab, which a drag moves and a double
+/// click evens out. `horizontal` is whether the children sit side by side,
+/// so the gap between them runs vertically.
+fn divider<'a>(path: &[usize], after: usize, horizontal: bool) -> Element<'a, Message> {
     use crate::views::panel_card::{sash, SashAxis};
-    // Cols sit side by side, so the gap between them runs vertically.
-    let gap_axis = match axis {
-        Axis::Cols => SashAxis::Vertical,
-        Axis::Rows => SashAxis::Horizontal,
-    };
-    sash(gap_axis, PANE_GAP, Message::Terminal(TerminalMessage::SplitDragStart(axis, index)), None)
+    let gap_axis = if horizontal { SashAxis::Vertical } else { SashAxis::Horizontal };
+    sash(
+        gap_axis,
+        PANE_GAP,
+        Message::Terminal(TerminalMessage::SplitDragStart { path: path.to_vec(), after, horizontal }),
+        Some(Message::Terminal(TerminalMessage::ResetSplit(path.to_vec()))),
+    )
 }
 
 #[cfg(test)]
@@ -1127,19 +1307,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_pane_lands_in_a_row() {
-        // Docked right: one pane per row, none skipped.
-        assert_eq!(pane_rows(vec![0, 1], 1), vec![vec![0], vec![1]]);
-        assert_eq!(pane_rows(vec![0, 1, 2, 3], 1), vec![vec![0], vec![1], vec![2], vec![3]]);
-        // Docked at the bottom: two to a row.
-        assert_eq!(pane_rows(vec![0, 1], 2), vec![vec![0, 1]]);
-        assert_eq!(pane_rows(vec![0, 1, 2, 3], 2), vec![vec![0, 1], vec![2, 3]]);
-    }
-
-    #[test]
-    fn portions_follow_the_weights_of_the_tracks_shown() {
-        assert_eq!(portions(&[3.0, 1.0, 9.0, 9.0], 2), vec![7500, 2500]);
-        assert_eq!(portions(&[1.0; MAX_PANES], 1), vec![10_000]);
+    fn portions_follow_the_weights() {
+        assert_eq!(portions([3.0, 1.0].into_iter()), vec![7500, 2500]);
+        assert_eq!(portions([1.0].into_iter()), vec![10_000]);
+        assert_eq!(portions([f32::NAN, 1.0].into_iter()), vec![5000, 5000]);
     }
 
     fn row_of(text: &str) -> Arc<RowData> {

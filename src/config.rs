@@ -106,6 +106,10 @@ pub struct Config {
     /// `None` is the default. Device-wide and local-only.
     #[serde(default)]
     pub sidebar_width: Option<f32>,
+    /// Which side of the window the teams sidebar sits on. Device-wide and
+    /// local-only; a missing value reads as left.
+    #[serde(default)]
+    pub sidebar_side: crate::window_arrangement::SidebarSide,
     /// Whether the issue page shows its Properties (`/` toggles it).
     /// Device-wide and local-only, shown by default.
     #[serde(default = "default_true")]
@@ -114,11 +118,11 @@ pub struct Config {
     /// width. Device-wide and local-only; off means side by side when roomy.
     #[serde(default)]
     pub project_cards_stacked: bool,
-    /// Where the Terminal panel docks: "bottom" or "right" (see
-    /// `terminal::panel::Dock`). Device-wide and local-only.
+    /// Where the Terminal panel docks: "bottom", "left" or "right" (see
+    /// `window_arrangement::Dock`). Device-wide and local-only.
     #[serde(default = "default_terminal_dock")]
     pub terminal_dock: String,
-    /// Width of the right-docked Terminal panel; `None` is the default.
+    /// Width of the left- or right-docked Terminal panel; `None` is the default.
     #[serde(default)]
     pub terminal_panel_width: Option<f32>,
     /// Window background opacity in percent (`theme::MIN_WINDOW_OPACITY..=100`).
@@ -333,6 +337,7 @@ impl Default for Config {
             project_properties_open: false,
             sidebar_collapsed: false,
             sidebar_width: None,
+            sidebar_side: Default::default(),
             issue_properties_open: true,
             project_cards_stacked: false,
             terminal_dock: default_terminal_dock(),
@@ -526,6 +531,21 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_side_defaults_left_and_round_trips() {
+        use crate::window_arrangement::SidebarSide;
+        let old: Config = toml::from_str("api_base_url = \"http://x\"\n").unwrap();
+        assert_eq!(old.sidebar_side, SidebarSide::Left);
+        for side in SidebarSide::ALL {
+            let cfg = Config { sidebar_side: side, ..Default::default() };
+            let body = toml::to_string_pretty(&cfg).unwrap();
+            let back: Config = toml::from_str(&body).unwrap();
+            assert_eq!(back.sidebar_side, side);
+        }
+        let right: Config = toml::from_str("sidebar_side = \"right\"\n").unwrap();
+        assert_eq!(right.sidebar_side, SidebarSide::Right);
+    }
+
+    #[test]
     fn native_notifications_defaults_on_and_round_trips() {
         let old: Config = toml::from_str("api_base_url = \"http://x\"\n").unwrap();
         assert!(old.native_notifications);
@@ -550,6 +570,15 @@ mod tests {
         assert!(back.project_cards_stacked);
         assert_eq!(back.terminal_dock, "right");
         assert_eq!(back.terminal_panel_width, Some(512.0));
+    }
+
+    #[test]
+    fn a_left_dock_round_trips_through_the_config() {
+        use crate::window_arrangement::Dock;
+        let cfg = Config { terminal_dock: Dock::Left.name().into(), ..Default::default() };
+        let back: Config = toml::from_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
+        assert_eq!(back.terminal_dock, "left");
+        assert_eq!(Dock::from_name(&back.terminal_dock), Dock::Left);
     }
 
     #[test]

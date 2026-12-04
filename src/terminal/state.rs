@@ -21,12 +21,17 @@ use iced::keyboard::{self, key::Physical};
 use iced::{event, window, Element, Size, Subscription, Task};
 
 use super::attention::{self, Alert, Need};
+use super::chip_drag::ChipDrag;
 use super::input::{self, Route};
 use super::links::Link;
-use super::panel::{self, Axis, Dock, Layout, PanelState, Splits, Toggle, MAX_PANES};
+use super::pane_tree::{
+    screen_axis, DropKind, DropRefusal, DropTarget, DropZone, EdgeDrop, PaneTree, ScreenAxis, SplitAxis, SplitPath,
+};
+use super::panel::{self, Dock, PanelState, Toggle, MAX_PANES};
 use super::roster::Roster;
 use crate::db::panel_states::StoredPanel;
 use crate::tabs::TabId;
+use crate::window_arrangement::{arrange, Arrangement, Inputs, SidebarSide};
 use super::{
     active_term_theme, Closing, MouseAction, MouseInput, Scope, SpawnConfig, TerminalId, Terminals,
     WheelInput,
@@ -65,15 +70,45 @@ pub enum TerminalMessage {
     /// The pointer pressed the strip (docked at the bottom) or the left edge
     /// (docked right).
     DragStart,
-    /// The pointer pressed the divider after column or row `index` of the
-    /// panes.
-    SplitDragStart(Axis, usize),
+    /// The pointer pressed the divider after child `after` of the split at
+    /// `path` (empty is the root). `horizontal` is whether the children sit
+    /// side by side on screen, so the divider moves with x.
+    SplitDragStart { path: SplitPath, after: usize, horizontal: bool },
+    /// A double click on the divider of the split at `path`: its panes
+    /// share it evenly again.
+    ResetSplit(SplitPath),
     /// The pointer moved (window x, y) while dragging.
     DragMove(f32, f32),
     /// The right-docked panel's body (every pane, strip excluded) was laid
     /// out at this size.
     BodySize(Size),
     DragEnd,
+    /// The pointer pressed the strip's grip: a move of the panel starts once
+    /// it travels `GRIP_THRESHOLD`.
+    GripPress,
+    /// The pointer moved (window x, y) while the grip is held.
+    GripMove(f32, f32),
+    /// The pointer left the window while the grip is held.
+    GripLeft,
+    /// The grip was released: inside the window it keeps the Dock, outside
+    /// it reverts.
+    GripEnd,
+    /// Esc (or anything else that abandons the move): back to the Dock the
+    /// move started from.
+    GripCancel,
+    /// The pointer pressed a strip chip (its Terminal; whether it is the shown
+    /// one). Under `GRIP_THRESHOLD` of travel it stays a click.
+    ChipPress(TerminalId, bool),
+    /// The pointer moved (window x, y) while a chip is held.
+    ChipMove(f32, f32),
+    /// The pointer left the window while a chip is held.
+    ChipLeft,
+    /// The chip was released: a click selects it, a drag ends.
+    ChipEnd,
+    /// Esc (or anything else that abandons the drag): nothing changes.
+    ChipCancel,
+    /// A frame of the cancelled ghost's fade-out.
+    GhostFadeTick,
     /// Hide the panel. Every Terminal keeps running; the keyboard goes to the app.
     Hide,
     /// "New Terminal", from the strip or an empty panel.
@@ -92,6 +127,10 @@ pub enum TerminalMessage {
     /// The strip's split button: one more pane (one becomes two, two become
     /// four) with a new Terminal in it, as VS Code's split does.
     Split,
+    /// The palette's "Show ‹Terminal› here": a centre drop of this Terminal
+    /// on the focused pane (JRST-600). Unify with the chip-drop path
+    /// (`apply_drop`) once both are on one branch.
+    ShowOnFocusedPane(TerminalId),
     /// The strip menu's "Unsplit": back to one pane showing the focused
     /// Terminal. The others stay open in the strip.
     Unsplit,
@@ -142,11 +181,79 @@ enum DragKind {
     /// The panel's height docked at the bottom, its width docked right.
     Panel { start_size: f32 },
     /// The divider after column or row `index`, from the splits at the press.
-    Split { axis: Axis, index: usize, start: Splits },
+    /// The divider after child `after` of the split at `path`, dragged along
+    /// the screen axis `horizontal`, from the tree at the press.
+    Split { path: SplitPath, after: usize, horizontal: bool, start: PaneTree },
+}
+
+/// What a mouse event means to a held panel-grip press. A press while one is
+/// held means its release never came (the pointer let go outside the window,
+/// say): that is a cancel, so the Dock reverts.
+fn grip_event(e: &iced::Event) -> Option<Message> {
+    use iced::mouse::Event as M;
+    let msg = match e {
+        iced::Event::Mouse(M::CursorMoved { position }) => TerminalMessage::GripMove(position.x, position.y),
+        iced::Event::Mouse(M::CursorLeft) => TerminalMessage::GripLeft,
+        iced::Event::Mouse(M::ButtonReleased(_)) => TerminalMessage::GripEnd,
+        iced::Event::Mouse(M::ButtonPressed(_)) => TerminalMessage::GripCancel,
+        _ => return None,
+    };
+    Some(Message::Terminal(msg))
+}
+
+/// What a mouse event means to a held chip press; a press while one is held
+/// cancels it, as for `grip_event`.
+fn chip_event(e: &iced::Event) -> Option<Message> {
+    use iced::mouse::Event as M;
+    let msg = match e {
+        iced::Event::Mouse(M::CursorMoved { position }) => TerminalMessage::ChipMove(position.x, position.y),
+        iced::Event::Mouse(M::CursorLeft) => TerminalMessage::ChipLeft,
+        iced::Event::Mouse(M::ButtonReleased(_)) => TerminalMessage::ChipEnd,
+        iced::Event::Mouse(M::ButtonPressed(_)) => TerminalMessage::ChipCancel,
+        _ => return None,
+    };
+    Some(Message::Terminal(msg))
+}
+
+/// How long a cancelled chip drag's ghost takes to fade out.
+pub const GHOST_FADE: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// A cancelled chip drag's ghost, fading.
+struct GhostFade {
+    name: String,
+    pos: (f32, f32),
+    started: std::time::Instant,
+}
+
+/// The ghost's opacity `elapsed` after the cancel: 1 falling linearly to 0.
+pub fn ghost_alpha(elapsed: std::time::Duration) -> f32 {
+    (1.0 - elapsed.as_secs_f32() / GHOST_FADE.as_secs_f32()).clamp(0.0, 1.0)
+}
+
+/// Pixels the pointer travels from a grip press before it is a move.
+pub const GRIP_THRESHOLD: f32 = 5.0;
+
+/// A press on the strip's grip. The first pointer move fixes where it
+/// started; past `GRIP_THRESHOLD` from there it is a move of the panel.
+struct Grip {
+    /// The Dock the panel had at the press: Esc goes back to it.
+    origin: Dock,
+    start: Option<(f32, f32)>,
+    moving: bool,
+    pos: (f32, f32),
+    /// The pointer is inside the window (a release outside reverts).
+    inside: bool,
 }
 
 pub struct TerminalState {
     drag: Option<Drag>,
+    grip: Option<Grip>,
+    /// A strip chip is held (a click, or a drag of its Terminal).
+    chip: Option<ChipDrag>,
+    /// The ghost of a cancelled chip drag, fading out where it was let go.
+    ghost_fade: Option<GhostFade>,
+    /// The Dock a finished move left, for the app to store (`take_dock_to_save`).
+    dock_to_save: Option<Dock>,
     pointer: Option<(f32, f32)>,
     terminals: Terminals,
     roster: Roster,
@@ -167,11 +274,12 @@ pub struct TerminalState {
     dock: Dock,
     /// Docked right: the requested width (`None` is the default). Device-wide.
     width: Option<f32>,
-    /// Docked right: room taken right of the panel. Nothing sits there now
-    /// (detail pages move Properties inline beside the panel), so it stays 0.
-    right_inset: f32,
-    /// Width the app's left sidebar takes now (0 while collapsed).
+    /// The app sidebar's stored width (0 while collapsed). The window may draw it narrower.
     sidebar: f32,
+    /// Which side the app sidebar is on (the device-wide setting).
+    sidebar_side: SidebarSide,
+    /// The page being shown is an issue or project with its Properties open.
+    properties_open: bool,
     /// Docked right: the panel body's laid-out size, once measured.
     body: Option<Size>,
     focused: bool,
@@ -179,7 +287,7 @@ pub struct TerminalState {
     cell: Option<(f32, f32)>,
     font: TermFont,
     panes: [Pane; MAX_PANES],
-    /// What each pane shows now: `panel.panes` reconciled with the team.
+    /// What each pane shows now, in tree order: the panel's panes reconciled with the team.
     shown: panel::Panes,
     sent_visible: HashMap<TerminalId, bool>,
     sent_size: HashMap<TerminalId, (u16, u16)>,
@@ -220,6 +328,10 @@ impl TerminalState {
                 let _ = tx.unbounded_send(());
             }),
             drag: None,
+            grip: None,
+            chip: None,
+            ghost_fade: None,
+            dock_to_save: None,
             pointer: None,
             roster: Roster::default(),
             renaming: None,
@@ -232,8 +344,9 @@ impl TerminalState {
             panel: PanelState::default(),
             dock: Dock::Bottom,
             width: None,
-            right_inset: 0.0,
             sidebar: panel::SIDEBAR_WIDTH,
+            sidebar_side: SidebarSide::Left,
+            properties_open: false,
             body: None,
             focused: false,
             window: Size::new(1100.0, 700.0),
@@ -271,9 +384,12 @@ impl TerminalState {
     /// was last sent is kept: `sync` resizes any that the new panel shows at
     /// another size.
     pub fn restore_panel(&mut self, stored: &StoredPanel) {
-        self.panel = PanelState::from_stored(stored, |key| self.roster.id_of_key(key));
+        self.panel =
+            PanelState::from_stored(stored, |key| self.roster.id_of_key(key), |id| self.roster.key_of(id));
         self.renaming = None;
         self.drag = None;
+        self.cancel_grip(None);
+        self.cancel_chip(None);
         self.move_menu = false;
         self.actions_menu = false;
     }
@@ -287,6 +403,97 @@ impl TerminalState {
     /// The strip is being dragged: its height is stored on release.
     pub fn dragging(&self) -> bool {
         self.drag.is_some()
+    }
+
+    /// The panel is being moved by its grip (the press has travelled far enough).
+    pub fn is_moving_panel(&self) -> bool {
+        self.grip.as_ref().is_some_and(|g| g.moving)
+    }
+
+    /// A press on the grip is held, moving yet or not.
+    pub fn grip_held(&self) -> bool {
+        self.grip.is_some()
+    }
+
+    /// While the panel is being moved: where the pointer is (window point),
+    /// for the "Terminal panel" ghost.
+    pub fn panel_ghost(&self) -> Option<(f32, f32)> {
+        self.grip.as_ref().filter(|g| g.moving).map(|g| g.pos)
+    }
+
+    /// The Dock a finished move left, once. The app stores it; nothing else
+    /// about a move is stored.
+    pub fn take_dock_to_save(&mut self) -> Option<Dock> {
+        self.dock_to_save.take()
+    }
+
+    /// A chip is being dragged (the press has travelled far enough).
+    pub fn is_dragging_chip(&self) -> bool {
+        self.chip.as_ref().is_some_and(|c| c.moving)
+    }
+
+    /// A press on a chip is held, dragging yet or not.
+    pub fn chip_held(&self) -> bool {
+        self.chip.is_some()
+    }
+
+    /// The Terminal whose chip is being dragged: its chip shows dimmed.
+    pub fn dragged_chip(&self) -> Option<TerminalId> {
+        self.chip.as_ref().filter(|c| c.moving).map(|c| c.id)
+    }
+
+    /// While a chip is dragged: its name and where the pointer is (window
+    /// point), for the ghost.
+    pub fn chip_ghost(&self) -> Option<(String, f32, f32)> {
+        let c = self.chip.as_ref().filter(|c| c.moving)?;
+        Some((self.roster.get(c.id)?.name.clone(), c.pos.0, c.pos.1))
+    }
+
+    /// Abandon a chip press or drag: nothing changes but the resize hold,
+    /// which ends. Harmless with no chip held.
+    pub fn cancel_chip(&mut self, scope: Option<&Scope>) {
+        if let Some(c) = self.chip.take() {
+            if c.moving {
+                self.start_ghost_fade(&c);
+                self.finish_move(scope);
+            }
+        }
+    }
+
+    /// The cancelled drag's ghost stays where it was let go and fades out.
+    fn start_ghost_fade(&mut self, c: &ChipDrag) {
+        if let Some(r) = self.roster.get(c.id) {
+            self.ghost_fade = Some(GhostFade { name: r.name.clone(), pos: c.pos, started: std::time::Instant::now() });
+        }
+    }
+
+    /// A cancelled chip drag's ghost while it fades: name, window point and
+    /// opacity (1 down to 0) at `now`. `None` once it has gone.
+    pub fn fading_ghost(&self, now: std::time::Instant) -> Option<(String, f32, f32, f32)> {
+        let g = self.ghost_fade.as_ref()?;
+        let alpha = ghost_alpha(now.saturating_duration_since(g.started));
+        (alpha > 0.0).then(|| (g.name.clone(), g.pos.0, g.pos.1, alpha))
+    }
+
+    /// Abandon a grip press or move: the Dock the move began at comes back,
+    /// the Terminals get their one resize, nothing is stored. Harmless with
+    /// no press held.
+    pub fn cancel_grip(&mut self, scope: Option<&Scope>) {
+        if let Some(g) = self.grip.take() {
+            if g.moving {
+                self.set_dock(g.origin);
+                self.finish_move(scope);
+            }
+        }
+    }
+
+    /// End the resize hold. Sized for the Dock it ended on first, so a
+    /// Terminal that ended where it started isn't resized at all.
+    fn finish_move(&mut self, scope: Option<&Scope>) {
+        if scope.is_some() {
+            self.sync(scope);
+        }
+        self.terminals.end_drag();
     }
 
     pub fn update(&mut self, message: TerminalMessage, scope: Option<&Scope>) -> Task<Message> {
@@ -324,6 +531,9 @@ impl TerminalState {
                 // `open` re-checks the scheme: nothing but http(s), or a safe explicit link, opens.
                 super::links::open(&url, explicit);
             }
+            // A chip being dragged over a pane is the drag's: the program
+            // sees no motion, wheel or release from it.
+            TerminalMessage::Wheel(..) | TerminalMessage::Mouse(..) if self.is_dragging_chip() => {}
             TerminalMessage::Wheel(slot, w) => {
                 if let Some(id) = self.shown.get(slot).copied().flatten() {
                     self.terminals.wheel(id, w);
@@ -359,42 +569,151 @@ impl TerminalState {
             TerminalMessage::DragStart => {
                 let start_size = match self.dock {
                     Dock::Bottom => self.height(),
-                    Dock::Right => self.panel_width(),
+                    Dock::Left | Dock::Right => self.panel_width(),
                 };
                 self.drag = Some(Drag { start: None, kind: DragKind::Panel { start_size } });
             }
-            TerminalMessage::SplitDragStart(axis, index) => {
-                let start = self.panel.splits;
-                self.drag = Some(Drag { start: None, kind: DragKind::Split { axis, index, start } });
+            TerminalMessage::SplitDragStart { path, after, horizontal } => {
+                let start = self.panel.tree.clone();
+                self.drag = Some(Drag { start: None, kind: DragKind::Split { path, after, horizontal, start } });
+            }
+            TerminalMessage::ResetSplit(path) => {
+                self.panel.tree = self.panel.tree.reset_split(&path);
+                self.sent_size.clear();
             }
             TerminalMessage::DragMove(x, y) => {
-                let (window, inset, sidebar) = (self.window, self.right_inset, self.sidebar);
                 let body = self.body();
-                let (cols, rows) = self.panel.layout.grid(self.dock);
+                let dock = self.dock;
                 if let Some(drag) = &mut self.drag {
                     match (&drag.kind, self.dock) {
                         (DragKind::Panel { start_size }, Dock::Bottom) => {
                             let start = *drag.start.get_or_insert(y);
-                            self.panel.height = Some(panel::drag_height(window.height, *start_size, start, y));
+                            self.panel.height = Some(panel::drag_height(*start_size, start, y));
                         }
-                        (DragKind::Panel { start_size }, Dock::Right) => {
+                        (DragKind::Panel { start_size }, Dock::Left | Dock::Right) => {
                             let start = *drag.start.get_or_insert(x);
-                            self.width = Some(panel::drag_width(window.width, sidebar, inset, *start_size, start, x));
+                            self.width = Some(panel::drag_width(dock, *start_size, start, x));
                         }
-                        (DragKind::Split { axis, index, start: splits }, _) => {
-                            let (at, n, total) = match axis {
-                                Axis::Cols => (x, cols, body.0),
-                                Axis::Rows => (y, rows, body.1),
-                            };
+                        (DragKind::Split { path, after, horizontal, start: tree }, dock) => {
+                            let at = if *horizontal { x } else { y };
                             let start = *drag.start.get_or_insert(at);
-                            self.panel.splits = splits.dragged(*axis, n, total, *index, at - start);
+                            self.panel.tree = tree.drag_divider(body, dock, path, *after, at - start);
                         }
                     }
                 }
             }
             TerminalMessage::BodySize(size) => self.body = Some(size),
             TerminalMessage::DragEnd => self.drag = None,
+            TerminalMessage::GripPress => {
+                self.grip = Some(Grip { origin: self.dock, start: None, moving: false, pos: (0.0, 0.0), inside: true });
+            }
+            TerminalMessage::GripMove(x, y) => {
+                let inside = x >= 0.0 && y >= 0.0 && x <= self.window.width && y <= self.window.height;
+                let window = (self.window.width, self.window.height);
+                let Some(g) = &mut self.grip else {
+                    return Task::none();
+                };
+                g.pos = (x, y);
+                g.inside = inside;
+                let (sx, sy) = *g.start.get_or_insert((x, y));
+                let starts = !g.moving && (x - sx).hypot(y - sy) >= GRIP_THRESHOLD;
+                if starts {
+                    g.moving = true;
+                }
+                let moving = g.moving;
+                if starts {
+                    self.terminals.begin_drag();
+                }
+                // The panel follows the nearest edge, live. Outside the window
+                // it stays where it was: a release there reverts.
+                if moving && inside {
+                    let target = crate::window_arrangement::nearest_edge(window, (x, y));
+                    if target != self.dock {
+                        self.set_dock(target);
+                    }
+                }
+            }
+            TerminalMessage::GripLeft => {
+                if let Some(g) = &mut self.grip {
+                    g.inside = false;
+                }
+            }
+            TerminalMessage::GripEnd => {
+                if let Some(g) = self.grip.take() {
+                    if g.moving {
+                        if g.inside {
+                            if self.dock != g.origin {
+                                self.dock_to_save = Some(self.dock);
+                            }
+                            self.finish_move(scope);
+                        } else {
+                            self.set_dock(g.origin);
+                            self.finish_move(scope);
+                        }
+                    }
+                }
+            }
+            TerminalMessage::GripCancel => self.cancel_grip(scope),
+            TerminalMessage::ChipPress(id, active) => {
+                self.cancel_chip(scope);
+                self.ghost_fade = None;
+                self.chip = Some(ChipDrag::press(id, active));
+            }
+            TerminalMessage::ChipMove(x, y) => {
+                let inside = x >= 0.0 && y >= 0.0 && x <= self.window.width && y <= self.window.height;
+                let Some(c) = &mut self.chip else {
+                    return Task::none();
+                };
+                if c.sample(x, y, inside) {
+                    self.terminals.begin_drag();
+                }
+            }
+            TerminalMessage::ChipLeft => {
+                if let Some(c) = &mut self.chip {
+                    c.inside = false;
+                }
+            }
+            TerminalMessage::ChipEnd => {
+                let Some(c) = self.chip.take() else {
+                    return Task::none();
+                };
+                if !c.moving {
+                    // Under the threshold it was a click on the chip.
+                    return self.update(
+                        if c.active { TerminalMessage::RenameStart(c.id) } else { TerminalMessage::Select(c.id) },
+                        scope,
+                    );
+                }
+                // Released on a Pane where the drop works: do it. Anywhere
+                // else (outside the window, a gap, a refusal) nothing changes.
+                let mut dropped = false;
+                if c.inside {
+                    self.chip = Some(c);
+                    let target = self.chip_target();
+                    let c = self.chip.take().expect("just set");
+                    if let Some(DropTarget { pane, zone, verdict: Ok(_) }) = target {
+                        if self.apply_drop(c.id, pane, zone).is_ok() {
+                            self.focused = true;
+                            dropped = true;
+                        }
+                    }
+                    if !dropped {
+                        self.start_ghost_fade(&c);
+                    }
+                } else {
+                    self.start_ghost_fade(&c);
+                }
+                self.finish_move(scope);
+            }
+            TerminalMessage::ChipCancel => self.cancel_chip(scope),
+            TerminalMessage::GhostFadeTick => {
+                if self.fading_ghost(std::time::Instant::now()).is_none() {
+                    self.ghost_fade = None;
+                }
+            }
             TerminalMessage::Hide => {
+                self.cancel_grip(scope);
+                self.cancel_chip(scope);
                 // `sync` tells the engine they're hidden (`set_visible`).
                 self.panel.visible = false;
                 self.focused = false;
@@ -403,13 +722,9 @@ impl TerminalState {
                 if let Some(scope) = scope {
                     self.panel.visible = true;
                     self.focused = true;
-                    // A new Terminal is a group of its own (VS Code), unless
-                    // the group showing has an empty pane for it.
-                    if self.panel.panes[..self.panel.layout.slots()].iter().all(Option::is_some) {
-                        self.panel.show_new_group();
-                        self.reshow_panes();
-                    }
-                    let slot = panel::slot_for_new(&self.panel.panes, self.panel.layout, self.panel.focused_pane);
+                    // It takes the first empty Pane, else the focused one (the
+                    // Terminal there goes back to the strip on its own).
+                    let slot = self.panel.slot_for_new();
                     self.create(scope, slot);
                 }
             }
@@ -437,6 +752,11 @@ impl TerminalState {
                     self.focused = true;
                 }
             }
+            TerminalMessage::ShowOnFocusedPane(id) => {
+                if scope.is_some_and(|s| self.owned_by(s).contains(&id)) {
+                    self.drop_on_focused_centre(id);
+                }
+            }
             TerminalMessage::ToggleMoveMenu => self.move_menu = !self.move_menu,
             TerminalMessage::MoveHere(id) => {
                 self.move_menu = false;
@@ -445,28 +765,21 @@ impl TerminalState {
                 }
             }
             TerminalMessage::Split => {
-                let (Some(scope), Some(layout)) = (scope, self.panel.layout.split()) else {
+                let Some(scope) = scope else { return Task::none() };
+                // The focused pane splits along its longer side; the new pane
+                // starts empty and the new shell takes it.
+                let Some(slot) = self.panel.split(self.body(), self.dock) else {
                     return Task::none();
                 };
-                // The panes the split adds start empty, even if they once
-                // held a Terminal, and the new shell takes the first.
-                let from = self.panel.layout.slots();
-                self.panel.set_layout(layout);
-                for p in &mut self.panel.panes[from..layout.slots()] {
-                    *p = None;
-                }
-                self.shown = self.panel.panes;
+                self.reshow_panes();
                 self.sent_size.clear();
                 self.panel.visible = true;
                 self.focused = true;
-                self.create(scope, from);
+                self.create(scope, slot);
             }
             TerminalMessage::Unsplit => {
                 self.actions_menu = false;
-                let keep = self.focused_terminal().or_else(|| self.panel.panes.iter().flatten().next().copied());
-                self.panel.set_layout(Layout::Single);
-                self.panel.panes = [keep, None, None, None];
-                self.panel.focused_pane = 0;
+                self.panel.unsplit();
                 self.reshow_panes();
             }
             TerminalMessage::ToggleActionsMenu => self.actions_menu = !self.actions_menu,
@@ -520,6 +833,14 @@ impl TerminalState {
             }
             // The app stores it first and then calls `set_dir`.
             TerminalMessage::DirPicked(_) | TerminalMessage::ClearDir => {}
+            // A move in progress takes the keyboard: Esc abandons it, and the
+            // shell sees none of it.
+            TerminalMessage::Key(Physical::Code(code), ..) if self.grip.is_some() || self.chip.is_some() => {
+                if code == keyboard::key::Code::Escape {
+                    self.cancel_grip(scope);
+                    self.cancel_chip(scope);
+                }
+            }
             TerminalMessage::Key(Physical::Code(code), mods, text) => {
                 match input::route(code, mods, text.as_deref()) {
                     Route::ToggleFocus => return self.update(TerminalMessage::ToggleFocus, scope),
@@ -597,26 +918,23 @@ impl TerminalState {
         }
         let on_screen = scope.is_some() && self.panel.visible;
         self.on_screen = on_screen;
-        let shown = match scope {
-            Some(s) => {
-                let owned = self.owned_by(s);
-                // Groups lose Terminals closed or moved to another Tab. With
-                // nothing of the Tab's showing, its first Terminal's group
-                // shows: its split, not the first Terminal pulled out of it.
-                self.panel.tidy_groups(|id| owned.contains(&id));
-                let shows_own = self.panel.panes[..self.panel.layout.slots()].iter().flatten().any(|id| owned.contains(id));
-                if let (false, Some(first)) = (shows_own, owned.first()) {
-                    self.panel.show(*first);
-                }
-                panel::reconcile(&self.panel.panes, &owned, self.panel.layout)
+        if let Some(s) = scope {
+            let owned = self.owned_by(s);
+            // Groups lose Terminals closed or moved to another Tab. With
+            // nothing of the Tab's showing, its first Terminal's group
+            // shows: its split, not the first Terminal pulled out of it.
+            self.panel.tidy_groups(|id| owned.contains(&id));
+            let shows_own = self.panel.slots().iter().flatten().any(|id| owned.contains(id));
+            if let (false, Some(first)) = (shows_own, owned.first()) {
+                self.panel.show(*first);
             }
-            None => [None; MAX_PANES],
-        };
-        let layout = self.panel.layout;
-        let mut shown = shown;
-        // A restored Terminal starts its shell when a pane first shows it.
+            self.panel.reconcile(&owned);
+        }
+        let mut shown = if scope.is_some() { self.panel.slots() } else { [None; MAX_PANES] };
+        // A restored Terminal starts its shell when a pane first shows it
+        // (`start_restored` puts the new id in the panel).
         if on_screen {
-            for (slot, pane) in shown.iter_mut().take(layout.slots()).enumerate() {
+            for (slot, pane) in shown.iter_mut().enumerate() {
                 if let Some(started) = pane.and_then(|id| self.start_restored(id, slot)) {
                     *pane = Some(started);
                 }
@@ -628,11 +946,8 @@ impl TerminalState {
             }
         }
         self.shown = shown;
-        if scope.is_some() {
-            self.panel.panes = shown;
-        }
         // Visibility, for every Terminal: only those in a pane build frames.
-        let visible_ids = &shown[..layout.slots()];
+        let visible_ids = &shown;
         for id in self.terminals.ids() {
             let visible = on_screen && visible_ids.contains(&Some(id));
             if self.sent_visible.insert(id, visible) != Some(visible) {
@@ -681,6 +996,23 @@ impl TerminalState {
         }
     }
 
+    /// A drag started (chip or panel grip): hold every Terminal's grid resize
+    /// until `end_drag`. `sync` keeps running; its resizes are held.
+    pub fn begin_drag(&mut self) {
+        self.terminals.begin_drag();
+    }
+
+    /// The drag ended, dropped or cancelled: each Terminal whose size ended
+    /// different gets one resize. Harmless when no drag is on.
+    pub fn end_drag(&mut self) {
+        self.terminals.end_drag();
+    }
+
+    /// Whether a drag is holding resizes back.
+    pub fn is_dragging(&self) -> bool {
+        self.terminals.is_dragging()
+    }
+
     /// Apply the Terminal font from config, live. The cell is measured again;
     /// `sync` then resizes the shown Terminal's grid and PTY to it, and a
     /// hidden Terminal follows when it is next shown.
@@ -722,6 +1054,32 @@ impl TerminalState {
         scope.is_some() && self.panel.visible
     }
 
+    /// This Tab's Terminals (name, in strip order) that the focused pane
+    /// isn't showing, for the palette's "Show ‹Terminal› here". Empty when
+    /// the panel isn't showing.
+    pub fn palette_terminals(&self, scope: Option<&Scope>) -> Vec<(TerminalId, String)> {
+        let Some(scope) = scope.filter(|s| self.panel_showing(Some(s))) else { return Vec::new() };
+        let focused = self.panel.focused_terminal();
+        self.strip(scope).into_iter().filter(|r| Some(r.id) != focused).map(|r| (r.id, r.name.clone())).collect()
+    }
+
+    /// Centre drop of `x` on the focused pane: a swap when `x` shows in
+    /// another pane, else it replaces the focused pane's Terminal (or fills
+    /// an empty pane). The displaced Terminal goes on its own; `x` leaves any
+    /// parked group.
+    fn drop_on_focused_centre(&mut self, x: TerminalId) {
+        if self.apply_drop(x, self.panel.focused_pane, DropZone::Centre).is_ok() {
+            self.renaming = None;
+            self.focused = true;
+        }
+    }
+
+    /// Panes in the showing panel for this page, empty ones included; 0 when
+    /// the panel isn't showing.
+    pub fn palette_pane_count(&self, scope: Option<&Scope>) -> usize {
+        if self.panel_showing(scope) { self.panel.pane_count() } else { 0 }
+    }
+
     /// The panel for the current strip, if it is showing.
     /// `other_tabs` is every open Tab's title in bar order, for the "Move in" list.
     pub fn panel_view(&self, scope: Option<&Scope>, other_tabs: &[(TabId, String)]) -> Option<Element<'_, Message>> {
@@ -729,13 +1087,14 @@ impl TerminalState {
         if !self.panel.visible {
             return None;
         }
-        let layout = self.panel.layout;
         let owned = self.owned_by(scope);
-        let offer: Vec<(TerminalId, String)> = panel::unshown(&owned, &self.shown, layout)
+        let offer: Vec<(TerminalId, String)> = self
+            .panel
+            .unshown(&owned)
             .into_iter()
             .filter_map(|id| Some((id, self.roster.get(id)?.name.clone())))
             .collect();
-        let slots = (0..layout.slots())
+        let slots = (0..self.panel.pane_count())
             .map(|slot| {
                 let id = self.shown[slot];
                 let too_small = self.cell.is_some_and(|c| {
@@ -774,6 +1133,7 @@ impl TerminalState {
                         self.roster.get(*id).is_some_and(|r| r.shell) && self.terminals.is_exited(*id)
                     }),
                     need: g.members.iter().find_map(|id| self.attention.get(id).copied()),
+                    dragging: self.dragged_chip() == Some(first),
                     editing: self
                         .renaming
                         .as_ref()
@@ -791,8 +1151,7 @@ impl TerminalState {
             move_groups: groups,
             move_open: self.move_menu,
             actions_open: self.actions_menu,
-            layout,
-            splits: self.panel.splits,
+            tree: &self.panel.tree,
             slots,
             items,
             dir_label: self.dir_for(scope).zip(self.dir_is_own(scope)).map(|(d, own)| {
@@ -808,7 +1167,7 @@ impl TerminalState {
             dir_blocked: scope.folder_unavailable(),
             note,
             dock: self.dock,
-            height: panel::panel_height(self.window.height, self.panel.height),
+            height: self.height(),
             width: self.panel_width(),
         }))
     }
@@ -844,6 +1203,19 @@ impl TerminalState {
                 _ => None,
             }));
         }
+        if self.grip.is_some() {
+            subs.push(event::listen_with(|e, _status, _id| grip_event(&e)));
+        }
+        if self.ghost_fade.is_some() {
+            // One frame at a time while the ghost fades (~60 per second).
+            subs.push(
+                iced::time::every(std::time::Duration::from_millis(16))
+                    .map(|_| Message::Terminal(TerminalMessage::GhostFadeTick)),
+            );
+        }
+        if self.chip.is_some() {
+            subs.push(event::listen_with(|e, _status, _id| chip_event(&e)));
+        }
         if self.takes_keys(modal_open) {
             // Needs the cursor position, which a press event doesn't carry.
             subs.push(event::listen_with(|e, _status, _id| match e {
@@ -872,41 +1244,55 @@ impl TerminalState {
         Subscription::batch(subs)
     }
 
-    fn height(&self) -> f32 {
-        panel::panel_height(self.window.height, self.panel.height)
+    /// What the window arrangement needs from here. `panel_shown` is whether
+    /// the panel takes room (the caller knows the scope).
+    fn inputs(&self, panel_shown: bool) -> Inputs {
+        Inputs {
+            window: (self.window.width, self.window.height),
+            sidebar_side: self.sidebar_side,
+            sidebar_width: self.sidebar,
+            sidebar_collapsed: self.sidebar <= 0.0,
+            dock: self.dock,
+            panel_shown,
+            side_width: self.width,
+            bottom_height: self.panel.height,
+            // Properties are a column of their own unless a side panel is
+            // showing, which puts them inline (`properties_placement`).
+            properties_column: self.properties_open && !(panel_shown && self.dock.is_side()),
+        }
     }
 
-    /// Width of the panel docked right.
+    /// The window's regions for the panel's Dock and size, for a Tab whose
+    /// panel is showing or not (`panel_showing`).
+    pub fn arrangement(&self, scope: Option<&Scope>) -> Arrangement {
+        arrange(&self.inputs(self.panel_showing(scope)))
+    }
+
+    /// The window's regions with the panel showing, whichever Tab is current.
+    fn shown_arrangement(&self) -> Arrangement {
+        arrange(&self.inputs(true))
+    }
+
+    fn height(&self) -> f32 {
+        self.shown_arrangement().panel.map_or(0.0, |p| p.h)
+    }
+
+    /// Width of the panel docked at a side.
     fn panel_width(&self) -> f32 {
-        panel::panel_width(self.window.width, self.sidebar, self.right_inset, self.width)
+        self.shown_arrangement().panel.map_or(0.0, |p| p.w)
     }
 
     /// Whether a left press at window point (`x`, `y`) is outside the panel.
     fn press_leaves(&self, x: f32, y: f32) -> bool {
-        match self.dock {
-            Dock::Bottom => panel::press_leaves_panel(self.window.height, self.sidebar, self.panel.height, x, y),
-            Dock::Right => panel::press_leaves_right_panel(
-                self.window.width,
-                self.window.height,
-                self.right_inset,
-                self.panel_width(),
-                self.body_size().1,
-                x,
-                y,
-            ),
-        }
+        panel::press_leaves_panel(&self.shown_arrangement(), x, y)
     }
 
     /// Docked right: the panel body (w, h), measured once laid out. Before
-    /// that, a guess: the panel's width less its handle, and the window less
-    /// the title, tab and header bars, the strip and the status bar.
+    /// that, what the arrangement gives the panel less its strip.
     fn body_size(&self) -> (f32, f32) {
         match self.body {
             Some(b) => (b.width, b.height),
-            None => (
-                self.panel_width() - panel::HANDLE_WIDTH,
-                (self.window.height - 110.0 - panel::STRIP_HEIGHT - panel::STATUS_HEIGHT).max(0.0),
-            ),
+            None => panel::pane_pixels(&self.shown_arrangement()),
         }
     }
 
@@ -935,6 +1321,19 @@ impl TerminalState {
 
     /// The app sidebar collapsed or expanded: the panel's room changes, so
     /// the right-docked body is re-measured and each pane resized.
+    /// Whether the current page is an issue or project detail with its
+    /// Properties open: they then take a column of the page's width.
+    pub fn set_properties_open(&mut self, open: bool) {
+        self.properties_open = open;
+    }
+
+    pub fn set_sidebar_side(&mut self, side: SidebarSide) {
+        if self.sidebar_side != side {
+            self.sidebar_side = side;
+            self.body = None;
+        }
+    }
+
     pub fn set_sidebar_width(&mut self, width: f32) {
         if self.sidebar != width {
             self.sidebar = width;
@@ -942,10 +1341,10 @@ impl TerminalState {
         }
     }
 
-    /// Width a right-docked panel takes from the page now (its edge handle
-    /// included), or 0 when it isn't showing there.
-    pub fn right_width(&self, scope: Option<&Scope>) -> f32 {
-        if self.dock == Dock::Right && self.panel_showing(scope) {
+    /// Width a side-docked (left or right) panel takes from the page now (its
+    /// edge handle included), or 0 when it isn't showing at a side.
+    pub fn side_panel_width(&self, scope: Option<&Scope>) -> f32 {
+        if self.dock.is_side() && self.panel_showing(scope) {
             self.panel_width()
         } else {
             0.0
@@ -1117,7 +1516,7 @@ impl TerminalState {
         for pane in &mut self.panes {
             pane.reset();
         }
-        self.shown = self.panel.panes;
+        self.shown = self.panel.slots();
     }
 
     /// The Tab left the reopen history: delete its records.
@@ -1135,19 +1534,10 @@ impl TerminalState {
         if self.renaming.as_ref().is_some_and(|(r, _)| *r == id) {
             self.renaming = None;
         }
-        let was_shown = self.panel.panes[..self.panel.layout.slots()].contains(&Some(id));
-        let focused_id = self.focused_terminal().filter(|f| *f != id);
-        for p in self.panel.panes.iter_mut().filter(|p| **p == Some(id)) {
-            *p = None;
-        }
-        // A parked split it was in shrinks, or breaks up when one is left.
+        // Closing a split pane's Terminal removes its pane (the collapse
+        // rule), and a parked split it was in shrinks or breaks up.
+        self.panel.remove_terminal(id);
         self.panel.leave_groups(id);
-        // Closing a split pane's Terminal unsplits it (VS Code).
-        if let Some((panes, layout)) = was_shown.then(|| panel::collapsed(&self.panel.panes, self.panel.layout)).flatten() {
-            self.panel.set_layout(layout);
-            self.panel.panes = panes;
-            self.panel.focused_pane = focused_id.and_then(|f| panes.iter().position(|p| *p == Some(f))).unwrap_or(0);
-        }
         if let Some(closing) = self.terminals.close(id) {
             self.closing.retain(|c| !c.is_done());
             self.closing.push(closing);
@@ -1163,30 +1553,27 @@ impl TerminalState {
         for pane in &mut self.panes {
             pane.reset();
         }
-        self.shown = self.panel.panes;
+        self.shown = self.panel.slots();
         self.refresh_frame();
     }
 
     /// Move `id` from another Tab into the Tab of `scope` (JRST-565). The
     /// Terminal stays Open: only its owner changes, so its name, folder,
     /// scrollback and program stay. It opens in the first empty pane, else
-    /// the focused one. The Tab it left drops it from its panel the next time
-    /// that panel is shown (`reconcile`). Returns whether it moved.
+    /// the focused one, its Terminal going back to the strip on its own. The Tab it left removes its Pane (siblings grow) the next
+    /// time that panel is shown (`reconcile` collapses it). Returns whether it
+    /// moved.
     pub fn move_into(&mut self, id: TerminalId, scope: &Scope) -> bool {
         if !self.roster.reassign(id, scope.tab) {
             return false;
         }
         self.renaming = None;
-        let slots = self.panel.layout.slots();
-        if self.panel.panes[..slots].iter().all(Option::is_some) {
-            // No empty pane: it shows as a group of its own.
-            self.panel.show_new_group();
-            self.reshow_panes();
-        }
-        let slot = (0..self.panel.layout.slots()).find(|&s| self.panel.panes[s].is_none()).unwrap_or(0);
         self.panel.visible = true;
-        self.focus_slot(slot);
-        self.place(slot, id);
+        // The first empty Pane, else the focused one; the Terminal there goes
+        // back to the strip on its own.
+        let placed = self.panel.place_new(id);
+        self.shown = self.panel.slots();
+        self.panes[placed.pane].reset();
         self.focused = true;
         self.attention.remove(&id);
         true
@@ -1259,12 +1646,16 @@ impl TerminalState {
     /// The person can see `id` now: it is in a pane of the panel on screen
     /// and the window has focus.
     fn watching(&self, id: TerminalId) -> bool {
-        self.window_focused && self.on_screen && self.shown[..self.panel.layout.slots()].contains(&Some(id))
+        self.window_focused && self.on_screen && self.shown.contains(&Some(id))
     }
 
     /// The app window gained or lost focus.
     pub fn set_window_focused(&mut self, focused: bool) {
         self.window_focused = focused;
+        if !focused {
+            self.cancel_grip(None);
+            self.cancel_chip(None);
+        }
     }
 
     /// Banners queued since the last call, oldest first.
@@ -1292,7 +1683,7 @@ impl TerminalState {
         }
         self.renaming = None;
         self.panel.visible = true;
-        if !self.shown[..self.panel.layout.slots()].contains(&Some(id)) {
+        if !self.shown.contains(&Some(id)) {
             self.panel.show(id);
             self.reshow_panes();
         } else {
@@ -1303,32 +1694,32 @@ impl TerminalState {
     }
 
     fn focused_terminal(&self) -> Option<TerminalId> {
-        self.shown[self.panel.focused_pane.min(self.panel.layout.slots() - 1)]
+        self.shown[self.panel.focused_pane.min(MAX_PANES - 1)]
     }
 
     fn focus_slot(&mut self, slot: usize) {
-        self.panel.focused_pane = slot.min(self.panel.layout.slots() - 1);
+        self.panel.focus(slot);
     }
 
     /// Put `id` in `slot` of the panel (moving it out of any other pane).
     fn place(&mut self, slot: usize, id: TerminalId) {
-        panel::assign(&mut self.panel.panes, slot, id);
-        self.shown = self.panel.panes;
+        self.panel.assign(slot, id);
+        self.shown = self.panel.slots();
         self.panes[slot].reset();
     }
 
     /// The panel body (every pane, strip excluded) in pixels.
     fn body(&self) -> (f32, f32) {
         match self.dock {
-            Dock::Bottom => panel::pane_pixels(self.window.width, self.sidebar, self.window.height, self.panel.height),
-            Dock::Right => self.body_size(),
+            Dock::Bottom => panel::pane_pixels(&self.shown_arrangement()),
+            Dock::Left | Dock::Right => self.body_size(),
         }
     }
 
     /// Size in cells of the pane in `slot`.
     fn grid(&self, cell: (f32, f32), slot: usize) -> (u16, u16) {
-        let sizes = panel::pane_sizes(self.body(), self.panel.layout, self.dock, &self.panel.splits);
-        let (w, h) = panel::pane_content(sizes[slot.min(MAX_PANES - 1)]);
+        let size = self.panel.pane_size(self.body(), self.dock, slot);
+        let (w, h) = panel::pane_content(size);
         panel::grid_for(w, h, cell.0, cell.1)
     }
 
@@ -1358,7 +1749,7 @@ impl TerminalState {
         if !self.terminals.is_exited(id) {
             return;
         }
-        let slot = self.shown[..self.panel.layout.slots()].iter().position(|p| *p == Some(id)).unwrap_or(0);
+        let slot = self.shown.iter().position(|p| *p == Some(id)).unwrap_or(0);
         let Some(new) = self.spawn(&rec.team, rec.cwd.clone(), slot) else { return };
         self.roster.replace_id(id, new);
         self.attention.remove(&id);
@@ -1369,7 +1760,7 @@ impl TerminalState {
         self.sent_visible.remove(&id);
         self.sent_size.remove(&id);
         self.panel.replace_id(id, new);
-        self.shown = self.panel.panes;
+        self.shown = self.panel.slots();
         self.focused = true;
     }
 
@@ -1420,14 +1811,14 @@ impl TerminalState {
     }
 
     fn refresh_frame(&mut self) {
-        let ids: Vec<TerminalId> = self.shown[..self.panel.layout.slots()].iter().flatten().copied().collect();
+        let ids: Vec<TerminalId> = self.shown.iter().flatten().copied().collect();
         for id in ids {
             self.refresh_frame_of(id);
         }
     }
 
     fn refresh_frame_of(&mut self, id: TerminalId) {
-        let Some(slot) = self.shown[..self.panel.layout.slots()].iter().position(|p| *p == Some(id)) else {
+        let Some(slot) = self.shown.iter().position(|p| *p == Some(id)) else {
             return;
         };
         if let Some(frame) = self.terminals.frame(id) {
@@ -1449,6 +1840,90 @@ fn unusable_dir_notice(dir: &std::path::Path) -> Option<String> {
          allow JAIT under System Settings > Privacy & Security > Files and Folders.",
         crate::terminal::display_path(dir)
     ))
+}
+
+// --- chip drops ---
+impl TerminalState {
+    /// Window point of the panel body's top-left corner (the origin of the
+    /// Pane rects): the strip sits above it, and the panel's gaps beside it.
+    fn body_origin(&self) -> (f32, f32) {
+        self.shown_arrangement().panel_body.map_or((0.0, 0.0), |b| (b.x, b.y))
+    }
+
+    /// What releasing the dragged chip here would do: the Pane under the
+    /// pointer, the zone and whether the drop works. `None` while no chip is
+    /// dragged, outside the window, or outside every Pane.
+    fn chip_target(&self) -> Option<DropTarget> {
+        let c = self.chip.as_ref().filter(|c| c.moving && c.inside)?;
+        let (ox, oy) = self.body_origin();
+        self.panel.tree.hit_test(self.body(), self.dock, (c.pos.0 - ox, c.pos.1 - oy), c.id)
+    }
+
+    /// The preview to draw over the Pane the dragged chip is over, in window
+    /// pixels (`None` when it is over none).
+    pub fn chip_preview(&self) -> Option<terminal_panel::DropPreview> {
+        let target = self.chip_target()?;
+        let layout = self.panel.tree.layout(self.body(), self.dock);
+        let r = layout.panes.get(target.pane)?.rect;
+        let (ox, oy) = self.body_origin();
+        Some(terminal_panel::DropPreview {
+            rect: crate::window_arrangement::Rect::new(r.x + ox, r.y + oy, r.w, r.h),
+            zone: target.zone,
+            verdict: target.verdict,
+        })
+    }
+
+    /// Drop Terminal `id` on the Pane at tree position `target`, as releasing
+    /// a dragged chip there does (and as "Show here" from the palette can).
+    /// A refused drop changes nothing and says why. A centre drop swaps with
+    /// the Terminal showing there or shows `id` in its place (the displaced
+    /// Terminal goes back to the strip on its own); the dropped Terminal
+    /// leaves any parked group, takes the Pane's focus, and the Terminals the
+    /// new arrangement resizes get one resize at the next `sync`.
+    pub fn apply_drop(&mut self, id: TerminalId, target: usize, zone: DropZone) -> Result<DropKind, DropRefusal> {
+        let kind = self.panel.tree.drop_verdict(id, target, zone, self.dock)?;
+        let focus = match zone {
+            DropZone::Centre => self.panel.tree.drop_on_centre(id, target).map(|_| Some(target))?,
+            DropZone::Edge(edge) => {
+                let along_horizontal =
+                    screen_axis(SplitAxis::Along, self.dock) == ScreenAxis::Horizontal;
+                match self.panel.tree.drop_on_edge(id, target, edge, along_horizontal)? {
+                    EdgeDrop::Applied { focused } => Some(focused),
+                    EdgeDrop::Unchanged => None,
+                }
+            }
+        };
+        if let Some(focus) = focus {
+            self.panel.leave_groups(id);
+            self.panel.focused_pane = focus;
+            self.reshow_panes();
+        }
+        Ok(kind)
+    }
+}
+
+// --- what the gesture tests in `terminal/tests` read ---
+#[cfg(test)]
+impl TerminalState {
+    /// The Terminal of the record `key`.
+    pub fn id_for(&self, key: &str) -> Option<TerminalId> {
+        self.roster.id_of_key(key)
+    }
+
+    /// The record key in each Pane, in tree order.
+    pub fn pane_keys(&self) -> Vec<Option<String>> {
+        self.panel.tree.panes().into_iter().map(|id| id.and_then(|id| self.roster.key_of(id))).collect()
+    }
+
+    /// The record key in the focused Pane.
+    pub fn focused_key(&self) -> Option<String> {
+        self.panel.focused_terminal().and_then(|id| self.roster.key_of(id))
+    }
+
+    /// The grid (cols, rows) the engine was last told for `id`.
+    pub fn grid_of(&self, id: TerminalId) -> Option<(u16, u16)> {
+        self.terminals.entries.get(&id).map(|e| e.size)
+    }
 }
 
 #[cfg(test)]
@@ -1492,8 +1967,11 @@ mod tests {
         t.restore_records(vec![record("k1", "a"), record("k2", "a")]);
         t.restore_panel(&panel("columns", [Some("k2"), Some("closed"), None, None]));
         let back = t.stored_panel();
-        assert_eq!(back.panes, [Some("k2".to_string()), None, None, None]);
-        assert_eq!((back.visible, back.height, back.layout.as_str()), (true, Some(250.0), "columns"));
+        let tree = back.tree.clone().expect("saved as a tree");
+        assert!(tree.contains("k2") && !tree.contains("closed"), "{tree}");
+        assert_eq!(t.panel.slots(), [t.roster.id_of_key("k2"), None, None, None]);
+        assert_eq!(t.panel.pane_count(), 1, "the pane of a gone Terminal collapses");
+        assert_eq!((back.visible, back.height, back.layout.as_str()), (true, Some(250.0), "tree"));
     }
 
     #[test]
@@ -1505,13 +1983,14 @@ mod tests {
         // Park the team Tab's panel, show the project Tab's, switch back.
         t.restore_panel(&team_tab);
         let parked_team = t.stored_panel();
+        assert_eq!(t.panel.pane_count(), 4);
         t.restore_panel(&project_tab);
         let parked_project = t.stored_panel();
+        assert_eq!(t.panel.pane_count(), 1);
         t.restore_panel(&parked_team);
         assert_eq!(t.stored_panel(), parked_team);
-        assert_eq!((parked_team.layout.as_str(), parked_team.visible), ("grid", true));
-        assert_eq!((parked_project.layout.as_str(), parked_project.visible), ("single", false));
-        assert_eq!(parked_team.panes[0], parked_project.panes[0], "one Terminal, two Tabs");
+        assert_eq!((parked_team.visible, parked_project.visible), (true, false));
+        assert_eq!(t.panel.slots()[0], t.roster.id_of_key("k1"), "one Terminal, two Tabs");
     }
 
     #[test]
@@ -1523,7 +2002,7 @@ mod tests {
         let old = t.roster.id_of_key("k1").unwrap();
         t.roster.replace_id(old, TerminalId(42));
         t.restore_panel(&parked);
-        assert_eq!(t.panel.panes[0], Some(TerminalId(42)));
+        assert_eq!(t.panel.slots()[0], Some(TerminalId(42)));
     }
 
     #[test]
@@ -1686,7 +2165,7 @@ mod tests {
         assert!(t.move_into(k1, &b));
         assert_eq!(t.owned_by(&a()), Vec::<TerminalId>::new());
         assert_eq!(t.owned_by(&b).len(), 2);
-        assert_eq!(t.panel.panes[0], Some(k1), "opens in a pane here");
+        assert_eq!(t.panel.slots()[0], Some(k1), "opens in a pane here");
         assert!(t.panel.visible);
         assert_eq!(
             t.take_record_changes(),
@@ -1696,7 +2175,28 @@ mod tests {
         // The Tab it left drops it from a parked panel on its next sync.
         t.restore_panel(&panel("single", [Some("k1"), None, None, None]));
         t.sync(Some(&a()));
-        assert_eq!(t.panel.panes[0], None);
+        assert_eq!(t.panel.slots()[0], None);
+    }
+
+    #[test]
+    fn a_moved_terminals_pane_collapses_in_the_tab_it_left() {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a"), record("k2", "a")]);
+        let b = Scope::new(Scope::tab_n(2), "a", None);
+        let k1 = t.roster.id_of_key("k1").unwrap();
+        // Tab 1's panel is parked with both Terminals side by side.
+        let parked = panel("columns", [Some("k1"), Some("k2"), None, None]);
+        t.restore_panel(&StoredPanel::default());
+        assert!(t.move_into(k1, &b));
+        // Back on Tab 1: k1 is gone and k2's Pane took the room.
+        t.restore_panel(&parked);
+        t.sync(Some(&a()));
+        let showing = t.panel.slots()[0].and_then(|id| t.roster.key_of(id));
+        assert_eq!((t.panel.pane_count(), showing.as_deref()), (1, Some("k2")));
+        // A Terminal that no longer exists collapses the same way.
+        t.restore_panel(&panel("columns", [Some("gone"), Some("k2"), None, None]));
+        t.sync(Some(&a()));
+        assert_eq!(t.panel.pane_count(), 1);
     }
 
     #[test]
@@ -1734,7 +2234,7 @@ mod tests {
         t.restore_panel(&StoredPanel::default());
         t.restore_panel(&layout);
         let (k1, k2) = (t.roster.id_of_key("k1").unwrap(), t.roster.id_of_key("k2").unwrap());
-        assert_eq!((t.panel.panes[0], t.panel.panes[1]), (Some(k2), Some(k1)));
+        assert_eq!((t.panel.slots()[0], t.panel.slots()[1]), (Some(k2), Some(k1)));
         assert_eq!(t.stored_panel(), layout);
     }
 
@@ -1771,6 +2271,92 @@ mod tests {
         assert!(t.stored_panel().visible && t.focused);
         assert_eq!(t.focused_terminal(), Some(id));
         assert!(t.tab_need(Scope::tab_n(1)).is_none());
+    }
+
+    #[test]
+    fn switching_docks_keeps_the_sizes_and_a_left_drag_grows_toward_the_page() {
+        let mut t = TerminalState::new();
+        t.set_width(Some(500.0));
+        t.panel.height = Some(300.0);
+        let width = |t: &TerminalState| t.panel_width();
+        t.set_dock(Dock::Left);
+        assert_eq!(width(&t), 500.0);
+        t.set_dock(Dock::Right);
+        assert_eq!(width(&t), 500.0);
+        t.set_dock(Dock::Bottom);
+        t.set_dock(Dock::Left);
+        assert_eq!((t.width(), t.panel.height), (Some(500.0), Some(300.0)));
+        // The sash is on the right edge: moving it right widens the panel.
+        let _ = t.update(TerminalMessage::DragStart, None);
+        let _ = t.update(TerminalMessage::DragMove(700.0, 100.0), None);
+        let _ = t.update(TerminalMessage::DragMove(750.0, 100.0), None);
+        assert_eq!(t.width(), Some(550.0));
+        let _ = t.update(TerminalMessage::DragEnd, None);
+        assert_eq!(t.panel.height, Some(300.0));
+    }
+
+    #[test]
+    fn a_drag_past_the_limit_is_stored_as_asked_and_the_panel_grows_back_with_the_window() {
+        let mut t = TerminalState::new();
+        let _ = t.update(TerminalMessage::Window(Size::new(1100.0, 500.0)), None);
+        t.panel.height = Some(166.0);
+        let _ = t.update(TerminalMessage::DragStart, None);
+        let _ = t.update(TerminalMessage::DragMove(500.0, 300.0), None);
+        let _ = t.update(TerminalMessage::DragMove(500.0, 0.0), None);
+        let _ = t.update(TerminalMessage::DragEnd, None);
+        let asked = t.panel.height.unwrap();
+        assert!(asked > t.height(), "stored {asked}, drawn {}", t.height());
+        let _ = t.update(TerminalMessage::Window(Size::new(1100.0, 1200.0)), None);
+        assert_eq!(t.height(), asked, "the window is big enough again");
+    }
+
+    #[test]
+    fn a_side_panel_takes_width_from_the_page_only_while_it_is_showing() {
+        let mut t = TerminalState::new();
+        t.set_dock(Dock::Right);
+        t.panel.visible = false;
+        assert_eq!(t.side_panel_width(Some(&a())), 0.0, "hidden: the page keeps its column");
+        t.panel.visible = true;
+        assert!(t.side_panel_width(Some(&a())) > 0.0);
+        t.set_dock(Dock::Bottom);
+        assert_eq!(t.side_panel_width(Some(&a())), 0.0);
+    }
+
+    #[test]
+    fn an_open_properties_column_counts_in_the_arrangement_unless_a_side_panel_makes_it_inline() {
+        let mut t = TerminalState::new();
+        t.set_sidebar_width(220.0);
+        let _ = t.update(TerminalMessage::Window(Size::new(700.0, 800.0)), None);
+        t.panel.visible = true;
+        let sidebar = |t: &TerminalState| t.arrangement(Some(&a())).sidebar.w;
+        assert_eq!(sidebar(&t), 220.0, "no column, no squeeze");
+        t.set_properties_open(true);
+        assert!(sidebar(&t) < 220.0, "the 321px column takes room before the sidebar does");
+        t.set_dock(Dock::Right);
+        let with = t.arrangement(Some(&a()));
+        t.set_properties_open(false);
+        assert_eq!(t.arrangement(Some(&a())), with, "inline beside a side panel: no column");
+    }
+
+    #[test]
+    fn a_press_during_a_held_drag_means_the_release_was_lost_and_cancels() {
+        use iced::mouse::{Button, Event as M};
+        let press = iced::Event::Mouse(M::ButtonPressed(Button::Left));
+        assert!(matches!(chip_event(&press), Some(Message::Terminal(TerminalMessage::ChipCancel))));
+        assert!(matches!(grip_event(&press), Some(Message::Terminal(TerminalMessage::GripCancel))));
+        let release = iced::Event::Mouse(M::ButtonReleased(Button::Left));
+        assert!(matches!(chip_event(&release), Some(Message::Terminal(TerminalMessage::ChipEnd))));
+        assert!(matches!(grip_event(&release), Some(Message::Terminal(TerminalMessage::GripEnd))));
+        // A moving panel whose release never came reverts when that cancel arrives.
+        let mut t = TerminalState::new();
+        let _ = t.update(TerminalMessage::Window(Size::new(1100.0, 700.0)), None);
+        let _ = t.update(TerminalMessage::GripPress, None);
+        let _ = t.update(TerminalMessage::GripMove(50.0, 350.0), None);
+        let _ = t.update(TerminalMessage::GripMove(5.0, 350.0), None);
+        assert_eq!(t.dock(), Dock::Left);
+        let _ = t.update(TerminalMessage::GripLeft, None);
+        let _ = t.update(TerminalMessage::GripCancel, None);
+        assert_eq!((t.dock(), t.grip_held(), t.take_dock_to_save()), (Dock::Bottom, false, None));
     }
 
     #[test]
@@ -1816,12 +2402,12 @@ mod tests {
         for k in ["k3", "k4"] {
             let _ = t.update(TerminalMessage::Select(id(&t, k)), Some(&a()));
             t.sync(Some(&a()));
-            assert_eq!(t.panel.layout, Layout::Single, "{k} is alone");
+            assert_eq!(t.panel.pane_count(), 1, "{k} is alone");
             assert_eq!(t.focused_terminal(), Some(id(&t, k)));
         }
         let _ = t.update(TerminalMessage::Select(id(&t, "k2")), Some(&a()));
         t.sync(Some(&a()));
-        assert_eq!(t.panel.layout, Layout::Columns);
+        assert_eq!(t.panel.pane_count(), 2);
         assert_eq!(&t.shown[..2], &[Some(id(&t, "k1")), Some(id(&t, "k2"))], "same order as before");
         assert_eq!(t.focused_terminal(), Some(id(&t, "k2")));
         // Parked across a Tab switch, the split still belongs to its group.
@@ -1830,10 +2416,154 @@ mod tests {
         t.restore_panel(&StoredPanel::default());
         t.restore_panel(&parked);
         t.sync(Some(&a()));
-        assert_eq!(t.panel.layout, Layout::Single);
+        assert_eq!(t.panel.pane_count(), 1);
         let _ = t.update(TerminalMessage::Select(id(&t, "k1")), Some(&a()));
         t.sync(Some(&a()));
-        assert_eq!(t.panel.layout, Layout::Columns);
+        assert_eq!(t.panel.pane_count(), 2);
+    }
+
+    /// Four Terminals k1..k4 in a stored 2x2 grid, synced.
+    fn grid_of_four() -> TerminalState {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a"), record("k2", "a"), record("k3", "a"), record("k4", "a")]);
+        t.restore_panel(&panel("grid", [Some("k1"), Some("k2"), Some("k3"), Some("k4")]));
+        t.sync(Some(&a()));
+        t
+    }
+
+    #[test]
+    fn cycling_pane_focus_follows_tree_order_and_wraps() {
+        let mut t = grid_of_four();
+        let key = |t: &TerminalState| t.roster.key_of(t.focused_terminal().unwrap()).unwrap();
+        assert_eq!(key(&t), "k1");
+        let _ = t.update(TerminalMessage::CyclePane(1), Some(&a()));
+        assert_eq!(key(&t), "k2");
+        let _ = t.update(TerminalMessage::CyclePane(-1), Some(&a()));
+        let _ = t.update(TerminalMessage::CyclePane(-1), Some(&a()));
+        assert_eq!(key(&t), "k4");
+    }
+
+    #[test]
+    fn closing_a_shown_terminal_removes_its_pane() {
+        let mut t = grid_of_four();
+        let id = |t: &TerminalState, k: &str| t.roster.id_of_key(k).unwrap();
+        let k2 = id(&t, "k2");
+        let _ = t.update(TerminalMessage::CloseConfirmed(k2), Some(&a()));
+        t.sync(Some(&a()));
+        assert_eq!(t.panel.pane_count(), 3);
+        assert_eq!(t.shown[..3], [Some(id(&t, "k1")), Some(id(&t, "k3")), Some(id(&t, "k4"))]);
+        for k in ["k1", "k3", "k4"] {
+            let _ = t.update(TerminalMessage::CloseConfirmed(id(&t, k)), Some(&a()));
+        }
+        assert_eq!((t.panel.pane_count(), t.panel.slots()), (1, [None; MAX_PANES]));
+    }
+
+    #[test]
+    fn unsplit_goes_back_to_one_pane_and_the_others_stay_open() {
+        let mut t = grid_of_four();
+        let _ = t.update(TerminalMessage::Focus(2), Some(&a()));
+        let _ = t.update(TerminalMessage::Unsplit, Some(&a()));
+        t.sync(Some(&a()));
+        assert_eq!(t.panel.pane_count(), 1);
+        assert_eq!(t.roster.key_of(t.focused_terminal().unwrap()).as_deref(), Some("k3"));
+        assert_eq!(t.owned_by(&a()).len(), 4);
+    }
+
+    /// k1, k2 in two columns, k3 on its own; the focus on k1.
+    fn two_columns_and_a_spare() -> TerminalState {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a"), record("k2", "a"), record("k3", "a")]);
+        t.restore_panel(&panel("columns", [Some("k1"), Some("k2"), None, None]));
+        t.sync(Some(&a()));
+        t
+    }
+
+    #[test]
+    fn show_here_replaces_the_focused_pane_and_leaves_the_displaced_on_its_own() {
+        let mut t = two_columns_and_a_spare();
+        let id = |t: &TerminalState, k: &str| t.roster.id_of_key(k).unwrap();
+        let (k1, k2, k3) = (id(&t, "k1"), id(&t, "k2"), id(&t, "k3"));
+        let names: Vec<_> = t.palette_terminals(Some(&a())).into_iter().map(|(i, _)| i).collect();
+        assert_eq!(names, vec![k2, k3], "everything but the focused pane's Terminal");
+        let _ = t.update(TerminalMessage::ShowOnFocusedPane(k3), Some(&a()));
+        assert_eq!(t.panel.slots()[..2], [Some(k3), Some(k2)]);
+        assert!(!t.panel.slots().contains(&Some(k1)));
+        assert_eq!(t.owned_by(&a()).len(), 3, "k1 stays open");
+    }
+
+    #[test]
+    fn a_new_terminal_with_every_pane_filled_takes_the_focused_pane() {
+        let mut t = grid_of_four();
+        let _ = t.update(TerminalMessage::CyclePane(1), Some(&a()));
+        let displaced = t.focused_terminal().unwrap();
+        let _ = t.update(TerminalMessage::New, Some(&a()));
+        let new = t.focused_terminal().unwrap();
+        assert_ne!(new, displaced);
+        assert_eq!((t.panel.pane_count(), t.panel.focused_pane), (4, 1), "same split, same focus");
+        assert!(t.panel.groups.is_empty(), "the split is not parked");
+        assert!(!t.panel.slots().contains(&Some(displaced)));
+        assert!(t.owned_by(&a()).contains(&displaced), "the displaced one is back in the strip on its own");
+        assert_eq!(t.owned_by(&a()).len(), 5);
+    }
+
+    #[test]
+    fn a_moved_in_terminal_with_every_pane_filled_takes_the_focused_pane() {
+        let mut t = grid_of_four();
+        t.restore_records(vec![record("k1", "a"), record("k2", "a"), record("k3", "a"), record("k4", "a"),
+            Stored { tab_id: Scope::tab_n(2), ..record("k5", "a") }]);
+        t.restore_panel(&panel("grid", [Some("k1"), Some("k2"), Some("k3"), Some("k4")]));
+        t.sync(Some(&a()));
+        let _ = t.update(TerminalMessage::CyclePane(1), Some(&a()));
+        let _ = t.update(TerminalMessage::CyclePane(1), Some(&a()));
+        let displaced = t.focused_terminal().unwrap();
+        let k5 = t.roster.id_of_key("k5").unwrap();
+        assert!(t.move_into(k5, &a()));
+        assert_eq!((t.panel.pane_count(), t.panel.focused_pane), (4, 2));
+        assert_eq!(t.panel.focused_terminal(), Some(k5));
+        assert!(t.panel.groups.is_empty());
+        assert!(!t.panel.slots().contains(&Some(displaced)));
+        assert!(t.owned_by(&a()).contains(&displaced));
+    }
+
+    #[test]
+    fn show_here_swaps_a_terminal_showing_in_another_pane() {
+        let mut t = two_columns_and_a_spare();
+        let id = |t: &TerminalState, k: &str| t.roster.id_of_key(k).unwrap();
+        let (k1, k2) = (id(&t, "k1"), id(&t, "k2"));
+        let _ = t.update(TerminalMessage::ShowOnFocusedPane(k2), Some(&a()));
+        assert_eq!(t.panel.slots()[..2], [Some(k2), Some(k1)]);
+        assert_eq!(t.panel.focused_terminal(), Some(k2));
+    }
+
+    #[test]
+    fn show_here_pulls_the_terminal_out_of_a_parked_group() {
+        let mut t = two_columns_and_a_spare();
+        let id = |t: &TerminalState, k: &str| t.roster.id_of_key(k).unwrap();
+        let (k1, k2, k3) = (id(&t, "k1"), id(&t, "k2"), id(&t, "k3"));
+        // k1|k2 parked as a group, k3 showing alone.
+        t.panel.show_new_group();
+        t.panel.assign(0, k3);
+        assert_eq!(t.panel.groups.len(), 1);
+        let _ = t.update(TerminalMessage::ShowOnFocusedPane(k1), Some(&a()));
+        assert_eq!(t.panel.slots()[0], Some(k1));
+        assert!(t.panel.groups.is_empty(), "the group left with one Terminal dissolves");
+        assert!(!t.panel.slots().contains(&Some(k2)) && !t.panel.slots().contains(&Some(k3)));
+    }
+
+    #[test]
+    fn dragging_a_divider_moves_weight_and_a_double_click_evens_it() {
+        let mut t = grid_of_four();
+        let before = t.panel.tree.clone();
+        let _ = t.update(
+            TerminalMessage::SplitDragStart { path: vec![0], after: 0, horizontal: true },
+            Some(&a()),
+        );
+        let _ = t.update(TerminalMessage::DragMove(400.0, 100.0), Some(&a()));
+        let _ = t.update(TerminalMessage::DragMove(480.0, 100.0), Some(&a()));
+        let _ = t.update(TerminalMessage::DragEnd, Some(&a()));
+        assert_ne!(t.panel.tree, before, "the first row's divider moved");
+        let _ = t.update(TerminalMessage::ResetSplit(vec![0]), Some(&a()));
+        assert_eq!(t.panel.tree, before);
     }
 
     #[test]

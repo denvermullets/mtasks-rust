@@ -9,6 +9,7 @@ use iced::{Border, Color, Element, Length, Point, Rectangle, Renderer, Size, The
 use crate::app::{Message, TabMessage};
 use crate::theme::{self as t, radius, space, type_scale};
 use crate::views::context_menu::context_menu;
+use crate::window_arrangement::SidebarSide;
 
 /// Narrowest a Tab shrinks to before the bar scrolls.
 pub const MIN_TAB_WIDTH: f32 = 120.0;
@@ -28,6 +29,20 @@ pub fn bar_left(sidebar_width: f32) -> f32 {
         crate::views::team_list::TOGGLE_WIDTH
     } else {
         sidebar_width
+    }
+}
+
+/// The Tab bar's horizontal extent for a sidebar on `side`: the window width
+/// the Tab row shares out, and the window x its own area starts at. A right
+/// sidebar takes its width off the bar's right end and leaves the left alone.
+pub fn tab_span(side: SidebarSide, sidebar_width: f32, window_width: f32) -> (f32, f32) {
+    match side {
+        SidebarSide::Left => (window_width, bar_left(sidebar_width)),
+        SidebarSide::Right => {
+            // Collapsed, the expand button ends the bar and Tabs never run under it.
+            let taken = if sidebar_width <= 0.0 { crate::views::team_list::TOGGLE_WIDTH } else { sidebar_width };
+            ((window_width - taken).max(0.0), 0.0)
+        }
     }
 }
 
@@ -152,12 +167,14 @@ pub fn view<'a>(
     open: &[usize],
     unread: &[bool],
     window_width: f32,
+    side: SidebarSide,
     sidebar_width: f32,
     any_unread: bool,
     dragging: Option<usize>,
     can_reopen: bool,
 ) -> Element<'a, Message> {
-    let tab_w = tab_width(tabs.len(), tab_viewport(window_width, bar_left(sidebar_width)));
+    let (span, left) = tab_span(side, sidebar_width, window_width);
+    let tab_w = tab_width(tabs.len(), tab_viewport(span, left));
     let mut bar = row![].spacing(TAB_SPACING).padding([4.0, BAR_PADDING]);
     for (i, (label, active)) in tabs.iter().enumerate() {
         let active = *active;
@@ -259,11 +276,16 @@ pub fn view<'a>(
             ..Default::default()
         });
     let expand = (sidebar_width <= 0.0).then(|| crate::views::team_list::sidebar_toggle(true, any_unread));
+    let (lead, trail) = match side {
+        SidebarSide::Left => (expand, None),
+        SidebarSide::Right => (None, expand),
+    };
     container(
         row![]
-            .push(expand)
+            .push(lead)
             .push(scroller)
             .push(plus)
+            .push(trail)
             .align_y(iced::Alignment::Center),
     )
         .width(Length::Fill)
@@ -327,6 +349,16 @@ mod tests {
     use super::*;
 
     const SIDEBAR: f32 = crate::terminal::panel::SIDEBAR_WIDTH;
+
+    #[test]
+    fn a_right_sidebar_narrows_the_bar_from_its_right_end() {
+        assert_eq!(tab_span(SidebarSide::Left, SIDEBAR, 1000.0), (1000.0, SIDEBAR));
+        assert_eq!(tab_span(SidebarSide::Right, SIDEBAR, 1000.0), (1000.0 - SIDEBAR, 0.0));
+        // Collapsed: no leading button; the expand button reserves the right end.
+        let toggle = crate::views::team_list::TOGGLE_WIDTH;
+        assert_eq!(tab_span(SidebarSide::Right, 0.0, 1000.0), (1000.0 - toggle, 0.0));
+        assert_eq!(tab_span(SidebarSide::Left, 0.0, 1000.0), (1000.0, toggle));
+    }
 
     #[test]
     fn drop_index_follows_the_pointer_and_the_scroll() {

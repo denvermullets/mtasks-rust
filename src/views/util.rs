@@ -124,10 +124,12 @@ pub enum PropertiesPlacement {
     Inline,
 }
 
-/// Properties go under the description while a right-docked Terminal panel
-/// shares the page, which would leave too little room for the panel too.
-pub fn properties_placement(open: bool, terminal_width: f32) -> PropertiesPlacement {
-    match (open, terminal_width > 0.0) {
+/// Properties go under the description while the Terminal panel is showing on
+/// a side Dock (`side_panel`; a side panel would leave too little room for the
+/// column too). A hidden panel, or one at the bottom, keeps the column on the
+/// page's right.
+pub fn properties_placement(open: bool, side_panel: bool) -> PropertiesPlacement {
+    match (open, side_panel) {
         (false, _) => PropertiesPlacement::Hidden,
         (true, false) => PropertiesPlacement::Sidebar,
         (true, true) => PropertiesPlacement::Inline,
@@ -332,11 +334,17 @@ mod sidebar_tests {
     }
 
     #[test]
-    fn properties_go_inline_beside_a_right_docked_terminal() {
-        assert_eq!(properties_placement(false, 0.0), PropertiesPlacement::Hidden);
-        assert_eq!(properties_placement(false, 480.0), PropertiesPlacement::Hidden);
-        assert_eq!(properties_placement(true, 0.0), PropertiesPlacement::Sidebar);
-        assert_eq!(properties_placement(true, 480.0), PropertiesPlacement::Inline);
+    fn properties_go_inline_only_while_a_side_panel_is_showing() {
+        assert_eq!(properties_placement(false, false), PropertiesPlacement::Hidden);
+        assert_eq!(properties_placement(false, true), PropertiesPlacement::Hidden);
+        assert_eq!(properties_placement(true, false), PropertiesPlacement::Sidebar);
+        assert_eq!(properties_placement(true, true), PropertiesPlacement::Inline);
+        // The app passes "a side Dock and showing": a hidden panel, or a
+        // bottom one, is not a side panel.
+        let side_showing = |dock: crate::terminal::panel::Dock, shown: bool| dock.is_side() && shown;
+        use crate::terminal::panel::Dock;
+        assert_eq!(properties_placement(true, side_showing(Dock::Right, false)), PropertiesPlacement::Sidebar);
+        assert_eq!(properties_placement(true, side_showing(Dock::Left, true)), PropertiesPlacement::Inline);
     }
 
     #[test]
