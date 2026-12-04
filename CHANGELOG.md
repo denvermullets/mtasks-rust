@@ -1,5 +1,13 @@
-<!-- last-sha: 15fd0a6598e27458051e5016474e97fbed9895b9 -->
+<!-- last-sha: 38b7f263bf92c964f58d3cbfae41dbfa9112ac56 -->
 # What's new
+
+## 0.21.0 · 2026-12-04
+- **Git in the terminal.** When a terminal is in a git repository, a bar under it shows the branch, how far it's ahead of or behind its remote, any merge or rebase in progress, and counts of staged, modified, untracked and conflicted files. Click the counts for a list of changed files with their line counts. If the branch name points at an issue, a chip opens that issue.
+- **Settings in its own tab.** Settings now opens as a page in a tab of its own, with its sections listed down the left.
+- **Hide board columns one by one.** When grouped by status, the Display menu lists each column with a checkbox, so you can hide any column, empty or not.
+- **Pasted images, tidier.** A pasted image now shows as a short `[image 1]` tag in the text box instead of a long link, and comment boxes show thumbnails of their pasted images underneath. Images that are still uploading appear dimmed once posted.
+- **The app remembers where you were.** Relaunching reopens the tab you last had open, and the sidebar keeps the same teams expanded.
+- **Fixes.** The Filter and Display menus open next to their buttons. Up and Down arrows in text fields jump to the start or end of the line. Hovering issues or using shortcuts no longer scrolls the page back to the top, and long project titles wrap.
 
 ## 0.20.0 · 2026-12-03
 - **Put the terminal panel on any side.** The terminal panel can now dock on the left as well as the bottom or right. Drag its grip to another edge of the window, or pick a Dock row in the panel's menu or in Cmd+K. While it's docked on a side, an issue's or project's Properties move into the page so everything still fits.
