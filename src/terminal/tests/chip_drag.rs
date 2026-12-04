@@ -512,3 +512,40 @@ fn a_dragged_chip_over_a_pane_is_not_the_programs_mouse_input() {
     send(&mut t, M::Mouse(1, input));
     assert_eq!(t.focused_key().as_deref(), Some("k1"), "the press did not reach the pane");
 }
+
+// --- a cancelled drag's ghost fades (spec story 39) ---
+
+use std::time::{Duration, Instant};
+
+#[test]
+fn a_cancelled_drags_ghost_fades_out_where_it_was_let_go() {
+    let mut t = state_with("single", [Some("k1"), None, None, None]);
+    press(&mut t, "k2", (300.0, 500.0));
+    send(&mut t, M::ChipMove(320.0, 400.0));
+    esc(&mut t);
+    assert!(t.chip_ghost().is_none(), "no longer dragged");
+    let (name, x, y, alpha) = t.fading_ghost(Instant::now()).expect("fading");
+    assert_eq!((name.as_str(), x, y), ("k2", 320.0, 400.0));
+    assert!(alpha > 0.0 && alpha <= 1.0);
+    let half = t.fading_ghost(Instant::now() + crate::terminal::state::GHOST_FADE / 2).unwrap().3;
+    assert!(half < alpha, "it gets fainter");
+    assert!(t.fading_ghost(Instant::now() + Duration::from_millis(400)).is_none(), "and goes");
+    send(&mut t, M::GhostFadeTick);
+}
+
+#[test]
+fn a_release_with_nowhere_to_drop_fades_the_ghost_and_a_drop_does_not() {
+    let mut t = state_with("single", [Some("k1"), None, None, None]);
+    press(&mut t, "k2", (300.0, 500.0));
+    send(&mut t, M::ChipMove(320.0, 20.0));
+    send(&mut t, M::ChipEnd);
+    assert!(t.fading_ghost(Instant::now()).is_some());
+    // A new press clears it.
+    press(&mut t, "k2", (300.0, 500.0));
+    assert!(t.fading_ghost(Instant::now()).is_none());
+    send(&mut t, M::ChipEnd);
+    let mut t = two_columns();
+    let at = centre(pane_rects(&mut t, "k3")[1]);
+    drag_chip_to(&mut t, "k3", at);
+    assert!(t.fading_ghost(Instant::now()).is_none(), "a drop that worked leaves no ghost");
+}

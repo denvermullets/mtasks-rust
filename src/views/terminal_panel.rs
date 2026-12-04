@@ -850,12 +850,13 @@ pub fn drop_preview<'a>(p: DropPreview) -> Element<'a, Message> {
 }
 
 /// The chip ghost that follows the pointer during a chip drag.
-pub fn chip_ghost<'a>(name: String, x: f32, y: f32) -> Element<'a, Message> {
-    let label = container(text(name).size(12).color(t::text_primary()))
+/// `alpha` is 1 while dragged and falls to 0 as a cancelled drag's ghost fades.
+pub fn chip_ghost<'a>(name: String, x: f32, y: f32, alpha: f32) -> Element<'a, Message> {
+    let label = container(text(name).size(12).color(fade(t::text_primary(), alpha)))
         .padding([2, 8])
-        .style(|_theme: &Theme| container::Style {
-            background: Some(iced::Background::Color(t::bg_card_focused())),
-            border: iced::Border { radius: 4.0.into(), width: 1.0, color: t::accent() },
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(iced::Background::Color(fade(t::bg_card_focused(), alpha))),
+            border: iced::Border { radius: 4.0.into(), width: 1.0, color: fade(t::accent(), alpha) },
             ..Default::default()
         });
     container(label)

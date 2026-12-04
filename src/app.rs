@@ -9577,8 +9577,14 @@ impl App {
             None => base,
         };
         // A chip being dragged: its ghost follows the pointer.
-        let base: Element<'_, Message> = match self.terminals.chip_ghost() {
-            Some((name, x, y)) => iced::widget::stack![base, crate::views::terminal_panel::chip_ghost(name, x, y)]
+        // A cancelled drag's ghost fades out where it was let go.
+        let ghost = self
+            .terminals
+            .chip_ghost()
+            .map(|(name, x, y)| (name, x, y, 1.0))
+            .or_else(|| self.terminals.fading_ghost(std::time::Instant::now()));
+        let base: Element<'_, Message> = match ghost {
+            Some((name, x, y, alpha)) => iced::widget::stack![base, crate::views::terminal_panel::chip_ghost(name, x, y, alpha)]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into(),

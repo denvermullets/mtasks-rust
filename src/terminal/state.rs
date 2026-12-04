@@ -107,6 +107,8 @@ pub enum TerminalMessage {
     ChipEnd,
     /// Esc (or anything else that abandons the drag): nothing changes.
     ChipCancel,
+    /// A frame of the cancelled ghost's fade-out.
+    GhostFadeTick,
     /// Hide the panel. Every Terminal keeps running; the keyboard goes to the app.
     Hide,
     /// "New Terminal", from the strip or an empty panel.
@@ -184,6 +186,21 @@ enum DragKind {
     Split { path: SplitPath, after: usize, horizontal: bool, start: PaneTree },
 }
 
+/// How long a cancelled chip drag's ghost takes to fade out.
+pub const GHOST_FADE: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// A cancelled chip drag's ghost, fading.
+struct GhostFade {
+    name: String,
+    pos: (f32, f32),
+    started: std::time::Instant,
+}
+
+/// The ghost's opacity `elapsed` after the cancel: 1 falling linearly to 0.
+pub fn ghost_alpha(elapsed: std::time::Duration) -> f32 {
+    (1.0 - elapsed.as_secs_f32() / GHOST_FADE.as_secs_f32()).clamp(0.0, 1.0)
+}
+
 /// Pixels the pointer travels from a grip press before it is a move.
 pub const GRIP_THRESHOLD: f32 = 5.0;
 
@@ -204,6 +221,8 @@ pub struct TerminalState {
     grip: Option<Grip>,
     /// A strip chip is held (a click, or a drag of its Terminal).
     chip: Option<ChipDrag>,
+    /// The ghost of a cancelled chip drag, fading out where it was let go.
+    ghost_fade: Option<GhostFade>,
     /// The Dock a finished move left, for the app to store (`take_dock_to_save`).
     dock_to_save: Option<Dock>,
     pointer: Option<(f32, f32)>,
@@ -280,6 +299,7 @@ impl TerminalState {
             drag: None,
             grip: None,
             chip: None,
+            ghost_fade: None,
             dock_to_save: None,
             pointer: None,
             roster: Roster::default(),
@@ -402,9 +422,25 @@ impl TerminalState {
     pub fn cancel_chip(&mut self, scope: Option<&Scope>) {
         if let Some(c) = self.chip.take() {
             if c.moving {
+                self.start_ghost_fade(&c);
                 self.finish_move(scope);
             }
         }
+    }
+
+    /// The cancelled drag's ghost stays where it was let go and fades out.
+    fn start_ghost_fade(&mut self, c: &ChipDrag) {
+        if let Some(r) = self.roster.get(c.id) {
+            self.ghost_fade = Some(GhostFade { name: r.name.clone(), pos: c.pos, started: std::time::Instant::now() });
+        }
+    }
+
+    /// A cancelled chip drag's ghost while it fades: name, window point and
+    /// opacity (1 down to 0) at `now`. `None` once it has gone.
+    pub fn fading_ghost(&self, now: std::time::Instant) -> Option<(String, f32, f32, f32)> {
+        let g = self.ghost_fade.as_ref()?;
+        let alpha = ghost_alpha(now.saturating_duration_since(g.started));
+        (alpha > 0.0).then(|| (g.name.clone(), g.pos.0, g.pos.1, alpha))
     }
 
     /// Abandon a grip press or move: the Dock the move began at comes back,
@@ -588,6 +624,7 @@ impl TerminalState {
             TerminalMessage::GripCancel => self.cancel_grip(scope),
             TerminalMessage::ChipPress(id, active) => {
                 self.cancel_chip(scope);
+                self.ghost_fade = None;
                 self.chip = Some(ChipDrag::press(id, active));
             }
             TerminalMessage::ChipMove(x, y) => {
@@ -617,6 +654,7 @@ impl TerminalState {
                 }
                 // Released on a Pane where the drop works: do it. Anywhere
                 // else (outside the window, a gap, a refusal) nothing changes.
+                let mut dropped = false;
                 if c.inside {
                     self.chip = Some(c);
                     let target = self.chip_target();
@@ -624,12 +662,23 @@ impl TerminalState {
                     if let Some(DropTarget { pane, zone, verdict: Ok(_) }) = target {
                         if self.apply_drop(c.id, pane, zone).is_ok() {
                             self.focused = true;
+                            dropped = true;
                         }
                     }
+                    if !dropped {
+                        self.start_ghost_fade(&c);
+                    }
+                } else {
+                    self.start_ghost_fade(&c);
                 }
                 self.finish_move(scope);
             }
             TerminalMessage::ChipCancel => self.cancel_chip(scope),
+            TerminalMessage::GhostFadeTick => {
+                if self.fading_ghost(std::time::Instant::now()).is_none() {
+                    self.ghost_fade = None;
+                }
+            }
             TerminalMessage::Hide => {
                 self.cancel_grip(scope);
                 self.cancel_chip(scope);
@@ -1135,6 +1184,13 @@ impl TerminalState {
                 }
                 _ => None,
             }));
+        }
+        if self.ghost_fade.is_some() {
+            // One frame at a time while the ghost fades (~60 per second).
+            subs.push(
+                iced::time::every(std::time::Duration::from_millis(16))
+                    .map(|_| Message::Terminal(TerminalMessage::GhostFadeTick)),
+            );
         }
         if self.chip.is_some() {
             subs.push(event::listen_with(|e, _status, _id| match e {
