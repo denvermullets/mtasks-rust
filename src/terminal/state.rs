@@ -550,17 +550,17 @@ impl TerminalState {
                 self.sent_size.clear();
             }
             TerminalMessage::DragMove(x, y) => {
-                let at = self.inputs(true);
                 let body = self.body();
+                let dock = self.dock;
                 if let Some(drag) = &mut self.drag {
                     match (&drag.kind, self.dock) {
                         (DragKind::Panel { start_size }, Dock::Bottom) => {
                             let start = *drag.start.get_or_insert(y);
-                            self.panel.height = Some(panel::drag_height(&at, *start_size, start, y));
+                            self.panel.height = Some(panel::drag_height(*start_size, start, y));
                         }
                         (DragKind::Panel { start_size }, Dock::Left | Dock::Right) => {
                             let start = *drag.start.get_or_insert(x);
-                            self.width = Some(panel::drag_width(&at, *start_size, start, x));
+                            self.width = Some(panel::drag_width(dock, *start_size, start, x));
                         }
                         (DragKind::Split { path, after, horizontal, start: tree }, dock) => {
                             let at = if *horizontal { x } else { y };
@@ -2278,6 +2278,21 @@ mod tests {
         assert_eq!(t.width(), Some(550.0));
         let _ = t.update(TerminalMessage::DragEnd, None);
         assert_eq!(t.panel.height, Some(300.0));
+    }
+
+    #[test]
+    fn a_drag_past_the_limit_is_stored_as_asked_and_the_panel_grows_back_with_the_window() {
+        let mut t = TerminalState::new();
+        let _ = t.update(TerminalMessage::Window(Size::new(1100.0, 500.0)), None);
+        t.panel.height = Some(166.0);
+        let _ = t.update(TerminalMessage::DragStart, None);
+        let _ = t.update(TerminalMessage::DragMove(500.0, 300.0), None);
+        let _ = t.update(TerminalMessage::DragMove(500.0, 0.0), None);
+        let _ = t.update(TerminalMessage::DragEnd, None);
+        let asked = t.panel.height.unwrap();
+        assert!(asked > t.height(), "stored {asked}, drawn {}", t.height());
+        let _ = t.update(TerminalMessage::Window(Size::new(1100.0, 1200.0)), None);
+        assert_eq!(t.height(), asked, "the window is big enough again");
     }
 
     #[test]

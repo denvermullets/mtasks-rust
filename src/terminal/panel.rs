@@ -4,7 +4,7 @@
 use super::pane_tree::{normalize, screen_axis, PaneNode, PaneTree, ScreenAxis, SplitAxis, StoredTree};
 use super::TerminalId;
 use crate::db::panel_states::{StoredGroup, StoredPanel};
-use crate::window_arrangement::{arrange, Arrangement, Dock as ArrangedDock, Inputs};
+use crate::window_arrangement::{Arrangement, Dock as ArrangedDock};
 
 pub const MIN_HEIGHT: f32 = 120.0;
 /// The main area keeps at least this much.
@@ -529,21 +529,31 @@ pub const HANDLE_WIDTH: f32 = crate::window_arrangement::SASH_WIDTH;
 /// few pixels of the panel's bottom edge depend on it being exact.
 pub const STATUS_HEIGHT: f32 = 28.0;
 
-/// Bottom height the panel takes while dragging its strip: it grows as the
-/// pointer moves up (`y` shrinks), kept within the arrangement's limits.
-pub fn drag_height(at: &Inputs, start_height: f32, start_y: f32, y: f32) -> f32 {
-    let wanted = Inputs { dock: ArrangedDock::Bottom, panel_shown: true, bottom_height: Some(start_height + (start_y - y)), ..*at };
-    arrange(&wanted).panel.map_or(0.0, |p| p.h)
+/// The size to keep for a requested `size`: finite and at least `min`. Never
+/// clamped to the window; `arrange` does that when it draws.
+fn sane(size: f32, min: f32, fallback: f32) -> f32 {
+    if size.is_finite() {
+        size.max(min)
+    } else {
+        fallback
+    }
 }
 
-/// Side width the panel takes while dragging its sash, which sits on the
+/// Bottom height requested while dragging the panel's strip: it grows as the
+/// pointer moves up (`y` shrinks). The size asked for, only kept sane (finite,
+/// at least `MIN_HEIGHT`); the window's limits apply when drawing.
+pub fn drag_height(start_height: f32, start_y: f32, y: f32) -> f32 {
+    sane(start_height + (start_y - y), MIN_HEIGHT, start_height)
+}
+
+/// Side width requested while dragging the panel's sash, which sits on the
 /// page-facing edge: the panel grows as the pointer moves toward the page
-/// (`x` shrinks for a right-docked panel, grows for a left-docked one), kept
-/// within the arrangement's limits.
-pub fn drag_width(at: &Inputs, start_width: f32, start_x: f32, x: f32) -> f32 {
-    let moved = if at.dock == ArrangedDock::Left { x - start_x } else { start_x - x };
-    let wanted = Inputs { panel_shown: true, side_width: Some(start_width + moved), ..*at };
-    arrange(&wanted).panel.map_or(0.0, |p| p.w)
+/// (`x` shrinks for a right-docked panel, grows for a left-docked one). The
+/// size asked for, only kept sane (finite, at least `MIN_WIDTH`); the window's
+/// limits apply when drawing.
+pub fn drag_width(dock: ArrangedDock, start_width: f32, start_x: f32, x: f32) -> f32 {
+    let moved = if dock == ArrangedDock::Left { x - start_x } else { start_x - x };
+    sane(start_width + moved, MIN_WIDTH, start_width)
 }
 
 /// Whether a left press at window point (`x`, `y`) lands outside the panel,
@@ -563,7 +573,7 @@ pub fn pane_pixels(a: &Arrangement) -> (f32, f32) {
 /// weights.
 #[cfg(test)]
 fn pane_size(window_w: f32, sidebar_w: f32, window_h: f32, requested: Option<f32>, layout: Layout) -> (f32, f32) {
-    use crate::window_arrangement::SidebarSide;
+    use crate::window_arrangement::{arrange, Inputs, SidebarSide};
     let body = pane_pixels(&arrange(&Inputs {
         window: (window_w, window_h),
         sidebar_side: SidebarSide::Left,
@@ -684,7 +694,7 @@ pub fn toggle(on_team: bool, panel_visible: bool, has_terminal: bool, focused: b
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::window_arrangement::SidebarSide;
+    use crate::window_arrangement::{arrange, Inputs, SidebarSide};
 
     /// A window with the sidebar `sidebar_w` wide (collapsed at 0) and the panel showing.
     fn window(w: f32, h: f32, sidebar_w: f32, dock: ArrangedDock) -> Inputs {
@@ -702,16 +712,29 @@ mod tests {
     }
 
     #[test]
-    fn dragging_up_grows_the_panel_within_both_limits() {
-        let at = |h| window(1100.0, h, SIDEBAR_WIDTH, ArrangedDock::Bottom);
-        // The page keeps 200 between the Tab bar and the panel.
-        assert_eq!(drag_height(&at(900.0), 300.0, 600.0, 500.0), 400.0);
-        assert_eq!(drag_height(&at(900.0), 300.0, 600.0, 650.0), 250.0);
-        assert_eq!(drag_height(&at(900.0), 300.0, 600.0, 900.0), MIN_HEIGHT);
-        assert_eq!(drag_height(&at(900.0), 300.0, 600.0, 0.0), 636.0);
-        // 800x500 window.
-        assert_eq!(drag_height(&at(500.0), 166.0, 300.0, 0.0), 236.0);
-        assert_eq!(drag_height(&at(500.0), 166.0, 300.0, 500.0), MIN_HEIGHT);
+    fn dragging_up_asks_for_a_taller_panel_kept_as_asked() {
+        assert_eq!(drag_height(300.0, 600.0, 500.0), 400.0);
+        assert_eq!(drag_height(300.0, 600.0, 650.0), 250.0);
+        assert_eq!(drag_height(300.0, 600.0, 900.0), MIN_HEIGHT);
+        // Past what the window could ever show: still what was asked for.
+        assert_eq!(drag_height(300.0, 600.0, 0.0), 900.0);
+        assert_eq!(drag_height(300.0, 600.0, f32::NAN), 300.0);
+    }
+
+    #[test]
+    fn a_requested_size_past_the_limit_is_drawn_clamped_and_grows_back_with_the_window() {
+        let mut small = window(1100.0, 500.0, SIDEBAR_WIDTH, ArrangedDock::Bottom);
+        small.bottom_height = Some(drag_height(166.0, 300.0, 0.0));
+        let drawn = |i: &Inputs| arrange(i).panel.unwrap().h;
+        assert_eq!(small.bottom_height, Some(466.0));
+        assert!(drawn(&small) < 466.0, "limited while the window is small");
+        let tall = Inputs { window: (1100.0, 900.0), ..small };
+        assert_eq!(drawn(&tall), 466.0, "back to what was asked for");
+        let mut narrow = window(800.0, 900.0, SIDEBAR_WIDTH, ArrangedDock::Right);
+        narrow.side_width = Some(drag_width(ArrangedDock::Right, 450.0, 770.0, 0.0));
+        let wide = Inputs { window: (2000.0, 900.0), ..narrow };
+        assert!(arrange(&narrow).panel.unwrap().w < 1220.0);
+        assert_eq!(arrange(&wide).panel.unwrap().w, 1220.0);
     }
 
     #[test]
@@ -737,11 +760,10 @@ mod tests {
 
     #[test]
     fn dragging_left_widens_the_right_panel() {
-        let at = window(1220.0, 900.0, SIDEBAR_WIDTH, ArrangedDock::Right);
-        assert_eq!(drag_width(&at, 450.0, 770.0, 670.0), 550.0);
-        assert_eq!(drag_width(&at, 450.0, 770.0, 1200.0), MIN_WIDTH);
-        // The page keeps its 200: 1220 - 220 - 200.
-        assert_eq!(drag_width(&at, 450.0, 770.0, 0.0), 800.0);
+        let right = ArrangedDock::Right;
+        assert_eq!(drag_width(right, 450.0, 770.0, 670.0), 550.0);
+        assert_eq!(drag_width(right, 450.0, 770.0, 1200.0), MIN_WIDTH);
+        assert_eq!(drag_width(right, 450.0, 770.0, 0.0), 1220.0, "kept as asked");
     }
 
     #[test]
@@ -759,10 +781,10 @@ mod tests {
 
     #[test]
     fn dragging_right_widens_the_left_panel() {
-        let at = window(1220.0, 900.0, SIDEBAR_WIDTH, ArrangedDock::Left);
-        assert_eq!(drag_width(&at, 450.0, 670.0, 770.0), 550.0);
-        assert_eq!(drag_width(&at, 450.0, 770.0, 0.0), MIN_WIDTH);
-        assert_eq!(drag_width(&at, 450.0, 770.0, 1200.0), 800.0);
+        let left = ArrangedDock::Left;
+        assert_eq!(drag_width(left, 450.0, 670.0, 770.0), 550.0);
+        assert_eq!(drag_width(left, 450.0, 770.0, 0.0), MIN_WIDTH);
+        assert_eq!(drag_width(left, 450.0, 770.0, 1200.0), 880.0);
     }
 
     #[test]
