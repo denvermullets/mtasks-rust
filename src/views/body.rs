@@ -555,10 +555,18 @@ fn image_block<'a>(img: &document::ImageBlock, ctx: &BodyCtx<'a>) -> Element<'a,
         && inline::blob_key(&img.src)
             .and_then(|k| ctx.images.state(&k).cloned())
             .is_some_and(|s| s == ImageState::Loading);
-    let el: Element<'a, Message> = match image_path(img, ctx) {
-        Some(path) => container(image(path).content_fit(ContentFit::ScaleDown))
-            .max_width(MAX_IMAGE_WIDTH)
-            .into(),
+    let upload = upload_state(&img.kind, ctx.pending_paths);
+    let path = image_path(img, ctx);
+    // Only a drawn image is dimmed; a pending uuid without its outbox file
+    // falls back to the alt card like any other missing image (JRST-613).
+    let uploading = path.is_some() && upload == UploadState::Uploading;
+    let el: Element<'a, Message> = match path {
+        Some(path) => {
+            let opacity = if uploading { UPLOADING_OPACITY } else { 1.0 };
+            container(image(path).content_fit(ContentFit::ScaleDown).opacity(opacity))
+                .max_width(MAX_IMAGE_WIDTH)
+                .into()
+        }
         None if loading => placeholder(),
         None => alt_card(&img.alt),
     };
@@ -570,17 +578,42 @@ fn image_block<'a>(img: &document::ImageBlock, ctx: &BodyCtx<'a>) -> Element<'a,
             .into(),
         None => el,
     };
-    match failed_inline(img, ctx) {
-        Some((id, reason)) => column![el, failed_row(id, reason)].spacing(4).into(),
-        None => el,
+    match upload {
+        UploadState::Failed { id, reason } => column![el, failed_row(id, reason)].spacing(4).into(),
+        UploadState::Uploading if uploading => column![el, uploading_caption()].spacing(4).into(),
+        _ => el,
     }
 }
 
-/// The failed upload behind a pending-placeholder block: (attachment id, reason).
-fn failed_inline<'a>(img: &document::ImageBlock, ctx: &BodyCtx<'a>) -> Option<(String, String)> {
-    let document::ImageKind::Pending(uuid) = &img.kind else { return None };
-    let p = ctx.pending_paths?.get(uuid)?;
-    Some((p.id.clone(), p.failure.clone()?))
+/// Opacity of an inline image whose upload is still running (JRST-613).
+const UPLOADING_OPACITY: f32 = 0.45;
+
+/// Upload status of an image block, as far as the renderer cares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UploadState {
+    /// A blob or foreign image, or a pending uuid the outbox doesn't know.
+    Settled,
+    /// Pending placeholder whose upload is still running.
+    Uploading,
+    /// Pending placeholder whose upload failed for good: attachment id + reason.
+    Failed { id: String, reason: String },
+}
+
+/// Classify `kind` against the known pending uploads.
+fn upload_state(kind: &document::ImageKind, pending: Option<&PendingInlineMap>) -> UploadState {
+    let document::ImageKind::Pending(uuid) = kind else { return UploadState::Settled };
+    match pending.and_then(|m| m.get(uuid)) {
+        None => UploadState::Settled,
+        Some(PendingInline { failure: None, .. }) => UploadState::Uploading,
+        Some(PendingInline { id, failure: Some(reason), .. }) => {
+            UploadState::Failed { id: id.clone(), reason: reason.clone() }
+        }
+    }
+}
+
+/// Muted "Uploading…" line under a pending inline image.
+fn uploading_caption<'a>() -> Element<'a, Message> {
+    text("Uploading…").size(11).color(t::text_muted()).into()
 }
 
 /// "Upload failed: reason" with the two ways out.
@@ -938,5 +971,36 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].key, None);
         assert!(image_list("plain text", HOST).is_empty());
+    }
+
+    fn pending_map(uuid: &str, failure: Option<&str>) -> PendingInlineMap {
+        HashMap::from([(
+            uuid.to_string(),
+            PendingInline {
+                id: "att-1".into(),
+                path: PathBuf::from("/tmp/x.png"),
+                failure: failure.map(str::to_string),
+            },
+        )])
+    }
+
+    #[test]
+    fn upload_state_is_uploading_failed_or_settled() {
+        let uuid = "123e4567-e89b-12d3-a456-426614174000";
+        let pending = document::ImageKind::Pending(uuid.to_string());
+        let running = pending_map(uuid, None);
+        let failed = pending_map(uuid, Some("too large"));
+
+        assert_eq!(upload_state(&pending, Some(&running)), UploadState::Uploading);
+        assert_eq!(
+            upload_state(&pending, Some(&failed)),
+            UploadState::Failed { id: "att-1".into(), reason: "too large".into() },
+        );
+        // Unknown to the outbox, or no pending uploads at all.
+        assert_eq!(upload_state(&pending, Some(&HashMap::new())), UploadState::Settled);
+        assert_eq!(upload_state(&pending, None), UploadState::Settled);
+        // Once rewritten to the blob URL it is no longer pending.
+        assert_eq!(upload_state(&document::ImageKind::Blob, Some(&running)), UploadState::Settled);
+        assert_eq!(upload_state(&document::ImageKind::Foreign, Some(&running)), UploadState::Settled);
     }
 }
