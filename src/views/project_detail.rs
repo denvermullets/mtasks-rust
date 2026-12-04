@@ -1,4 +1,4 @@
-use iced::widget::{button, column, container, mouse_area, pick_list, row, text_editor, text_input};
+use iced::widget::{button, column, container, mouse_area, pick_list, row, text_editor};
 use crate::views::text;
 use iced::{Alignment, Border, Element, Length, Theme};
 
@@ -22,7 +22,8 @@ use crate::views::projects::MemberOption;
 /// buffer is never clobbered by a `reload_data()`.
 pub struct ProjectDetailState {
     pub project_id: String,
-    pub name: String,
+    /// An editor rather than a text input so a long name wraps.
+    pub name: crate::undo_editor::UndoableContent,
     pub description: crate::undo_editor::UndoableContent,
     /// True while the description editor is open; otherwise it is drawn rendered.
     pub editing_description: bool,
@@ -70,7 +71,7 @@ impl ProjectDetailState {
         let body = p.description.clone().unwrap_or_default();
         Self {
             project_id: p.id.clone(),
-            name: p.name.clone(),
+            name: crate::undo_editor::UndoableContent::with_text(&p.name),
             description: crate::undo_editor::UndoableContent::with_text(&body),
             editing_description: false,
             start_date: p.start_date.clone().unwrap_or_default(),
@@ -93,7 +94,7 @@ impl ProjectDetailState {
     pub fn fields(&self) -> ProjectFields {
         let body = self.description_text();
         ProjectFields {
-            name: self.name.trim().to_string(),
+            name: self.name.text().replace('\n', " ").trim().to_string(),
             description: (!body.trim().is_empty()).then(|| body.trim_end().to_string()),
             start_date: non_blank(&self.start_date),
             due_date: non_blank(&self.due_date),
@@ -237,12 +238,12 @@ pub fn view<'a>(
         )
         .push(
             crate::views::click_outside::click_outside(
-                crate::undo_input::text_input(format!("project-name-{}", detail.project_id), "Project name", &detail.name, Message::ProjectDetailNameChanged)
-                    .on_submit(Message::CommitProjectDetail)
+                crate::undo_editor::view(&detail.name, Message::ProjectDetailNameChanged, title_binding)
+                    .placeholder("Project name")
                     .size(type_scale::XXL)
                     .font(crate::fonts::bold_active())
                     .padding(space::S1)
-                    .style(title_input_style),
+                    .style(crate::views::issue_detail::title_editor_style),
                 (detail.fields().name != detail.loaded.name).then_some(Message::ProjectDetailClickedOutside),
             ),
         );
@@ -586,10 +587,10 @@ mod buffer_tests {
         assert!(!clean.is_dirty());
 
         let mut dirty = ProjectDetailState::from_project(&project("old"));
-        dirty.name = "Renamed".into();
+        dirty.name = crate::undo_editor::UndoableContent::with_text("Renamed");
         dirty.refresh_from(&project("new"));
         assert_eq!(dirty.fields().description.as_deref(), Some("old"));
-        assert_eq!(dirty.name, "Renamed");
+        assert_eq!(dirty.fields().name, "Renamed");
     }
 }
 
@@ -964,19 +965,13 @@ fn placeholder_value<'a>() -> Element<'a, Message> {
     text("—").size(type_scale::SM).color(t::text_muted()).into()
 }
 
-/// Borderless, transparent style so the title input reads as an inline heading.
-fn title_input_style(_theme: &Theme, _status: text_input::Status) -> text_input::Style {
-    text_input::Style {
-        background: iced::Background::Color(iced::Color::TRANSPARENT),
-        border: Border {
-            color: iced::Color::TRANSPARENT,
-            width: 0.0,
-            radius: 0.0.into(),
-        },
-        icon: t::text_muted(),
-        placeholder: t::text_muted(),
-        value: t::text_strong(),
-        selection: t::accent(),
+/// Name editor keys: Enter commits instead of starting a new line.
+fn title_binding(press: text_editor::KeyPress) -> Option<text_editor::Binding<Message>> {
+    match press.key.as_ref() {
+        iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter) => {
+            Some(text_editor::Binding::Custom(Message::CommitProjectDetail))
+        }
+        _ => text_editor::Binding::from_key_press(press),
     }
 }
 

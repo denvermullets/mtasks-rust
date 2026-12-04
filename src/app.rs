@@ -686,7 +686,7 @@ pub enum Message {
     RoadmapAssignProject(String),
 
     // Project detail — buffered text fields (committed on Enter / nav-away)
-    ProjectDetailNameChanged(String),
+    ProjectDetailNameChanged(crate::undo_editor::EditorAction),
     ProjectDetailDescriptionChanged(crate::undo_editor::EditorAction),
     ProjectDetailStartDateChanged(String),
     ProjectDetailDueDateChanged(String),
@@ -4053,7 +4053,7 @@ impl App {
         if !detail.is_dirty() {
             return;
         }
-        if detail.name.trim().is_empty() {
+        if detail.fields().name.is_empty() {
             detail.error = Some("Name can't be blank".into());
             return;
         }
@@ -8559,9 +8559,11 @@ impl App {
             }
 
             // --- Project detail: buffered text fields ---
-            Message::ProjectDetailNameChanged(v) => {
+            Message::ProjectDetailNameChanged(action) => {
                 if let Some(detail) = self.project_detail.as_mut() {
-                    detail.name = v;
+                    if let Some(action) = action.filter_action(issue_detail::single_line) {
+                        detail.name.apply(action);
+                    }
                 }
             }
             Message::ProjectDetailDescriptionChanged(action) => {

@@ -1775,7 +1775,7 @@ pub fn single_line(action: text_editor::Action) -> Option<text_editor::Action> {
 }
 
 /// Borderless, transparent style so the title editor reads as an inline heading.
-fn title_editor_style(_theme: &Theme, _status: text_editor::Status) -> text_editor::Style {
+pub(crate) fn title_editor_style(_theme: &Theme, _status: text_editor::Status) -> text_editor::Style {
     text_editor::Style {
         background: iced::Background::Color(iced::Color::TRANSPARENT),
         border: Border {
