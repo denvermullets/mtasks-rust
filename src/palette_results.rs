@@ -394,7 +394,7 @@ fn push_commands(needle: &str, data: &PaletteData, rows: &mut Vec<PaletteRow>) {
             if name_matches(needle, &name) {
                 rows.push(PaletteRow {
                     primary: name,
-                    secondary: "Swap, or replace the focused pane's Terminal".to_string(),
+                    secondary: String::new(),
                     nav: PaletteNav::ShowTerminalHere(*id),
                 });
             }
@@ -1108,6 +1108,7 @@ mod tests {
         assert_eq!(shows("serv", &d), vec![PaletteNav::ShowTerminalHere(TerminalId(3))]);
         let row = &palette_results("build", &d)[0];
         assert_eq!(row.primary, "Show build here");
+        assert!(row.secondary.is_empty(), "the ticket gives no subtitle");
         let hidden = PaletteData { terminal_panel_showing: false, ..d };
         assert!(shows("show", &hidden).is_empty());
     }
