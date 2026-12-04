@@ -47,11 +47,12 @@ libc = "0.2"
 perf = ["iced/debug"]
 
 # Only to hook applicationShouldTerminate: onto winit's app delegate
-# (src/quit.rs). Versions match the ones winit 0.30 already pulls in.
+# (src/quit.rs), and for the Emoji & Symbols menu item and palette input
+# (src/emoji_palette.rs). Versions match the ones winit 0.30 already pulls in.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.5"
 objc2-app-kit = { version = "0.2", default-features = false, features = ["NSApplication", "NSResponder", "NSMenu", "NSMenuItem"] }
-objc2-foundation = { version = "0.2", default-features = false, features = ["NSString", "NSGeometry"] }
+objc2-foundation = { version = "0.2", default-features = false, features = ["NSString", "NSGeometry", "NSArray"] }
 
 # Bundle metadata for `cargo bundle` (cargo-bundle). The identifier is fixed:
 # macOS keys notification permission and settings off it. Do not change it.

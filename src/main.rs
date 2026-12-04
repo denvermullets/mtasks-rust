@@ -12,6 +12,7 @@ mod dep_connectors;
 mod dep_graph;
 mod display;
 mod dock_badge;
+mod emoji_palette;
 mod document;
 mod files;
 mod fonts;

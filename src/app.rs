@@ -8327,7 +8327,10 @@ impl App {
                 crate::quit::reply_to_terminate(true);
                 return iced::exit();
             }
-            Message::InstallTerminateHook => crate::quit::install_terminate_hook(),
+            Message::InstallTerminateHook => {
+                crate::quit::install_terminate_hook();
+                crate::emoji_palette::install();
+            }
             Message::SyncNow => return self.drive_sync(SchedEvent::ManualSync),
 
             Message::SyncCompleted(report) => {
