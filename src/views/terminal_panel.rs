@@ -25,6 +25,7 @@ use crate::terminal::{
     links::Link, pointer, CursorShape, Frame, KeyMods, MouseAction, MouseButton, MouseInput, Rgb, RowData, Run,
     TerminalId, TerminalMessage, WheelInput,
 };
+use crate::terminal::git::{BranchIssue, FileChange, GitStatus, Head};
 use crate::theme as t;
 
 pub const FONT_SIZE: f32 = 13.0;
@@ -580,6 +581,20 @@ pub struct PaneView<'a> {
     pub offer: Vec<(TerminalId, String)>,
     /// The Terminal whose shell exited, to say so over its last screen.
     pub notice: Option<(TerminalId, PaneNotice)>,
+    /// The git bar under the Terminal, when its shell is in a work tree.
+    pub git: Option<GitBarView>,
+}
+
+/// The pixels the git bar takes under a Terminal (the grid allows for it).
+pub const GIT_BAR_HEIGHT: f32 = 22.0;
+
+/// What a pane's git bar shows (JRST-616).
+pub struct GitBarView {
+    pub status: Arc<GitStatus>,
+    /// The issue the branch name points at.
+    pub issue: Option<BranchIssue>,
+    /// Its file list is open.
+    pub files_open: bool,
 }
 
 /// One other Tab's Terminals, in the "Move in" list.
@@ -925,6 +940,156 @@ fn exited_bar<'a>(id: TerminalId, kind: PaneNotice) -> Element<'a, Message> {
     container(bar).align_bottom(Length::Fill).width(Length::Fill).height(Length::Fill).into()
 }
 
+const ICON_BRANCH: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 6.6c0 3-7 2-7 4.3"/></svg>"##;
+
+/// Width of the git bar's file list.
+const GIT_FILES_W: f32 = 380.0;
+/// Most files one group of the file list shows.
+const GIT_FILES_MAX: usize = 200;
+
+/// The line under a Terminal in a work tree: branch, ahead/behind, an
+/// operation in progress, the issue the branch names, and the change counts,
+/// which open the file list.
+fn git_bar<'a>(slot: usize, g: GitBarView) -> Element<'a, Message> {
+    let s = &g.status;
+    let mut left = row![].spacing(8).align_y(iced::Alignment::Center);
+    let (head, head_color) = match &s.head {
+        Some(Head::Branch(b)) => (b.clone(), t::text_secondary()),
+        Some(Head::Detached(Some(oid))) => (format!("detached at {oid}"), t::warning()),
+        Some(Head::Detached(None)) | None => ("detached".to_string(), t::warning()),
+    };
+    left = left.push(
+        row![strip_icon_sized(ICON_BRANCH, head_color, 12.0), text(head).size(12).color(head_color).wrapping(iced::widget::text::Wrapping::None)]
+            .spacing(4)
+            .align_y(iced::Alignment::Center),
+    );
+    if let Some((ahead, behind)) = s.ahead_behind {
+        let mut ab = Vec::new();
+        if ahead > 0 {
+            ab.push(format!("\u{2191}{ahead}"));
+        }
+        if behind > 0 {
+            ab.push(format!("\u{2193}{behind}"));
+        }
+        if !ab.is_empty() {
+            left = left.push(text(ab.join(" ")).size(11).color(t::text_muted()));
+        }
+    }
+    if let Some(op) = s.operation {
+        left = left.push(text(op.label()).size(11).color(t::warning()));
+    }
+    if let Some(issue) = g.issue.clone() {
+        let label = issue.label.clone();
+        let chip = button(text(label).size(11).color(t::accent()))
+            .padding([1, 6])
+            .on_press(Message::Terminal(TerminalMessage::OpenIssueRef { team_id: issue.team_id, number: issue.number }))
+            .style(|_theme: &Theme, status| button::Style {
+                background: Some(iced::Background::Color(if matches!(status, button::Status::Hovered) {
+                    t::bg_card_focused()
+                } else {
+                    t::bg_menu()
+                })),
+                border: iced::Border { radius: 4.0.into(), ..Default::default() },
+                ..Default::default()
+            });
+        left = left.push(hint(chip, "Open issue"));
+    }
+
+    let mut counts = row![].spacing(8).align_y(iced::Alignment::Center);
+    let parts = [
+        (s.conflicted.len(), "conflicted", t::danger()),
+        (s.staged.len(), "staged", t::priority_low()),
+        (s.modified.len(), "modified", t::warning()),
+        (s.untracked.len(), "untracked", t::text_muted()),
+    ];
+    for (n, label, color) in parts {
+        if n > 0 {
+            counts = counts.push(text(format!("{n} {label}")).size(11).color(color));
+        }
+    }
+    if s.is_clean() {
+        counts = counts.push(text("clean").size(11).color(t::text_muted()));
+    }
+    let open = g.files_open;
+    let anchor = button(counts)
+        .padding([1, 6])
+        .on_press_maybe((!s.is_clean()).then_some(Message::Terminal(TerminalMessage::ToggleGitFiles(slot))))
+        .style(icon_button_style(open));
+    let files = (open && !s.is_clean()).then(|| git_files(&g.status));
+    let counts = dropdown(anchor, files, GIT_FILES_W, Message::Terminal(TerminalMessage::CloseGitFiles));
+
+    let left = crate::views::scrollbar::with_direction(
+        left,
+        scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(0).scroller_width(0)),
+    )
+    .width(Length::Fill);
+    container(row![left, counts].spacing(8).align_y(iced::Alignment::Center))
+        .padding([0, 4])
+        .height(GIT_BAR_HEIGHT)
+        .center_y(GIT_BAR_HEIGHT)
+        .width(Length::Fill)
+        .into()
+}
+
+/// The git bar's file list: conflicts, staged, modified, untracked, each file
+/// with its change letter and line counts.
+fn git_files<'a>(s: &GitStatus) -> Element<'a, Message> {
+    let mut list = column![].spacing(2);
+    let groups: [(&str, &[FileChange], Color); 4] = [
+        ("Conflicts", &s.conflicted, t::danger()),
+        ("Staged", &s.staged, t::priority_low()),
+        ("Modified", &s.modified, t::warning()),
+        ("Untracked", &s.untracked, t::text_muted()),
+    ];
+    for (title, files, color) in groups {
+        if files.is_empty() {
+            continue;
+        }
+        list = list.push(
+            container(text(format!("{title} ({})", files.len())).size(11).color(t::text_muted())).padding([4, 6]),
+        );
+        for f in files.iter().take(GIT_FILES_MAX) {
+            let letter = f.change.map_or(if title == "Conflicts" { "U" } else { "?" }, |c| c.letter());
+            let mut line = row![
+                text(letter).size(11).color(color).width(Length::Fixed(12.0)),
+                text(f.path.clone())
+                    .size(12)
+                    .color(t::text_primary())
+                    .width(Length::Fill)
+                    .wrapping(iced::widget::text::Wrapping::None),
+            ]
+            .spacing(6)
+            .align_y(iced::Alignment::Center);
+            if let Some((added, deleted)) = f.lines {
+                line = line
+                    .push(text(format!("+{added}")).size(11).color(t::priority_low()))
+                    .push(text(format!("\u{2212}{deleted}")).size(11).color(t::danger()));
+            }
+            list = list.push(container(line).padding([1, 6]));
+        }
+        if files.len() > GIT_FILES_MAX {
+            list = list.push(
+                container(text(format!("and {} more", files.len() - GIT_FILES_MAX)).size(11).color(t::text_muted()))
+                    .padding([1, 6]),
+            );
+        }
+    }
+    let list = crate::views::scrollbar::scrollable(list.padding(4)).height(Length::Shrink);
+    container(container(list).max_height(320.0))
+        .width(Length::Fill)
+        .style(|_theme: &Theme| container::Style {
+            background: Some(iced::Background::Color(t::base(t::bg_menu()))),
+            border: iced::Border { color: t::border(), width: 1.0, radius: 6.0.into() },
+            shadow: iced::Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.4),
+                offset: iced::Vector::new(0.0, 4.0),
+                blur_radius: 12.0,
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
 /// One pane: its canvas (with the exited bar over it), or the picker for an
 /// empty pane, as a rounded panel of its own.
 fn pane_body<'a>(pv: PaneView<'a>) -> Element<'a, Message> {
@@ -936,9 +1101,13 @@ fn pane_body<'a>(pv: PaneView<'a>) -> Element<'a, Message> {
             .into(),
         Some(pane) => {
             let canvas = Canvas::new(pane).width(Length::Fill).height(Length::Fill);
-            match pv.notice {
+            let term: Element<'a, Message> = match pv.notice {
                 Some((id, kind)) => iced::widget::stack![canvas, exited_bar(id, kind)].into(),
                 None => canvas.into(),
+            };
+            match pv.git {
+                Some(git) => column![term, git_bar(slot, git)].into(),
+                None => term,
             }
         }
         None => {
@@ -1141,9 +1310,13 @@ const ICON_MENU: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 const ACTIONS_MENU_W: f32 = 240.0;
 
 fn strip_icon<'a>(source: &'static str, color: Color) -> Element<'a, Message> {
+    strip_icon_sized(source, color, 14.0)
+}
+
+fn strip_icon_sized<'a>(source: &'static str, color: Color, size: f32) -> Element<'a, Message> {
     svg(svg::Handle::from_memory(source.as_bytes()))
-        .width(Length::Fixed(14.0))
-        .height(Length::Fixed(14.0))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
         .style(move |_theme: &Theme, _status| svg::Style { color: Some(color) })
         .into()
 }

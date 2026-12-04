@@ -13,7 +13,7 @@
 //! told (visible, size, theme) with what is on screen, sending only changes.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use iced::futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use iced::futures::{SinkExt, StreamExt};
@@ -166,6 +166,33 @@ pub enum TerminalMessage {
     Pasted(Option<String>),
     /// The selected text, back from the Terminal (JRST-386); `None` copies nothing.
     Copied(Option<String>),
+    /// Once a second while the panel shows: follow each shown shell's folder
+    /// and read git again where it is due (JRST-616).
+    GitTick,
+    /// A git read of the work tree at this root finished; `None` when git couldn't read it.
+    GitLoaded(TerminalId, std::path::PathBuf, Option<Arc<super::git::GitStatus>>),
+    /// The git bar's counts in this slot: open or close its file list.
+    ToggleGitFiles(usize),
+    /// A click outside the open file list.
+    CloseGitFiles,
+    /// The git bar's issue chip: the app opens issue `number` of the team.
+    OpenIssueRef { team_id: String, number: i32 },
+}
+
+/// How often a shown Terminal in a repo reads git again with no other cause.
+const GIT_POLL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// One Terminal's git bar: where its shell is, and what git last said there.
+#[derive(Default)]
+struct GitWatch {
+    /// The work tree the shell's folder is in, at the last tick.
+    root: Option<std::path::PathBuf>,
+    status: Option<Arc<super::git::GitStatus>>,
+    /// The shell had a program in the foreground at the last tick.
+    busy: bool,
+    /// When the last read started.
+    read_at: Option<std::time::Instant>,
+    in_flight: bool,
 }
 
 static WAKE_RX: OnceLock<Mutex<Option<UnboundedReceiver<()>>>> = OnceLock::new();
@@ -308,6 +335,10 @@ pub struct TerminalState {
     move_menu: bool,
     /// The strip's menu (dock, folder, unsplit) is open.
     actions_menu: bool,
+    /// Git bars, by Terminal (JRST-616).
+    git: HashMap<TerminalId, GitWatch>,
+    /// The slot whose git bar has its file list open.
+    git_files: Option<usize>,
 }
 
 /// A banner about one Terminal, for the app to post. A click on it reveals
@@ -365,6 +396,8 @@ impl TerminalState {
             on_screen: false,
             move_menu: false,
             actions_menu: false,
+            git: HashMap::new(),
+            git_files: None,
         }
     }
 
@@ -906,6 +939,22 @@ impl TerminalState {
                 return iced::clipboard::write(text);
             }
             TerminalMessage::Copied(_) => {}
+            TerminalMessage::GitTick => return self.git_tick(),
+            TerminalMessage::GitLoaded(id, root, status) => {
+                if let Some(w) = self.git.get_mut(&id) {
+                    w.in_flight = false;
+                    // A read of a folder the shell has since left is dropped.
+                    if w.root.as_ref() == Some(&root) {
+                        w.status = status;
+                    }
+                }
+            }
+            TerminalMessage::ToggleGitFiles(slot) => {
+                self.git_files = if self.git_files == Some(slot) { None } else { Some(slot) };
+            }
+            TerminalMessage::CloseGitFiles => self.git_files = None,
+            // The app opens the issue before handing the message here.
+            TerminalMessage::OpenIssueRef { .. } => self.git_files = None,
         }
         Task::none()
     }
@@ -940,10 +989,16 @@ impl TerminalState {
                 }
             }
         }
-        for ((new, old), pane) in shown.iter().zip(self.shown.iter()).zip(self.panes.iter_mut()) {
+        for (slot, ((new, old), pane)) in shown.iter().zip(self.shown.iter()).zip(self.panes.iter_mut()).enumerate() {
             if new != old {
                 pane.reset();
+                if self.git_files == Some(slot) {
+                    self.git_files = None;
+                }
             }
+        }
+        if !on_screen {
+            self.git_files = None;
         }
         self.shown = shown;
         // Visibility, for every Terminal: only those in a pane build frames.
@@ -1111,6 +1166,17 @@ impl TerminalState {
                         let exited = self.roster.get(id).is_some_and(|r| r.shell) && self.terminals.is_exited(id);
                         panel::pane_notice(exited, dead).map(|n| (id, n))
                     }),
+                    git: self.git_status(slot).filter(|_| !too_small).map(|status| {
+                        let issue = match &status.head {
+                            Some(super::git::Head::Branch(b)) => super::git::branch_issue(b, &self.team_labels),
+                            _ => None,
+                        };
+                        terminal_panel::GitBarView {
+                            status: status.clone(),
+                            issue,
+                            files_open: self.git_files == Some(slot),
+                        }
+                    }),
                 }
             })
             .collect();
@@ -1215,6 +1281,12 @@ impl TerminalState {
         }
         if self.chip.is_some() {
             subs.push(event::listen_with(|e, _status, _id| chip_event(&e)));
+        }
+        if self.on_screen && self.shown.iter().any(Option::is_some) {
+            subs.push(
+                iced::time::every(std::time::Duration::from_secs(1))
+                    .map(|_| Message::Terminal(TerminalMessage::GitTick)),
+            );
         }
         if self.takes_keys(modal_open) {
             // Needs the cursor position, which a press event doesn't carry.
@@ -1720,7 +1792,64 @@ impl TerminalState {
     fn grid(&self, cell: (f32, f32), slot: usize) -> (u16, u16) {
         let size = self.panel.pane_size(self.body(), self.dock, slot);
         let (w, h) = panel::pane_content(size);
-        panel::grid_for(w, h, cell.0, cell.1)
+        let bar = if self.git_status(slot).is_some() { terminal_panel::GIT_BAR_HEIGHT } else { 0.0 };
+        panel::grid_for(w, (h - bar).max(0.0), cell.0, cell.1)
+    }
+
+    /// What git said about the folder of the Terminal in this slot, when it is in a work tree.
+    fn git_status(&self, slot: usize) -> Option<&Arc<super::git::GitStatus>> {
+        let id = self.shown.get(slot).copied().flatten()?;
+        let w = self.git.get(&id)?;
+        w.root.as_ref()?;
+        w.status.as_ref()
+    }
+
+    /// Follow each shown shell's folder and start the git reads that are
+    /// due: the shell moved to another work tree, a program just gave the
+    /// prompt back, or `GIT_POLL` passed. One read per Terminal at a time.
+    fn git_tick(&mut self) -> Task<Message> {
+        let live = self.terminals.ids();
+        self.git.retain(|id, _| live.contains(id));
+        if !self.on_screen {
+            return Task::none();
+        }
+        let now = std::time::Instant::now();
+        let mut tasks = Vec::new();
+        for id in self.shown.iter().flatten().copied() {
+            if self.terminals.is_exited(id) {
+                continue;
+            }
+            let Some(pid) = self.terminals.pid(id) else { continue };
+            let busy = self.terminals.is_busy(id);
+            let w = self.git.entry(id).or_default();
+            // A folder that can't be read keeps the last one.
+            let root = match super::git::live_cwd(pid) {
+                Some(cwd) => super::git::repo_root(&cwd),
+                None => w.root.clone(),
+            };
+            let moved = root != w.root;
+            if moved {
+                w.root = root.clone();
+                w.status = None;
+            }
+            let finished = w.busy && !busy;
+            w.busy = busy;
+            let Some(root) = root else { continue };
+            let due = moved || finished || w.read_at.is_none_or(|at| now.duration_since(at) >= GIT_POLL);
+            if !due || w.in_flight {
+                continue;
+            }
+            w.in_flight = true;
+            w.read_at = Some(now);
+            let key = root.clone();
+            tasks.push(Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(move || super::git::read(&root)).await.ok().flatten()
+                },
+                move |status| Message::Terminal(TerminalMessage::GitLoaded(id, key.clone(), status.map(Arc::new))),
+            ));
+        }
+        Task::batch(tasks)
     }
 
     /// Start the shell of a restored record in its working directory (home if

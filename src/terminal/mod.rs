@@ -15,6 +15,7 @@
 pub mod attention;
 mod chip_drag;
 mod engine;
+pub mod git;
 mod input;
 pub mod links;
 mod palette;

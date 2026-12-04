@@ -5689,6 +5689,20 @@ impl App {
                 if matches!(m, crate::terminal::TerminalMessage::CloseConfirmed(_)) {
                     self.modal = Modal::None;
                 }
+                // The git bar's issue chip (JRST-616): the branch names an issue.
+                if let crate::terminal::TerminalMessage::OpenIssueRef { team_id, number } = &m {
+                    let found = queries::find_issue_id_by_number(&self.db(), team_id, *number).ok().flatten();
+                    let scope = self.panel_scope();
+                    let _ = self.terminals.update(m.clone(), scope.as_ref());
+                    return match found {
+                        Some(id) => self.update(Message::OpenIssueDetail(id)),
+                        None => {
+                            let ident = self.teams.iter().find(|t| &t.id == team_id).map(|t| t.identifier.clone()).unwrap_or_default();
+                            self.push_toast(format!("{ident}-{number} isn't on this device yet"), ToastKind::Info, false);
+                            Task::none()
+                        }
+                    };
+                }
                 let scope = self.panel_scope();
                 self.terminals.set_team_labels(
                     self.teams.iter().map(|t| (t.id.clone(), t.identifier.clone())).collect(),

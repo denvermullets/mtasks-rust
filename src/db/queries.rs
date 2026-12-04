@@ -1821,6 +1821,16 @@ pub fn find_issue_by_remote_id(conn: &Connection, remote_id: i64) -> Result<Opti
     .optional()
 }
 
+/// The local id of issue `number` of a team ("JRST-616" is number 616 of JRST).
+pub fn find_issue_id_by_number(conn: &Connection, team_id: &str, number: i32) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT id FROM issues WHERE team_id = ?1 AND team_number = ?2",
+        params![team_id, number],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
 // ── Upserts (used by pull-side merge) ──
 //
 // Each `upsert_*` is keyed on the local UUID `id`, so the caller is
