@@ -2,6 +2,7 @@
 //! the chip's Terminal is carried and resizes wait; Esc or a release cancels.
 use super::*;
 use crate::db::panel_states::StoredPanel;
+use crate::terminal::pane_tree::fixtures::shape_json;
 use crate::db::terminal_records::Stored;
 use crate::terminal::TerminalMessage as M;
 
@@ -27,8 +28,7 @@ pub(super) fn state_with(layout: &str, panes: [Option<&str>; 4]) -> TerminalStat
     t.restore_panel(&StoredPanel {
         visible: true,
         height: Some(300.0),
-        layout: layout.into(),
-        panes: panes.map(|k| k.map(str::to_string)),
+        tree: Some(shape_json(layout, panes)),
         ..StoredPanel::default()
     });
     t.sync(Some(&scope()));
@@ -253,9 +253,8 @@ fn a_dropped_terminal_leaves_its_parked_group() {
     t.restore_panel(&StoredPanel {
         visible: true,
         height: Some(300.0),
-        layout: "columns".into(),
-        panes: [Some("k1".into()), Some("k2".into()), None, None],
-        groups: vec![StoredGroup { tree: Some(group), focused: Some(0), ..StoredGroup::default() }],
+        tree: Some(shape_json("columns", [Some("k1"), Some("k2"), None, None])),
+        groups: vec![StoredGroup { tree: Some(group), focused: 0 }],
         ..StoredPanel::default()
     });
     t.sync(Some(&scope()));
@@ -273,9 +272,8 @@ fn pty_grids_hold_during_the_drag_and_update_once_on_the_drop() {
     t.restore_panel(&StoredPanel {
         visible: true,
         height: Some(300.0),
-        layout: "columns".into(),
-        panes: [Some("k1".into()), Some("k2".into()), None, None],
-        splits: [[0.25, 0.75, 0.0, 0.0], [0.0; 4]],
+        tree: Some(serde_json::json!({"split": "along", "children": [
+            {"weight": 0.25, "node": {"pane": "k1"}}, {"weight": 0.75, "node": {"pane": "k2"}}]}).to_string()),
         ..StoredPanel::default()
     });
     t.sync(Some(&scope()));
@@ -313,8 +311,7 @@ fn full_grid() -> TerminalState {
     t.restore_panel(&StoredPanel {
         visible: true,
         height: Some(300.0),
-        layout: "grid".into(),
-        panes: ["k1", "k2", "k3", "k4"].map(|k| Some(k.to_string())),
+        tree: Some(shape_json("grid", ["k1", "k2", "k3", "k4"].map(Some))),
         ..StoredPanel::default()
     });
     t.sync(Some(&scope()));
@@ -422,8 +419,7 @@ fn docked(dock: Dock, layout: &str, panes: [Option<&str>; 4]) -> TerminalState {
     t.restore_panel(&StoredPanel {
         visible: true,
         height: Some(300.0),
-        layout: layout.into(),
-        panes: panes.map(|k| k.map(str::to_string)),
+        tree: Some(shape_json(layout, panes)),
         ..StoredPanel::default()
     });
     t.sync(Some(&scope()));

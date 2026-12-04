@@ -1076,6 +1076,34 @@ const MIGRATIONS: &[Migration] = &[
             ALTER TABLE panel_states ADD COLUMN tree TEXT;
         ",
     },
+    Migration {
+        version: 50,
+        name: "panel_states_drop_old_layout_and_sidebar_expanded",
+        up: "
+            -- JRST-612: 0.20.0 stored Pane trees and converted old rows on
+            -- save; that was the one release to read the old Single / Columns
+            -- / Grid layout. layout, panes and splits go. A row still without
+            -- a tree (skipped 0.20.0) loads as an empty panel.
+            CREATE TABLE panel_states_v3 (
+                tab_id TEXT PRIMARY KEY,
+                visible INTEGER NOT NULL,
+                height REAL,
+                focused_pane INTEGER NOT NULL,
+                groups TEXT,
+                tree TEXT
+            );
+            INSERT INTO panel_states_v3 (tab_id, visible, height, focused_pane, groups, tree)
+            SELECT tab_id, visible, height, focused_pane, groups, tree FROM panel_states;
+            DROP TABLE panel_states;
+            ALTER TABLE panel_states_v3 RENAME TO panel_states;
+            -- Which teams the sidebar has expanded, as a JSON array of local
+            -- team ids, so a relaunch shows the same ones. No row: never saved.
+            CREATE TABLE sidebar_expanded (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                team_ids TEXT NOT NULL
+            );
+        ",
+    },
 ];
 
 /// Migrations that rebuild a table other tables reference. They must run with
@@ -1761,11 +1789,12 @@ mod tests {
         assert_eq!(ids.len(), 2);
         assert_ne!(ids[0], ids[1]);
         assert!(ids.iter().all(|id| id.len() == 32));
-        let layout_of = |id: &str| -> Option<String> {
-            conn.query_row("SELECT layout FROM panel_states WHERE tab_id = ?1", [id], |r| r.get(0)).ok()
+        // `layout` is gone after v50, so tell the rows apart by `visible`.
+        let visible_of = |id: &str| -> Option<i64> {
+            conn.query_row("SELECT visible FROM panel_states WHERE tab_id = ?1", [id], |r| r.get(0)).ok()
         };
-        assert_eq!(layout_of(&ids[0]).as_deref(), Some("grid"));
-        assert_eq!(layout_of("").as_deref(), Some("columns"));
+        assert_eq!(visible_of(&ids[0]), Some(1));
+        assert_eq!(visible_of(""), Some(0));
         let rows: i64 = conn.query_row("SELECT COUNT(*) FROM panel_states", [], |r| r.get(0)).unwrap();
         assert_eq!(rows, 2, "the panel of a Tab that isn't open is dropped");
     }
@@ -1793,8 +1822,59 @@ mod tests {
         let tree: Option<String> =
             conn.query_row("SELECT tree FROM panel_states WHERE tab_id = ''", [], |r| r.get(0)).unwrap();
         assert_eq!(tree, None);
-        let layout: String = conn.query_row("SELECT layout FROM panel_states", [], |r| r.get(0)).unwrap();
-        assert_eq!(layout, "grid");
+        let rows: i64 = conn.query_row("SELECT COUNT(*) FROM panel_states", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 1);
+    }
+
+    #[test]
+    fn upgrade_from_v49_drops_the_old_layout_columns_and_keeps_every_tree_group_and_height() {
+        let conn = open_mem();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
+        )
+        .unwrap();
+        for m in MIGRATIONS.iter().filter(|m| m.version <= 49) {
+            conn.execute_batch(m.up).unwrap();
+            conn.execute("INSERT INTO schema_migrations VALUES (?1, 'x')", rusqlite::params![m.version]).unwrap();
+        }
+        conn.execute_batch(
+            r#"INSERT INTO panel_states (tab_id, visible, height, layout, panes, focused_pane, splits, groups, tree)
+               VALUES ('a', 1, 310.5, 'tree', '[]', 1, '[[0,0,0,0],[0,0,0,0]]',
+                       '[{"tree":{"pane":"k3"},"focused":0}]', '{"pane":"k1"}'),
+                      ('', 0, NULL, 'grid', '["k1",null,null,null]', 2, NULL, NULL, NULL);"#,
+        )
+        .unwrap();
+
+        run(&conn).unwrap();
+
+        let cols: Vec<String> = conn
+            .prepare("SELECT name FROM pragma_table_info('panel_states') ORDER BY cid")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_>>()
+            .unwrap();
+        assert_eq!(cols, ["tab_id", "visible", "height", "focused_pane", "groups", "tree"]);
+        type Row = (i64, Option<f64>, i64, Option<String>, Option<String>);
+        let row = |id: &str| -> Row {
+            conn.query_row(
+                "SELECT visible, height, focused_pane, groups, tree FROM panel_states WHERE tab_id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            row("a"),
+            (
+                1,
+                Some(310.5),
+                1,
+                Some(r#"[{"tree":{"pane":"k3"},"focused":0}]"#.into()),
+                Some(r#"{"pane":"k1"}"#.into())
+            )
+        );
+        assert_eq!(row(""), (0, None, 2, None, None), "a row with no tree is kept, to load as a default panel");
     }
 
     #[test]

@@ -414,17 +414,19 @@ impl App {
             .collect()
     }
 
-    /// Launch: restore the stored Tabs (those whose subject still exists),
-    /// focus the Home page's Tab (opening it if absent) and make it live. With
-    /// no teams yet there's nothing to show and no set is made. Returns the
-    /// task that scrolls the view into place.
-    pub(super) fn launch_tabs(&mut self) -> Task<Message> {
+    /// Launch: restore the stored Tabs (those whose subject still exists)
+    /// with the last active one focused, or open the Home page's Tab on a
+    /// first run, and make it live. With no teams yet there's nothing to show
+    /// and no set is made. Returns the task that scrolls the view into place,
+    /// and whether stored Tabs were restored (a relaunch).
+    pub(super) fn launch_tabs(&mut self) -> (Task<Message>, bool) {
         if self.teams.is_empty() {
-            return Task::none();
+            return (Task::none(), false);
         }
         let conn = self.db();
         let fallback = self.fallback_tab_key();
         let stored = crate::db::open_tabs::load(&conn, &fallback).ok().flatten();
+        let relaunch = stored.is_some();
         let (stored_set, pages) = match stored {
             Some(s) => (Some(s.tabs), s.pages),
             None => (None, Default::default()),
@@ -449,7 +451,7 @@ impl App {
         self.restored_panels = tab_state::launch_panels(panels, set.tabs(), &active);
         self.tab_set = Some(set);
         self.restored_pages = pages;
-        self.restore_tab(&active)
+        (self.restore_tab(&active), relaunch)
     }
 
     /// The set starts with the selected team's Tab once a team exists.

@@ -614,10 +614,10 @@ mod tests {
         assert_eq!(parked.take(tid(&team("b"))).unwrap().view, View::ProjectList);
     }
 
-    fn stored(layout: &str, key: &str) -> StoredPanel {
-        let mut p = StoredPanel { visible: true, layout: layout.into(), ..StoredPanel::default() };
-        p.panes[0] = Some(key.into());
-        p
+    /// A panel showing `key` in the first Pane of a `shape` tree.
+    fn stored(shape: &str, key: &str) -> StoredPanel {
+        let tree = crate::terminal::pane_tree::fixtures::shape_json(shape, [Some(key), None, None, None]);
+        StoredPanel { visible: true, tree: Some(tree), ..StoredPanel::default() }
     }
 
     #[test]
@@ -636,8 +636,8 @@ mod tests {
         let a = parked.take(tid(&team("a"))).unwrap().panel.unwrap();
         let proj = parked.take(tid(&team("p"))).unwrap().panel.unwrap();
         let b = parked.take(tid(&team("b"))).unwrap().panel.unwrap();
-        assert_eq!((a.layout.as_str(), proj.layout.as_str(), b.layout.as_str()), ("grid", "single", "columns"));
-        assert_eq!(a.panes[0], proj.panes[0], "one Terminal in two Tabs");
+        assert_eq!((&a.tree, &proj.tree), (&stored("grid", "k").tree, &stored("single", "k").tree));
+        assert_eq!(b.tree, stored("columns", "kb").tree);
         assert_eq!((a.height, b.height), (None, Some(400.0)));
     }
 
@@ -649,7 +649,7 @@ mod tests {
         a.panel = Some(stored("columns", "k"));
         parked.save(tid(&team("a")), a);
         let forgotten = parked.forget(tid(&team("a"))).unwrap();
-        assert_eq!(forgotten.panel.unwrap().panes[0].as_deref(), Some("k"));
+        assert_eq!(forgotten.panel.unwrap().tree, stored("columns", "k").tree);
         assert!(parked.take(tid(&team("a"))).is_none());
     }
 
@@ -709,9 +709,9 @@ mod tests {
         ];
         let got = launch_panels(rows, &open, &open[0]);
         assert_eq!(got.len(), 3);
-        assert_eq!(got[&tid(&TabKey::MyIssues)].layout, "single");
-        assert_eq!(got[&tid(&team("a"))].layout, "grid");
-        assert_eq!(got[&tid(&team("p"))].layout, "columns");
+        assert_eq!(got[&tid(&TabKey::MyIssues)], stored("single", "k4"));
+        assert_eq!(got[&tid(&team("a"))], stored("grid", "k1"));
+        assert_eq!(got[&tid(&team("p"))], stored("columns", "k2"));
     }
 
     #[test]
@@ -723,7 +723,7 @@ mod tests {
         assert_eq!(got.keys().collect::<Vec<_>>(), vec![&b]);
         let mut rows = implicit.clone();
         rows.push((Some(b), stored("columns", "kb")));
-        assert_eq!(launch_panels(rows, &open, &open[1])[&b].layout, "columns");
+        assert_eq!(launch_panels(rows, &open, &open[1])[&b], stored("columns", "kb"));
         // A cross-team Tab takes it like any other; one that isn't open drops it.
         let inbox = tab(TabKey::MyIssues);
         assert_eq!(launch_panels(implicit.clone(), &[inbox.clone()], &inbox).len(), 1);

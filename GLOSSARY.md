@@ -33,7 +33,7 @@ An open place in the main area, with its own Terminals and a current page: a tea
 _Avoid_: Workspace, window, session
 
 **Home page**:
-The one team board, Saved view or dashboard the user lands on at launch, shared with the web app.
+The one team board, Saved view or dashboard the user lands on at first launch, shared with the web app. A relaunch reopens the Tab that was active instead; a Tab whose team or dashboard is gone goes to the Home page.
 _Avoid_: Default view, start page
 
 ### Dashboards

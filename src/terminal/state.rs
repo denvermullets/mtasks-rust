@@ -417,8 +417,7 @@ impl TerminalState {
     /// was last sent is kept: `sync` resizes any that the new panel shows at
     /// another size.
     pub fn restore_panel(&mut self, stored: &StoredPanel) {
-        self.panel =
-            PanelState::from_stored(stored, |key| self.roster.id_of_key(key), |id| self.roster.key_of(id));
+        self.panel = PanelState::from_stored(stored, |key| self.roster.id_of_key(key));
         self.renaming = None;
         self.drag = None;
         self.cancel_grip(None);
@@ -2079,13 +2078,11 @@ mod tests {
         Scope::team("a")
     }
 
-    fn panel(layout: &str, panes: [Option<&str>; 4]) -> StoredPanel {
+    fn panel(shape: &str, panes: [Option<&str>; 4]) -> StoredPanel {
         StoredPanel {
             visible: true,
             height: Some(250.0),
-            layout: layout.into(),
-            panes: panes.map(|k| k.map(str::to_string)),
-            focused_pane: 0,
+            tree: Some(crate::terminal::pane_tree::fixtures::shape_json(shape, panes)),
             ..StoredPanel::default()
         }
     }
@@ -2100,7 +2097,7 @@ mod tests {
         assert!(tree.contains("k2") && !tree.contains("closed"), "{tree}");
         assert_eq!(t.panel.slots(), [t.roster.id_of_key("k2"), None, None, None]);
         assert_eq!(t.panel.pane_count(), 1, "the pane of a gone Terminal collapses");
-        assert_eq!((back.visible, back.height, back.layout.as_str()), (true, Some(250.0), "tree"));
+        assert_eq!((back.visible, back.height), (true, Some(250.0)));
     }
 
     #[test]

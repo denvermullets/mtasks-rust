@@ -394,11 +394,11 @@ impl TabSet {
     }
 
     /// The set a launch starts with. `stored` is what the last run left
-    /// (`None` on a first run); Tabs whose subject is gone (`exists` false)
-    /// go to the Home page, keeping their id. `home` is the Home page's Tab when it resolves: it is
-    /// focused, opened if absent. With no resolvable Home page the stored
-    /// set's last active Tab stays focused. `fallback` stands in when nothing
-    /// is left to show, and for `home` on a first run.
+    /// (`None` on a first run), with its last active Tab still focused, so a
+    /// relaunch (an update, say) comes back where the user was. Tabs whose
+    /// subject is gone (`exists` false) go to the Home page, keeping their id.
+    /// `home` is the Home page's Tab when it resolves; `fallback` stands in
+    /// for it when it doesn't. A first run opens on it.
     pub fn for_launch(
         stored: Option<TabSet>,
         home: Option<TabKey>,
@@ -410,9 +410,6 @@ impl TabSet {
         // A removed team or Dashboard sends its Tab Home, keeping its id so
         // its Terminal records still have a Tab (ADR 0004).
         set.send_removed_home(exists, &landing);
-        if let Some(home) = home {
-            set.open(home);
-        }
         set
     }
 
@@ -927,20 +924,20 @@ mod tests {
     }
 
     #[test]
-    fn launch_focuses_the_home_page_tab() {
+    fn a_relaunch_keeps_the_last_active_tab_over_the_home_page() {
         let stored = set(&[team("a"), team("b")], 0);
         let tabs = TabSet::for_launch(Some(stored), Some(team("b")), &home(), all);
         assert_eq!(tabs.keys(), [team("a"), team("b")]);
-        assert_eq!(tabs.active_key(), &team("b"));
+        assert_eq!(tabs.active_key(), &team("a"));
     }
 
     #[test]
-    fn launch_opens_the_home_page_tab_when_absent() {
+    fn a_relaunch_does_not_open_a_home_page_tab_that_was_closed() {
         let stored = set(&[team("a")], 0);
         let dash = TabKey::Dashboard("d".into());
-        let tabs = TabSet::for_launch(Some(stored), Some(dash.clone()), &home(), all);
-        assert_eq!(tabs.keys(), [team("a"), dash.clone()]);
-        assert_eq!(tabs.active_key(), &dash);
+        let tabs = TabSet::for_launch(Some(stored), Some(dash), &home(), all);
+        assert_eq!(tabs.keys(), [team("a")]);
+        assert_eq!(tabs.active_key(), &team("a"));
     }
 
     #[test]

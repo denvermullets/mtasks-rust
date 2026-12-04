@@ -418,68 +418,38 @@ fn node_from_json(
     }
 }
 
-// --- convert (old Single / Columns / Grid layouts) ---
+/// Test fixtures: one Pane ("single"), two side by side ("columns") or two
+/// by two ("grid"), filled from `panes` row by row. `cols` and `rows` are the
+/// split weights.
+#[cfg(test)]
+pub(crate) mod fixtures {
+    use super::*;
 
-/// What an old stored panel becomes under the Pane tree.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Converted {
-    pub tree: PaneTree,
-    /// Focused Pane as a position in tree order.
-    pub focused: usize,
-    /// Terminals that sat in hidden slots (past the layout), in slot order.
-    /// They go on their own.
-    pub unshown: Vec<TerminalId>,
-}
-
-impl PaneTree {
-    /// Convert an old panel (layout, slot array, divider weights, focused slot).
-    ///
-    /// Dock-independent: axes are `Along` / `Across`, so a Grid is the same
-    /// tree on every Dock (on a side Dock it shows as a sideways 2x2).
-    /// - Single: one Pane.
-    /// - Columns: an along-split of 2 keeping the first two column weights.
-    /// - Grid: an across-split of 2 (row weights), each child an along-split
-    ///   of 2 copying the column weights.
-    ///
-    /// Empty in-layout slots become empty Panes; Terminals in hidden slots are
-    /// returned in `unshown`. Weights are copied as stored (`normalize` repairs
-    /// bad ones). Slots fill row by row, which is also the tree's reading
-    /// order, so the focused slot index is the focused position.
-    pub fn from_layout(
-        layout: super::panel::Layout,
-        panes: &super::panel::Panes,
-        splits: &super::panel::Splits,
-        focused_slot: usize,
-    ) -> Converted {
-        use super::panel::Layout;
+    pub fn shape(name: &str, panes: [Option<TerminalId>; MAX_PANES], cols: [f32; 2], rows: [f32; 2]) -> PaneTree {
         let pane = |slot: usize| PaneNode::Pane(panes[slot]);
-        let along = |weights: [f32; 2], nodes: [PaneNode; 2]| {
-            let [a, b] = nodes;
-            PaneNode::Split {
-                axis: SplitAxis::Along,
-                children: vec![
-                    Child { weight: weights[0], node: a },
-                    Child { weight: weights[1], node: b },
-                ],
-            }
+        let along = |a: PaneNode, b: PaneNode| PaneNode::Split {
+            axis: SplitAxis::Along,
+            children: vec![Child { weight: cols[0], node: a }, Child { weight: cols[1], node: b }],
         };
-        let cols = [splits.cols[0], splits.cols[1]];
-        let root = match layout {
-            Layout::Single => pane(0),
-            Layout::Columns => along(cols, [pane(0), pane(1)]),
-            Layout::Grid => PaneNode::Split {
+        let root = match name {
+            "single" => pane(0),
+            "columns" => along(pane(0), pane(1)),
+            "grid" => PaneNode::Split {
                 axis: SplitAxis::Across,
                 children: vec![
-                    Child { weight: splits.rows[0], node: along(cols, [pane(0), pane(1)]) },
-                    Child { weight: splits.rows[1], node: along(cols, [pane(2), pane(3)]) },
+                    Child { weight: rows[0], node: along(pane(0), pane(1)) },
+                    Child { weight: rows[1], node: along(pane(2), pane(3)) },
                 ],
             },
+            other => panic!("no fixture shape {other}"),
         };
-        Converted {
-            tree: PaneTree { root },
-            focused: focused_slot.min(layout.slots() - 1),
-            unshown: panes[layout.slots()..].iter().flatten().copied().collect(),
-        }
+        PaneTree { root }
+    }
+
+    /// `shape` with even weights, as stored JSON holding record `keys`.
+    pub fn shape_json(name: &str, keys: [Option<&str>; MAX_PANES]) -> String {
+        let ids = std::array::from_fn(|slot| keys[slot].map(|_| TerminalId(slot as u64)));
+        shape(name, ids, [1.0; 2], [1.0; 2]).to_json(|id| keys[id.0 as usize].map(str::to_string))
     }
 }
 
@@ -1648,164 +1618,6 @@ mod drag_tests {
         let PaneNode::Split { children: inner, .. } = &children[2].node else { panic!() };
         assert_eq!((inner[0].weight, inner[1].weight), (3.0, 1.0));
         assert_eq!(t.reset_split(&[0]), t);
-    }
-}
-
-#[cfg(test)]
-mod convert_tests {
-    use super::*;
-    use crate::terminal::panel::{Layout, Panes, Splits};
-
-    fn t(n: u64) -> TerminalId {
-        TerminalId(n)
-    }
-    fn slots(ids: [Option<u64>; 4]) -> Panes {
-        ids.map(|i| i.map(TerminalId))
-    }
-    fn splits(cols: [f32; 2], rows: [f32; 2]) -> Splits {
-        let mut s = Splits::default();
-        s.cols[..2].copy_from_slice(&cols);
-        s.rows[..2].copy_from_slice(&rows);
-        s
-    }
-    fn leaf(w: f32, id: Option<u64>) -> Child {
-        Child { weight: w, node: PaneNode::Pane(id.map(TerminalId)) }
-    }
-    fn row(axis: SplitAxis, w: f32, children: Vec<Child>) -> Child {
-        Child { weight: w, node: PaneNode::Split { axis, children } }
-    }
-
-    #[test]
-    fn single_becomes_one_pane() {
-        let c = PaneTree::from_layout(
-            Layout::Single,
-            &slots([Some(1), None, None, None]),
-            &Splits::default(),
-            0,
-        );
-        assert_eq!(c.tree.root, PaneNode::filled(t(1)));
-        assert_eq!(c.focused, 0);
-        assert!(c.unshown.is_empty());
-    }
-
-    #[test]
-    fn columns_become_an_along_split_keeping_the_first_two_weights() {
-        let c = PaneTree::from_layout(
-            Layout::Columns,
-            &slots([Some(1), Some(2), None, None]),
-            &splits([3.0, 1.0], [5.0, 5.0]),
-            1,
-        );
-        assert_eq!(
-            c.tree.root,
-            PaneNode::Split {
-                axis: SplitAxis::Along,
-                children: vec![leaf(3.0, Some(1)), leaf(1.0, Some(2))],
-            }
-        );
-        assert_eq!(c.focused, 1);
-    }
-
-    #[test]
-    fn grid_becomes_across_rows_each_an_along_split_with_the_column_weights() {
-        let c = PaneTree::from_layout(
-            Layout::Grid,
-            &slots([Some(1), Some(2), Some(3), Some(4)]),
-            &splits([2.0, 1.0], [1.0, 4.0]),
-            3,
-        );
-        let expected = PaneNode::Split {
-            axis: SplitAxis::Across,
-            children: vec![
-                row(SplitAxis::Along, 1.0, vec![leaf(2.0, Some(1)), leaf(1.0, Some(2))]),
-                row(SplitAxis::Along, 4.0, vec![leaf(2.0, Some(3)), leaf(1.0, Some(4))]),
-            ],
-        };
-        assert_eq!(c.tree.root, expected);
-        assert_eq!(c.focused, 3);
-        assert_eq!(c.tree.panes(), vec![Some(t(1)), Some(t(2)), Some(t(3)), Some(t(4))]);
-    }
-
-    #[test]
-    fn empty_in_layout_slots_become_empty_panes() {
-        let c = PaneTree::from_layout(
-            Layout::Grid,
-            &slots([Some(1), None, None, Some(4)]),
-            &Splits::default(),
-            0,
-        );
-        assert_eq!(c.tree.panes(), vec![Some(t(1)), None, None, Some(t(4))]);
-        assert!(c.unshown.is_empty());
-    }
-
-    #[test]
-    fn terminals_in_hidden_slots_go_on_their_own() {
-        let c = PaneTree::from_layout(
-            Layout::Columns,
-            &slots([Some(1), None, Some(3), Some(4)]),
-            &Splits::default(),
-            0,
-        );
-        assert_eq!(c.tree.panes(), vec![Some(t(1)), None]);
-        assert_eq!(c.unshown, vec![t(3), t(4)]);
-        let c = PaneTree::from_layout(
-            Layout::Single,
-            &slots([Some(1), Some(2), None, Some(4)]),
-            &Splits::default(),
-            0,
-        );
-        assert_eq!(c.unshown, vec![t(2), t(4)]);
-    }
-
-    #[test]
-    fn a_focused_slot_past_the_layout_clamps_to_the_last_pane() {
-        let c = PaneTree::from_layout(Layout::Columns, &slots([None; 4]), &Splits::default(), 3);
-        assert_eq!(c.focused, 1);
-    }
-
-    #[test]
-    fn a_grid_converts_to_a_dock_independent_across_by_along_two_by_two() {
-        // Conversion takes no Dock: a Grid that was 1x4 on a right Dock is the
-        // same across/along 2x2 tree as on the bottom. Axes are relative to the
-        // Dock, so on a side Dock it shows as a sideways 2x2 (the rect side of
-        // that belongs to the rects tests).
-        let c = PaneTree::from_layout(
-            Layout::Grid,
-            &slots([Some(1), Some(2), Some(3), Some(4)]),
-            &Splits::default(),
-            0,
-        );
-        let PaneNode::Split { axis: SplitAxis::Across, children } = &c.tree.root else {
-            panic!("grid should be an across split, got {:?}", c.tree.root);
-        };
-        assert_eq!(children.len(), 2);
-        for c in children {
-            let PaneNode::Split { axis: SplitAxis::Along, children } = &c.node else {
-                panic!("row should be an along split, got {:?}", c.node);
-            };
-            assert_eq!(children.len(), 2);
-        }
-    }
-
-    #[test]
-    fn unknown_layout_names_fall_back_like_from_name() {
-        for name in ["", "tabs", "SINGLE", "single"] {
-            let c = PaneTree::from_layout(
-                Layout::from_name(name),
-                &slots([Some(1), Some(2), None, None]),
-                &Splits::default(),
-                0,
-            );
-            assert_eq!(c.tree.panes(), vec![Some(t(1))]);
-            assert_eq!(c.unshown, vec![t(2)]);
-        }
-        let c = PaneTree::from_layout(
-            Layout::from_name("columns"),
-            &slots([Some(1), Some(2), None, None]),
-            &Splits::default(),
-            0,
-        );
-        assert_eq!(c.tree.pane_count(), 2);
     }
 }
 

@@ -1166,8 +1166,11 @@ pub struct App {
     selected_team_id: Option<String>,
     /// Current right-pane screen.
     view: View,
-    /// Teams whose sidebar sub-rows are expanded. Session-only (not persisted).
+    /// Teams whose sidebar sub-rows are expanded. Saved locally so a relaunch
+    /// shows the same ones (`db::sidebar_expanded`).
     expanded_teams: HashSet<String>,
+    /// The expanded teams as last saved, to write only on a change.
+    saved_expanded: Option<HashSet<String>>,
     /// Team whose sidebar kebab menu is open, if any.
     team_menu_open: Option<String>,
     /// Sidebar toggle: include archived teams. Session-only, defaults off.
@@ -4150,6 +4153,7 @@ impl App {
             selected_team_id,
             view: View::Board,
             expanded_teams,
+            saved_expanded: None,
             team_menu_open: None,
             show_archived_teams: false,
             team_members: Vec::new(),
@@ -4315,17 +4319,19 @@ impl App {
         // The Settings page's form lives for the session, so a Settings Tab
         // restored at launch (or focused later) always has one to show.
         app.settings_form = Some(settings::SettingsFormState::from_config(&app.config));
-        // Restore the stored Tabs and focus the Home page's. Doing this before
-        // anything reloads keeps `ensure_tab_set` from opening a stray team Tab.
-        let restored = app.launch_tabs();
-        if let Some(id) = app.selected_team_id.clone() {
-            app.expanded_teams.insert(id);
-        }
+        // Restore the stored Tabs, focused where the last run left off. Doing
+        // this before anything reloads keeps `ensure_tab_set` from opening a
+        // stray team Tab.
+        let (restored, relaunch) = app.launch_tabs();
+        // Only a first launch lands on the Home page's Saved view or
+        // dashboard; a relaunch keeps the restored Tab's page.
         let opened = match (launch_view, launch_dashboard) {
+            _ if relaunch => Task::none(),
             (Some(view_id), _) => app.update_inner(Message::OpenSavedView(view_id)),
             (None, Some(id)) => app.update_inner(Message::OpenDashboard(id)),
             _ => Task::none(),
         };
+        app.restore_expanded_teams();
         // A release build does nothing without a token, so ask for one up front.
         let settings = if !cfg!(debug_assertions) && app.config.api_token.is_none() {
             let open = app.open_settings_tab();
@@ -4792,6 +4798,7 @@ impl App {
         self.discard_dead_composers();
         let tabs_saved = self.save_tabs();
         self.save_terminal_records(tabs_saved);
+        self.save_expanded_teams();
         self.save_panel();
         self.save_panel_width();
         let panel_scope = self.panel_scope();
@@ -4814,6 +4821,29 @@ impl App {
             return Task::batch([task, self.drive_sync(SchedEvent::LocalWrite)]);
         }
         task
+    }
+
+    /// The sidebar's expanded teams at launch: the saved set, less teams gone
+    /// since; with none saved (the first run of this version), the active
+    /// Tab's team, else the selected one when there are no Tabs yet.
+    fn restore_expanded_teams(&mut self) {
+        let saved = crate::db::sidebar_expanded::load(&self.db()).ok().flatten();
+        self.expanded_teams = match &saved {
+            Some(ids) => ids.iter().filter(|id| self.teams.iter().any(|t| &t.id == *id)).cloned().collect(),
+            None if self.tab_set.is_some() => self.active_tab_team().into_iter().collect(),
+            None => self.selected_team_id.iter().cloned().collect(),
+        };
+        self.saved_expanded = saved;
+    }
+
+    /// Store the sidebar's expanded teams when they changed. Local only.
+    fn save_expanded_teams(&mut self) {
+        if self.saved_expanded.as_ref() == Some(&self.expanded_teams) {
+            return;
+        }
+        if crate::db::sidebar_expanded::save(&self.db(), &self.expanded_teams).is_ok() {
+            self.saved_expanded = Some(self.expanded_teams.clone());
+        }
     }
 
     /// Store the side-docked panel's width once a drag ends. Device-wide.
@@ -9158,9 +9188,16 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        // A cross-team Tab (a Dashboard, My Issues) marks no team; the
+        // selected team then is only a fallback, not where the user is.
+        let sidebar_team = match self.active_tab_key() {
+            Some(crate::tabs::TabKey::Team(id)) => Some(id.as_str()),
+            Some(_) => None,
+            None => self.selected_team_id.as_deref(),
+        };
         let team_sidebar = team_list::view(team_list::SidebarState {
             teams: &self.teams,
-            selected_team_id: self.selected_team_id.as_deref(),
+            selected_team_id: sidebar_team,
             expanded_teams: &self.expanded_teams,
             current_view: &self.view,
             team_menu_open: self.team_menu_open.as_deref(),
