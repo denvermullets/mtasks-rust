@@ -666,6 +666,8 @@ impl App {
             comment_id: files.comment_id.clone(),
             reply_id: files.reply_id.clone(),
             files: files.files.clone(),
+            comment_tokens: files.comment_tokens.clone(),
+            reply_tokens: files.reply_tokens.clone(),
         })
         .filter(CommentDraft::has_content)?;
         self.issue_detail = None;
@@ -699,6 +701,8 @@ impl App {
             files: draft.files.clone(),
             reply_id: draft.reply_id.clone(),
             inline: Vec::new(),
+            comment_tokens: draft.comment_tokens.clone(),
+            reply_tokens: draft.reply_tokens.clone(),
         };
         match draft.owner.clone() {
             View::IssueDetail(id) => if let Ok(Some(issue)) = queries::get_issue(&conn, &id) {

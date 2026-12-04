@@ -31,6 +31,10 @@ pub struct CommentDraft {
     pub comment_id: String,
     pub reply_id: String,
     pub files: Vec<Attachment>,
+    /// `[image N]` token maps of `comment` and `reply` (JRST-615); the texts
+    /// are parked in token form.
+    pub comment_tokens: crate::image_tokens::ImageTokens,
+    pub reply_tokens: crate::image_tokens::ImageTokens,
 }
 
 impl CommentDraft {
@@ -1091,6 +1095,8 @@ mod tests {
             comment_id: "c".into(),
             reply_id: "r".into(),
             files: Vec::new(),
+            comment_tokens: Default::default(),
+            reply_tokens: Default::default(),
         }
     }
 

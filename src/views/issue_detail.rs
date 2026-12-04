@@ -82,6 +82,10 @@ pub struct ComposerFiles {
     /// the thumbnail strip under each composer. Reloaded from SQLite after a
     /// paste and on every detail reload (so after each sync cycle).
     pub inline: Vec<Attachment>,
+    /// `[image N]` token maps of the comment and reply drafts (JRST-615).
+    /// Reset whenever `comment_id` / `reply_id` is replaced.
+    pub comment_tokens: crate::image_tokens::ImageTokens,
+    pub reply_tokens: crate::image_tokens::ImageTokens,
 }
 
 impl Default for ComposerFiles {
@@ -91,6 +95,8 @@ impl Default for ComposerFiles {
             files: Vec::new(),
             reply_id: uuid::Uuid::new_v4().to_string(),
             inline: Vec::new(),
+            comment_tokens: Default::default(),
+            reply_tokens: Default::default(),
         }
     }
 }
@@ -1489,7 +1495,7 @@ pub fn new_comment_composer<'a>(
     files: &'a ComposerFiles,
 ) -> Element<'a, Message> {
     let staged = &files.files;
-    let images = draft_images(&files.inline, &files.comment_id, &content.text());
+    let images = draft_images(&files.inline, &files.comment_id, &files.comment_tokens.expand(&content.text()));
     column![]
         .spacing(space::S2)
         .push(
@@ -1533,7 +1539,8 @@ pub fn new_comment_composer<'a>(
 
 /// The pasted images a composer draft still points at (JRST-614): `owner_id`'s
 /// inline rows whose `jait-pending://<uuid>` is in `draft`, in draft order. A
-/// token deleted by hand drops its image from the strip. Pure.
+/// token deleted by hand drops its image from the strip. `draft` is the
+/// expanded text (`[image N]` tokens already turned back into markdown). Pure.
 pub fn draft_images<'a>(rows: &'a [Attachment], owner_id: &str, draft: &str) -> Vec<&'a Attachment> {
     let mut found: Vec<(usize, &Attachment)> = rows
         .iter()
@@ -1719,7 +1726,7 @@ fn reply_composer<'a>(
     suggest: Option<&'a SuggestState>,
     files: &'a ComposerFiles,
 ) -> Element<'a, Message> {
-    let images = draft_images(&files.inline, &files.reply_id, &content.text());
+    let images = draft_images(&files.inline, &files.reply_id, &files.reply_tokens.expand(&content.text()));
     let body = column![]
         .spacing(space::S1_5)
         .push(

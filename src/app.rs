@@ -3609,8 +3609,10 @@ impl App {
             if comment.parent_id.is_none() {
                 d.files.files.clear();
                 d.files.comment_id = uuid::Uuid::new_v4().to_string();
+                d.files.comment_tokens = Default::default();
             } else {
                 d.files.reply_id = uuid::Uuid::new_v4().to_string();
+                d.files.reply_tokens = Default::default();
             }
         }
         self.reload_data();
@@ -6530,7 +6532,7 @@ impl App {
             }
             Message::SubmitComment => {
                 let body = match self.comment_drafts_mut() {
-                    Some(d) => d.comment.text().trim().to_string(),
+                    Some(d) => d.files.comment_tokens.expand(d.comment.text().trim()),
                     None => return Task::none(),
                 };
                 if self.create_comment(body, None) {
@@ -6547,6 +6549,7 @@ impl App {
                     *d.suggest = None;
                     *d.reply = crate::undo_editor::UndoableContent::new();
                     // The previous reply draft is gone: its pasted images go too.
+                    d.files.reply_tokens = Default::default();
                     dropped = Some(std::mem::replace(
                         &mut d.files.reply_id,
                         uuid::Uuid::new_v4().to_string(),
@@ -6567,6 +6570,7 @@ impl App {
                     *d.reply_to = None;
                     *d.reply = crate::undo_editor::UndoableContent::new();
                     *d.suggest = None;
+                    d.files.reply_tokens = Default::default();
                     dropped = Some(std::mem::replace(
                         &mut d.files.reply_id,
                         uuid::Uuid::new_v4().to_string(),
@@ -6585,7 +6589,7 @@ impl App {
             Message::SubmitReply => {
                 let (body, parent) = match self.comment_drafts_mut() {
                     Some(d) => match d.reply_to {
-                        Some(p) => (d.reply.text().trim().to_string(), p.clone()),
+                        Some(p) => (d.files.reply_tokens.expand(d.reply.text().trim()), p.clone()),
                         None => return Task::none(),
                     },
                     None => return Task::none(),
@@ -7925,7 +7929,10 @@ impl App {
                     &png,
                 ) {
                     Ok(text) => {
-                        let editor = if reply { d.reply } else { d.comment };
+                        // JRST-615: the editor shows `[image N]`; expanded on send.
+                        let (editor, tokens) =
+                            if reply { (d.reply, &mut d.files.reply_tokens) } else { (d.comment, &mut d.files.comment_tokens) };
+                        let text = tokens.collapse(&text, &editor.text());
                         editor.perform(iced::widget::text_editor::Action::Edit(
                             iced::widget::text_editor::Edit::Paste(std::sync::Arc::new(text)),
                         ));
@@ -8035,15 +8042,15 @@ impl App {
                 };
                 if let (Some(uuid), Some(d)) = (row.placeholder_uuid.as_deref(), self.comment_drafts_mut()) {
                     let editor = if row.owner_id == d.files.reply_id {
-                        Some(d.reply)
+                        Some((d.reply, &mut d.files.reply_tokens))
                     } else if row.owner_id == d.files.comment_id {
-                        Some(d.comment)
+                        Some((d.comment, &mut d.files.comment_tokens))
                     } else {
                         None
                     };
-                    if let Some(editor) = editor {
+                    if let Some((editor, tokens)) = editor {
                         let before = editor.text_without_trailing_newline();
-                        let after = crate::mentions::strip_placeholder(&before, uuid);
+                        let after = tokens.remove(&before, uuid);
                         if after != before {
                             editor.replace_text(&after);
                         }
