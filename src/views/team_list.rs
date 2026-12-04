@@ -860,7 +860,7 @@ pub fn sidebar_row_view(view: &View) -> Option<View> {
         }
         View::Roadmap => Some(View::Roadmap),
         View::RecurringIssues => Some(View::RecurringIssues),
-        View::MyIssues | View::Inbox | View::Dashboard(_) => None,
+        View::MyIssues | View::Inbox | View::Dashboard(_) | View::Settings => None,
     }
 }
 

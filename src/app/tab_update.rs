@@ -90,7 +90,7 @@ fn tab_subject_exists(
     match key {
         TabKey::Team(id) => teams.iter().any(|t| t.id == *id),
         TabKey::Dashboard(id) => dashboards.iter().any(|d| d.id == *id),
-        TabKey::MyIssues | TabKey::Inbox => true,
+        TabKey::MyIssues | TabKey::Inbox | TabKey::Settings => true,
     }
 }
 
@@ -453,6 +453,29 @@ impl App {
     }
 
     /// The set starts with the selected team's Tab once a team exists.
+    /// Focus the Settings Tab, opening one at the end of the bar if none is.
+    /// A newly opened one starts from the saved config; a focused one keeps
+    /// what was typed in it. With no Tabs yet (nothing synced), the page shows
+    /// in place.
+    pub(super) fn open_settings_tab(&mut self) -> Task<Message> {
+        self.ensure_tab_set();
+        let open = self.tab_set.as_ref().is_some_and(|s| s.tabs().iter().any(|t| t.key == TabKey::Settings));
+        if !open && self.view != View::Settings {
+            self.settings_form = Some(crate::views::settings::SettingsFormState::from_config(&self.config));
+        }
+        let Some(set) = self.tab_set.as_mut() else {
+            self.switch_view(View::Settings);
+            return Task::none();
+        };
+        let from = set.active().clone();
+        if from.key == TabKey::Settings {
+            return Task::none();
+        }
+        set.open(TabKey::Settings);
+        let to = set.active().clone();
+        self.apply_switch(Switch::Moved { from, to })
+    }
+
     pub(super) fn ensure_tab_set(&mut self) {
         if self.tab_set.is_none() {
             if let Some(id) = self.selected_team_id.clone() {

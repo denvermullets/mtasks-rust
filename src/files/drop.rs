@@ -65,7 +65,7 @@ mod tests {
     #[test]
     fn drop_on_open_project_attaches_to_it() {
         assert_eq!(drop_target(&View::ProjectDetail("p".into()), &Modal::None, false), DropTarget::Project);
-        assert_eq!(drop_target(&View::ProjectDetail("p".into()), &Modal::Settings, false), DropTarget::Ignore);
+        assert_eq!(drop_target(&View::ProjectDetail("p".into()), &Modal::Labels, false), DropTarget::Ignore);
     }
 
     #[test]
@@ -92,7 +92,7 @@ mod tests {
 
     #[test]
     fn composer_focus_does_not_beat_a_modal_or_other_views() {
-        assert_eq!(drop_target(&View::IssueDetail("i".into()), &Modal::Settings, true), DropTarget::Ignore);
+        assert_eq!(drop_target(&View::IssueDetail("i".into()), &Modal::Labels, true), DropTarget::Ignore);
         assert_eq!(drop_target(&View::Board, &Modal::None, true), DropTarget::Ignore);
     }
 
@@ -106,6 +106,6 @@ mod tests {
     #[test]
     fn drop_elsewhere_or_under_a_modal_is_ignored() {
         assert_eq!(drop_target(&View::Board, &Modal::None, false), DropTarget::Ignore);
-        assert_eq!(drop_target(&View::IssueDetail("i".into()), &Modal::Settings, false), DropTarget::Ignore);
+        assert_eq!(drop_target(&View::IssueDetail("i".into()), &Modal::Labels, false), DropTarget::Ignore);
     }
 }

@@ -526,6 +526,8 @@ pub enum Message {
     SettingsNativeNotificationsToggled(bool),
     /// Sidebar side picked in Settings: saves to config.
     SettingsSidebarSideChanged(crate::window_arrangement::SidebarSide),
+    /// A section picked in the Settings page's left nav.
+    SettingsSectionSelected(settings::SettingsSection),
     /// Window opacity slider moved (percent): applies live.
     SettingsWindowOpacityChanged(u8),
     /// Background blur slider moved (radius): applies live.
@@ -766,7 +768,6 @@ pub enum Modal {
     TabCloseConfirm(crate::tabs::TabId),
     /// The update chip's popover (versions, Release notes, Restart now).
     UpdatePopover,
-    Settings,
     ProjectForm,
     /// "New recurring issue" form; state in `App::recurring_form`.
     RecurringForm,
@@ -920,6 +921,8 @@ pub enum View {
     /// A dashboard (local id). Cross-team like `MyIssues`: the mirror data of
     /// every active team is loaded, and the selected team is left alone.
     Dashboard(String),
+    /// The Settings page: its own Tab (`TabKey::Settings`), not team-scoped.
+    Settings,
     /// One issue's dependency map (JRST-442): the Dependencies or Hierarchy
     /// tab, `depth` levels of blockers each way. Opened from the issue
     /// detail, and parked per Tab like `IssueDetail`.
@@ -1408,6 +1411,9 @@ impl App {
             // Status renders only in Settings, so open it to make the check visible.
             PaletteNav::CheckForUpdates => {
                 let open = self.update(Message::OpenSettings);
+                if let Some(f) = self.settings_form.as_mut() {
+                    f.section = settings::SettingsSection::Updates;
+                }
                 let check = self.update(Message::UpdateCheckClicked);
                 return Task::batch([open, check]);
             }
@@ -4306,6 +4312,9 @@ impl App {
         app.terminals.set_sidebar_width(app.sidebar_width());
         app.terminals.set_sidebar_side(app.config.sidebar_side);
 
+        // The Settings page's form lives for the session, so a Settings Tab
+        // restored at launch (or focused later) always has one to show.
+        app.settings_form = Some(settings::SettingsFormState::from_config(&app.config));
         // Restore the stored Tabs and focus the Home page's. Doing this before
         // anything reloads keeps `ensure_tab_set` from opening a stray team Tab.
         let restored = app.launch_tabs();
@@ -4317,12 +4326,17 @@ impl App {
             (None, Some(id)) => app.update_inner(Message::OpenDashboard(id)),
             _ => Task::none(),
         };
-        let task = Task::batch([restored, opened]);
         // A release build does nothing without a token, so ask for one up front.
-        if !cfg!(debug_assertions) && app.config.api_token.is_none() {
-            app.settings_form = Some(settings::SettingsFormState::from_config(&app.config));
-            app.modal = Modal::Settings;
-        }
+        let settings = if !cfg!(debug_assertions) && app.config.api_token.is_none() {
+            let open = app.open_settings_tab();
+            if let Some(f) = app.settings_form.as_mut() {
+                f.section = settings::SettingsSection::Connection;
+            }
+            open
+        } else {
+            Task::none()
+        };
+        let task = Task::batch([restored, opened, settings]);
 
         // The app delegate exists once the event loop is up; hook terminate then.
         let task = Task::batch([task, Task::done(Message::InstallTerminateHook)]);
@@ -4694,19 +4708,19 @@ impl App {
         self.images.clear();
     }
 
-    /// The existing 401 path: pause sync and ask for a new token.
-    fn pause_for_auth(&mut self) {
+    /// The existing 401 path: pause sync and ask for a new token on the
+    /// Settings page.
+    fn pause_for_auth(&mut self) -> Task<Message> {
         self.lock_files();
         self.sync_paused_auth = true;
         let msg = "Token expired or revoked — please re-enter";
-        if self.settings_form.is_none() {
-            self.settings_form = Some(settings::SettingsFormState::from_config(&self.config));
-        }
+        let open = self.open_settings_tab();
         if let Some(ref mut f) = self.settings_form {
             f.status = Some(format!("Error: {msg}"));
+            f.section = settings::SettingsSection::Connection;
         }
-        self.modal = Modal::Settings;
         self.push_toast(msg, ToastKind::Error, false);
+        open
     }
 
     /// Apply a detail-view key message. Leaving a description editor is
@@ -7214,7 +7228,6 @@ impl App {
                 }
                 self.modal = Modal::None;
                 self.discard_issue_form();
-                self.settings_form = None;
                 self.project_form = None;
                 self.recurring_form = None;
                 self.label_form = None;
@@ -7552,9 +7565,12 @@ impl App {
                 self.save_config_change(new_cfg);
             }
 
-            Message::OpenSettings => {
-                self.settings_form = Some(settings::SettingsFormState::from_config(&self.config));
-                self.modal = Modal::Settings;
+            Message::OpenSettings => return self.open_settings_tab(),
+
+            Message::SettingsSectionSelected(section) => {
+                if let Some(ref mut form) = self.settings_form {
+                    form.section = section;
+                }
             }
 
             Message::OpenWhatsNew => self.modal = Modal::WhatsNew,
@@ -8118,8 +8134,9 @@ impl App {
                                 self.lock_files();
                             }
                             self.config_error = None;
-                            self.modal = Modal::None;
-                            self.settings_form = None;
+                            if let Some(ref mut f) = self.settings_form {
+                                f.status = None;
+                            }
                             // Resume sync: a fresh token clears the auth pause and
                             // any stale error so the next tick pushes queued edits.
                             self.sync_paused_auth = false;
@@ -8269,8 +8286,9 @@ impl App {
                 // Tabs whose team, project or Dashboard the pull removed.
                 let removed_tabs = self.close_removed_tabs();
 
+                let mut auth_task = Task::none();
                 if auth_failed {
-                    self.pause_for_auth();
+                    auth_task = self.pause_for_auth();
                 } else {
                     if clean {
                         self.sync_paused_auth = false;
@@ -8308,16 +8326,19 @@ impl App {
                         self.drive_sync(SchedEvent::AuthPaused(true)),
                         refetch,
                         removed_tabs,
+                        auth_task,
                     ]);
                 }
-                return Task::batch([finish, refetch, removed_tabs]);
+                return Task::batch([finish, refetch, removed_tabs, auth_task]);
             }
 
             Message::NotifPollCompleted(outcome) => {
                 self.sync_in_progress = false;
-                if outcome.auth_failed() {
-                    self.pause_for_auth();
-                }
+                let auth_task = if outcome.auth_failed() {
+                    self.pause_for_auth()
+                } else {
+                    Task::none()
+                };
                 let ok = outcome.succeeded();
                 if let PollOutcome::Polled(report) = outcome {
                     self.notif_unread_count = report.unread_count;
@@ -8336,9 +8357,9 @@ impl App {
                     success: ok,
                 });
                 if self.sync_paused_auth {
-                    return Task::batch([finish, self.drive_sync(SchedEvent::AuthPaused(true))]);
+                    return Task::batch([finish, self.drive_sync(SchedEvent::AuthPaused(true)), auth_task]);
                 }
-                return finish;
+                return Task::batch([finish, auth_task]);
             }
 
             Message::DismissToast(id) => {
@@ -9169,6 +9190,7 @@ impl App {
                     | View::IssueDetail(_)
                     | View::DependencyMap { .. }
                     | View::ProjectDependencyMap { .. }
+                    | View::Settings
             ),
             search,
             self.search_enabled(),
@@ -9421,6 +9443,27 @@ impl App {
             }
             View::RecurringIssues => crate::views::recurring_issues::view(&self.recurring_rows),
             View::Inbox => crate::views::inbox::view(&self.inbox),
+            View::Settings => match self.settings_form.as_ref() {
+                Some(form) => settings::view(
+                    form,
+                    &settings::UpdatesInfo {
+                        installed: self.updater.installed().clone(),
+                        view: self.updater.view(),
+                        busy: self.updater.is_busy(),
+                        auto_check: self.updater.auto_check(),
+                    },
+                    &crate::views::body::BodyCtx {
+                        teams: &self.teams,
+                        issues: &[],
+                        members: &[],
+                        images: &self.images,
+                        host: &self.config.api_base_url,
+                        pending_paths: None,
+                        on_image: None,
+                    },
+                ),
+                None => iced::widget::Space::new().into(),
+            },
             View::Dashboard(ref id) => {
                 let evaluation = self.dashboard_evaluation();
                 crate::views::dashboard::view(
@@ -9737,32 +9780,6 @@ impl App {
                 };
                 modal_over(base, crate::views::whats_new::view(&ctx)).into()
             }
-            Modal::Settings => {
-                if let Some(ref form) = self.settings_form {
-                    let ctx = crate::views::body::BodyCtx {
-                        teams: &self.teams,
-                        issues: &[],
-                        members: &[],
-                        images: &self.images,
-                        host: &self.config.api_base_url,
-                        pending_paths: None,
-                        on_image: None,
-                    };
-                    let modal = settings::view(
-                        form,
-                        &settings::UpdatesInfo {
-                            installed: self.updater.installed().clone(),
-                            view: self.updater.view(),
-                            busy: self.updater.is_busy(),
-                            auto_check: self.updater.auto_check(),
-                        },
-                        &ctx,
-                    );
-                    modal_over(base, modal).into()
-                } else {
-                    base
-                }
-            }
             Modal::NewDashboard => modal_over(
                 base,
                 dashboard_form_modal(
@@ -10028,6 +10045,9 @@ fn breadcrumb(
     if *view == View::Inbox {
         return vec![Crumb::plain("Inbox")];
     }
+    if *view == View::Settings {
+        return vec![Crumb::plain("Settings")];
+    }
     if matches!(view, View::Dashboard(_)) {
         return vec![Crumb::plain("Dashboards")];
     }
@@ -10092,7 +10112,7 @@ fn breadcrumb(
             }
             crumbs.push(Crumb::plain(tab.label()));
         }
-        View::MyIssues | View::Inbox | View::Dashboard(_) => {}
+        View::MyIssues | View::Inbox | View::Dashboard(_) | View::Settings => {}
     }
     crumbs
 }

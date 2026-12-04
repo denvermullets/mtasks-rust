@@ -199,7 +199,9 @@ impl ParkedTab {
 pub fn panel_scope(tab: TabId, key: &TabKey) -> Option<Scope> {
     match key {
         TabKey::Team(id) => Some(Scope::new(tab, id.as_str(), None)),
-        TabKey::MyIssues | TabKey::Inbox | TabKey::Dashboard(_) => Some(Scope::new(tab, Scope::NO_TEAM, None)),
+        TabKey::MyIssues | TabKey::Inbox | TabKey::Dashboard(_) | TabKey::Settings => {
+            Some(Scope::new(tab, Scope::NO_TEAM, None))
+        }
     }
 }
 
@@ -270,6 +272,8 @@ pub fn scroll_keys(view: &View, list_mode: bool, lanes: usize) -> Vec<ScrollKey>
             .collect(),
         View::Dashboard(_) => vec![ScrollKey::Dashboard],
         View::Inbox => vec![ScrollKey::Inbox],
+        // One short page, and only one Settings Tab: not tracked.
+        View::Settings => vec![],
         View::ProjectList => vec![ScrollKey::Projects],
         View::Roadmap => vec![ScrollKey::Roadmap],
         View::RecurringIssues => vec![ScrollKey::RecurringIssues],
@@ -418,6 +422,7 @@ pub fn label(
         },
         TabKey::MyIssues => "My Issues".to_string(),
         TabKey::Inbox => "Inbox".to_string(),
+        TabKey::Settings => "Settings".to_string(),
         TabKey::Dashboard(id) => dashboard(id).unwrap_or_else(|| "Dashboard".to_string()),
     }
 }
@@ -428,6 +433,7 @@ pub fn cross_team_key(view: &View) -> Option<TabKey> {
     match view {
         View::MyIssues => Some(TabKey::MyIssues),
         View::Inbox => Some(TabKey::Inbox),
+        View::Settings => Some(TabKey::Settings),
         View::Dashboard(id) => Some(TabKey::Dashboard(id.clone())),
         _ => None,
     }
@@ -439,6 +445,7 @@ pub fn root_view(key: &TabKey) -> View {
         TabKey::Team(_) => View::Board,
         TabKey::MyIssues => View::MyIssues,
         TabKey::Inbox => View::Inbox,
+        TabKey::Settings => View::Settings,
         TabKey::Dashboard(id) => View::Dashboard(id.clone()),
     }
 }

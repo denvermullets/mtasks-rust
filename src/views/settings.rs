@@ -1,6 +1,8 @@
-use iced::widget::{button, column, container, pick_list, row, slider};
-use crate::views::{checkbox, text};
-use iced::{Border, Element, Length, Theme};
+use iced::widget::{button, column, container, pick_list, row, slider, Space};
+use iced::{Alignment, Border, Element, Length, Theme};
+
+use crate::theme::{radius, space, type_scale};
+use crate::views::{checkbox, form_page, text, util};
 
 use crate::app::Message;
 use crate::config::Config;
@@ -11,8 +13,54 @@ use crate::window_effects;
 /// The settings form's text fields in Tab order: base URL, then token.
 pub const TAB_ORDER: [&str; 2] = ["settings-base-url", "settings-token"];
 
+/// The Settings page's sections, in nav order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsSection {
+    #[default]
+    Appearance,
+    Terminal,
+    Notifications,
+    Connection,
+    Updates,
+}
+
+impl SettingsSection {
+    pub const ALL: [SettingsSection; 5] = [
+        SettingsSection::Appearance,
+        SettingsSection::Terminal,
+        SettingsSection::Notifications,
+        SettingsSection::Connection,
+        SettingsSection::Updates,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SettingsSection::Appearance => "Appearance",
+            SettingsSection::Terminal => "Terminal",
+            SettingsSection::Notifications => "Notifications",
+            SettingsSection::Connection => "Connection",
+            SettingsSection::Updates => "Updates",
+        }
+    }
+
+    /// The line under the section's title.
+    fn blurb(self) -> &'static str {
+        match self {
+            SettingsSection::Appearance => "Theme, fonts and the window. Changes apply as you make them.",
+            SettingsSection::Terminal => "The Terminal panel's font. Applies to open Terminals straight away.",
+            SettingsSection::Notifications => "How JAIT tells you about new notifications.",
+            SettingsSection::Connection => {
+                "The JAIT server this app syncs with. Save to apply a new URL or token."
+            }
+            SettingsSection::Updates => "This install's version and how it updates.",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SettingsFormState {
+    /// The section the page shows.
+    pub section: SettingsSection,
     pub api_base_url: String,
     pub api_token: String,
     pub theme: t::ThemeChoice,
@@ -34,6 +82,7 @@ pub struct SettingsFormState {
 impl SettingsFormState {
     pub fn from_config(cfg: &Config) -> Self {
         Self {
+            section: SettingsSection::default(),
             api_base_url: cfg.api_base_url.clone(),
             api_token: cfg.api_token.clone().unwrap_or_default(),
             theme: t::choice_for_key(&cfg.theme),
@@ -51,201 +100,327 @@ impl SettingsFormState {
     }
 }
 
+/// The Settings page (its own Tab), laid out like the web's: a nav of
+/// sections on the left, the picked section's card on the right. Everything
+/// but the connection applies as it changes; the connection saves with its
+/// own button.
 pub fn view<'a>(
     form: &'a SettingsFormState,
     updates: &UpdatesInfo,
     ctx: &crate::views::body::BodyCtx<'a>,
 ) -> Element<'a, Message> {
-    let status_line: Element<'a, Message> = match form.status.as_deref() {
+    let section = form.section;
+    let rows = match section {
+        SettingsSection::Appearance => appearance_rows(form),
+        SettingsSection::Terminal => terminal_rows(form),
+        SettingsSection::Notifications => notification_rows(form),
+        SettingsSection::Connection => connection_rows(form),
+        SettingsSection::Updates => updates_rows(updates, form.update_note.as_deref(), ctx),
+    };
+    let page = row![]
+        .spacing(space::S12)
+        .align_y(Alignment::Start)
+        .push(nav(section))
+        .push(section_card(section, rows));
+    form_page::centered(page, NAV_WIDTH + space::S12 + form_page::WIDTH_3XL)
+}
+
+/// Width of the section nav.
+const NAV_WIDTH: f32 = 200.0;
+
+/// The left nav: one row per section, the picked one filled.
+fn nav<'a>(current: SettingsSection) -> Element<'a, Message> {
+    let mut col = column![].spacing(space::S1).width(Length::Fixed(NAV_WIDTH));
+    for section in SettingsSection::ALL {
+        let active = section == current;
+        col = col.push(
+            button(text(section.label()).size(type_scale::SM))
+                .on_press(Message::SettingsSectionSelected(section))
+                .padding([space::S2, space::S3])
+                .width(Length::Fill)
+                .style(move |_theme: &Theme, status| {
+                    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                    button::Style {
+                        background: (active || hovered)
+                            .then(|| iced::Background::Color(t::bg_card_focused())),
+                        text_color: if active || hovered { t::text_strong() } else { t::text_secondary() },
+                        border: Border { radius: radius::MD.into(), ..Default::default() },
+                        ..Default::default()
+                    }
+                }),
+        );
+    }
+    col.into()
+}
+
+/// The picked section: its title and blurb, then its rows split by rules.
+fn section_card<'a>(section: SettingsSection, rows: Vec<Element<'a, Message>>) -> Element<'a, Message> {
+    let mut body = column![];
+    for (i, r) in rows.into_iter().enumerate() {
+        if i > 0 {
+            body = body.push(form_page::rule());
+        }
+        body = body.push(container(r).padding([space::S4, 0.0]).width(Length::Fill));
+    }
+    let head = column![]
+        .spacing(space::S1_5)
+        .push(text(section.label()).size(type_scale::XL).color(t::text_strong()))
+        .push(text(section.blurb()).size(type_scale::SM).color(t::text_muted()));
+    container(column![].spacing(space::S4).push(head).push(body))
+        .padding([space::S6, space::S8])
+        .width(Length::Fill)
+        .style(card_style)
+        .into()
+}
+
+fn card_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(iced::Background::Color(t::bg_secondary())),
+        border: Border { color: t::border(), width: 1.0, radius: radius::LG.into() },
+        ..Default::default()
+    }
+}
+
+/// Width of the label column on the left of each row.
+const LABEL_WIDTH: f32 = 220.0;
+
+/// One row: the label (and a hint under it) on the left, `control` filling
+/// the rest.
+fn setting_row<'a>(
+    label: &'static str,
+    hint: Option<String>,
+    control: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let mut left = column![]
+        .spacing(space::S0_5)
+        .width(Length::Fixed(LABEL_WIDTH))
+        .push(text(label).size(type_scale::SM).color(t::text_body()));
+    if let Some(hint) = hint {
+        left = left.push(text(hint).size(type_scale::XS).color(t::text_muted()));
+    }
+    row![]
+        .spacing(space::S4)
+        .align_y(Alignment::Center)
+        .push(left)
+        .push(container(control).width(Length::Fill))
+        .into()
+}
+
+/// A boolean setting: its name and what it does on the left, the checkbox
+/// against the right edge.
+fn toggle_row<'a>(
+    label: &'static str,
+    hint: &'static str,
+    checked: bool,
+    on_toggle: fn(bool) -> Message,
+) -> Element<'a, Message> {
+    setting_row(
+        label,
+        Some(hint.into()),
+        container(checkbox(checked).on_toggle(on_toggle).size(16)).align_right(Length::Fill),
+    )
+}
+
+/// A row whose value is read-only text on the right.
+fn value_row<'a>(label: &'static str, value: String) -> Element<'a, Message> {
+    setting_row(
+        label,
+        None,
+        container(text(value).size(type_scale::SM).color(t::text_secondary()))
+            .align_right(Length::Fill),
+    )
+}
+
+/// A pick list in the app's control style.
+fn picker<'a, T>(
+    options: Vec<T>,
+    selected: T,
+    on_select: fn(T) -> Message,
+) -> Element<'a, Message>
+where
+    T: ToString + PartialEq + Clone + 'a,
+{
+    pick_list(options, Some(selected), on_select)
+        .padding(CONTROL_PADDING)
+        .text_size(type_scale::SM)
+        .width(Length::Fill)
+        .style(|theme: &Theme, status| pick_list::Style {
+            background: iced::Background::Color(t::bg_primary()),
+            ..util::sidebar_pick_list_style(theme, status)
+        })
+        .menu_style(util::sidebar_menu_style)
+        .into()
+}
+
+/// Padding of every control on the page (inputs, pick lists, buttons).
+const CONTROL_PADDING: [f32; 2] = [space::S2, space::S3];
+
+/// The page's main action: the forms' submit button (accent outline, filled
+/// on hover, `radius::MD`), as on the web's settings page.
+fn primary_button<'a>(label: &'static str, on_press: Message) -> button::Button<'a, Message> {
+    form_page::submit_button(label, on_press).padding(CONTROL_PADDING)
+}
+
+/// A secondary action: the controls' fill and stroke, `radius::MD`.
+fn secondary_button<'a>(label: String, on_press: Option<Message>) -> button::Button<'a, Message> {
+    button(text(label).size(type_scale::SM))
+        .on_press_maybe(on_press)
+        .padding(CONTROL_PADDING)
+        .style(|_theme: &Theme, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            let disabled = matches!(status, button::Status::Disabled);
+            button::Style {
+                background: Some(iced::Background::Color(if hovered {
+                    t::bg_card_focused()
+                } else {
+                    t::bg_primary()
+                })),
+                text_color: if disabled { t::text_muted() } else { t::text_body() },
+                border: Border {
+                    color: if hovered { t::text_muted() } else { t::border() },
+                    width: 1.0,
+                    radius: radius::MD.into(),
+                },
+                ..Default::default()
+            }
+        })
+}
+
+/// The status line under the connection: muted, or red for a failure.
+fn status_text_el<'a>(status: Option<&str>) -> Element<'a, Message> {
+    match status {
         Some(s) => {
             let color = if s.starts_with("Failed") || s.starts_with("Error") {
                 t::danger()
             } else {
                 t::text_muted()
             };
-            text(s).size(12).color(color).into()
+            text(s.to_string()).size(type_scale::XS).color(color).into()
         }
-        None => text("").size(12).into(),
+        None => Space::new().into(),
+    }
+}
+
+fn connection_rows<'a>(form: &'a SettingsFormState) -> Vec<Element<'a, Message>> {
+    let input = |key: &'static str, placeholder: &'static str, value: &'a str, on: fn(String) -> Message| {
+        crate::undo_input::text_input(key, placeholder, value, on)
+            .padding(CONTROL_PADDING)
+            .size(type_scale::SM)
+            .style(|theme: &Theme, status| iced::widget::text_input::Style {
+                background: iced::Background::Color(t::bg_primary()),
+                ..util::sidebar_input_style(theme, status)
+            })
     };
+    let actions = row![]
+        .spacing(space::S2)
+        .align_y(Alignment::Center)
+        .push(container(status_text_el(form.status.as_deref())).width(Length::Fill))
+        .push(secondary_button(
+            if form.testing { "Testing…".into() } else { "Test connection".into() },
+            (!form.testing).then_some(Message::TestConnection),
+        ))
+        .push(primary_button("Save", Message::SaveSettings));
+    vec![
+        setting_row(
+            "API base URL",
+            None,
+            input(
+                TAB_ORDER[0],
+                "https://your-jait-instance.example.com",
+                &form.api_base_url,
+                Message::SettingsBaseUrlChanged,
+            ),
+        ),
+        setting_row(
+            "API token",
+            Some("Sent as a Bearer token".into()),
+            input(TAB_ORDER[1], "Bearer token", &form.api_token, Message::SettingsTokenChanged).secure(true),
+        ),
+        actions.into(),
+    ]
+}
 
-    let form_content = column![]
-        .spacing(14)
-        .width(Length::Fixed(460.0))
-        .push(text("Settings").size(18).color(t::text_primary()))
-        .push(
-            column![]
-                .spacing(4)
-                .push(text("API base URL").size(12).color(t::text_secondary()))
-                .push(
-                    crate::undo_input::text_input(
-                        TAB_ORDER[0],
-                        "https://your-jait-instance.example.com",
-                        &form.api_base_url,
-                        Message::SettingsBaseUrlChanged,
-                    )
-                        .padding(10)
-                        .size(14),
-                ),
-        )
-        .push(
-            column![]
-                .spacing(4)
-                .push(text("API token").size(12).color(t::text_secondary()))
-                .push(
-                    crate::undo_input::text_input(TAB_ORDER[1], "Bearer token", &form.api_token, Message::SettingsTokenChanged)
-                        .secure(true)
-                        .padding(10)
-                        .size(14),
-                ),
-        )
-        .push(
-            column![]
-                .spacing(4)
-                .push(text("Theme").size(12).color(t::text_secondary()))
-                .push(
-                    pick_list(
-                        t::choices(),
-                        Some(form.theme),
-                        Message::SettingsThemeChanged,
-                    )
-                    .padding(10)
-                    .text_size(14)
-                    .width(Length::Fill),
-                ),
-        )
-        .push(window_section(form))
-        .push(
-            column![]
-                .spacing(4)
-                .push(text("Font").size(12).color(t::text_secondary()))
-                .push(
-                    pick_list(
-                        fonts::choices(),
-                        Some(form.font),
-                        Message::SettingsFontChanged,
-                    )
-                    .padding(10)
-                    .text_size(14)
-                    .width(Length::Fill),
-                )
-                .push(
-                    text("Applies after restart")
-                        .size(11)
-                        .color(t::text_muted()),
-                ),
-        )
-        .push(
-            column![]
-                .spacing(4)
-                .push(text("Terminal font").size(12).color(t::text_secondary()))
-                .push(
-                    pick_list(
-                        fonts::terminal_choices(),
-                        Some(form.terminal_font),
-                        Message::SettingsTerminalFontChanged,
-                    )
-                    .padding(10)
-                    .text_size(14)
-                    .width(Length::Fill),
-                )
-                .push(text("Terminal font size").size(12).color(t::text_secondary()))
-                .push(
-                    pick_list(
-                        fonts::TERMINAL_SIZES.to_vec(),
-                        Some(form.terminal_size),
-                        Message::SettingsTerminalSizeChanged,
-                    )
-                    .padding(10)
-                    .text_size(14)
-                    .width(Length::Fill),
-                )
-                .push(
-                    text("Applies to open Terminals straight away")
-                        .size(11)
-                        .color(t::text_muted()),
-                ),
-        )
-        .push(
-            column![]
-                .spacing(4)
-                .push(text("Notifications").size(12).color(t::text_secondary()))
-                .push(
-                    checkbox(form.native_notifications).label("Show native notifications when the window is unfocused")
-                    .on_toggle(Message::SettingsNativeNotificationsToggled)
-                    .size(16)
-                    .text_size(14),
-                ),
-        )
-        .push(
-            column![]
-                .spacing(4)
-                .push(text("Sidebar side").size(12).color(t::text_secondary()))
-                .push(
-                    pick_list(
-                        crate::window_arrangement::SidebarSide::ALL.to_vec(),
-                        Some(form.sidebar_side),
-                        Message::SettingsSidebarSideChanged,
-                    )
-                    .padding(10)
-                    .text_size(14)
-                    .width(Length::Fill),
-                ),
-        )
-        .push(updates_section(updates, form.update_note.as_deref(), ctx))
-        .push(status_line)
-        .push(
-            row![]
-                .spacing(8)
-                .push(
-                    button(
-                        text(if form.testing {
-                            "Testing…"
-                        } else {
-                            "Test Connection"
-                        })
-                        .size(14),
-                    )
-                    .on_press_maybe((!form.testing).then_some(Message::TestConnection))
-                    .padding([8, 18])
-                    .style(button::secondary),
-                )
-                .push(iced::widget::space::horizontal().width(Length::Fill))
-                .push(
-                    button(text("Cancel").size(14))
-                        .on_press(Message::CloseModal)
-                        .padding([8, 24])
-                        .style(button::secondary),
-                )
-                .push(
-                    button(text("Save").size(14))
-                        .on_press(Message::SaveSettings)
-                        .padding([8, 24])
-                        .style(move |_theme: &Theme, status| button::Style {
-                            background: Some(iced::Background::Color(t::accent_fill(status))),
-                            text_color: t::on_accent(status),
-                            border: Border {
-                                radius: 4.0.into(),
-                                ..Default::default()
-                            },
-                            ..Default::default()
-                        }),
-                ),
-        );
+fn appearance_rows<'a>(form: &'a SettingsFormState) -> Vec<Element<'a, Message>> {
+    let blur_value = if form.window_blur == 0 {
+        "Off".to_string()
+    } else {
+        form.window_blur.to_string()
+    };
+    let blur_hint = if form.window_opacity >= 100 {
+        "Shows once opacity is below 100%"
+    } else {
+        "Blurs what's behind the window"
+    };
+    let slider_with_value = |s: iced::widget::Slider<'a, u8, Message>, value: String| {
+        row![]
+            .spacing(space::S3)
+            .align_y(Alignment::Center)
+            .push(s.width(Length::Fill))
+            .push(
+                container(text(value).size(type_scale::SM).color(t::text_secondary()))
+                    .width(Length::Fixed(40.0))
+                    .align_right(Length::Fixed(40.0)),
+            )
+    };
+    vec![
+        setting_row("Theme", None, picker(t::choices(), form.theme, Message::SettingsThemeChanged)),
+        setting_row(
+            "Font",
+            Some("Applies after restart".into()),
+            picker(fonts::choices(), form.font, Message::SettingsFontChanged),
+        ),
+        setting_row(
+            "Sidebar side",
+            None,
+            picker(
+                crate::window_arrangement::SidebarSide::ALL.to_vec(),
+                form.sidebar_side,
+                Message::SettingsSidebarSideChanged,
+            ),
+        ),
+        setting_row(
+            "Window opacity",
+            None,
+            slider_with_value(
+                slider(t::MIN_WINDOW_OPACITY..=100, form.window_opacity, Message::SettingsWindowOpacityChanged)
+                    .on_release(Message::SettingsWindowEffectsReleased),
+                format!("{}%", form.window_opacity),
+            ),
+        ),
+        setting_row(
+            "Background blur",
+            Some(blur_hint.into()),
+            slider_with_value(
+                slider(0..=window_effects::MAX_BLUR_RADIUS, form.window_blur, Message::SettingsWindowBlurChanged)
+                    .on_release(Message::SettingsWindowEffectsReleased),
+                blur_value,
+            ),
+        ),
+    ]
+}
 
-    let modal = container(form_content)
-        .padding(28)
-        .style(|_theme: &Theme| container::Style {
-            background: Some(iced::Background::Color(t::bg_modal())),
-            border: Border {
-                color: t::border(),
-                width: 1.0,
-                radius: 8.0.into(),
-            },
-            ..Default::default()
-        });
+fn terminal_rows<'a>(form: &'a SettingsFormState) -> Vec<Element<'a, Message>> {
+    vec![
+        setting_row(
+            "Font",
+            None,
+            picker(fonts::terminal_choices(), form.terminal_font, Message::SettingsTerminalFontChanged),
+        ),
+        setting_row(
+            "Font size",
+            None,
+            picker(fonts::TERMINAL_SIZES.to_vec(), form.terminal_size, Message::SettingsTerminalSizeChanged),
+        ),
+    ]
+}
 
-    crate::views::util::modal_backdrop(modal)
-        .into()
+fn notification_rows<'a>(form: &'a SettingsFormState) -> Vec<Element<'a, Message>> {
+    vec![toggle_row(
+        "Native notifications",
+        "Show macOS notifications while the window is unfocused",
+        form.native_notifications,
+        Message::SettingsNativeNotificationsToggled,
+    )]
 }
 
 /// What Settings → Updates shows, read from the updater state.
@@ -289,70 +464,63 @@ fn last_check_label(last: Option<chrono::DateTime<chrono::Utc>>) -> String {
     }
 }
 
-/// Settings → Updates: the installed version, when the last check ran, and the
-/// last failure (so a quiet one can be found).
-fn updates_section<'a>(
+/// Settings → Updates: the installed version, when the last check ran, the
+/// check itself, and the last failure (so a quiet one can be found).
+fn updates_rows<'a>(
     updates: &UpdatesInfo,
     note: Option<&str>,
     ctx: &crate::views::body::BodyCtx<'a>,
-) -> Element<'a, Message> {
-    let line = |name: &'static str, value: String| {
-        row![]
-            .push(text(name).size(12).color(t::text_secondary()))
-            .push(iced::widget::space::horizontal().width(Length::Fill))
-            .push(text(value).size(12).color(t::text_muted()))
+) -> Vec<Element<'a, Message>> {
+    let status: Element<'a, Message> = match status_text(&updates.view.status) {
+        Some((s, is_error)) => text(s)
+            .size(type_scale::XS)
+            .color(if is_error { t::danger() } else { t::text_muted() })
+            .into(),
+        None => Space::new().into(),
     };
-    let mut col = column![]
-        .spacing(6)
-        .push(text("Updates").size(12).color(t::text_secondary()))
-        .push(line("Installed version", updates.installed.to_string()))
-        .push(line("Last checked", last_check_label(updates.view.last_checked)))
-        .push(
-            checkbox(updates.auto_check).label("Check for updates automatically")
-                .on_toggle(Message::UpdateAutoCheckToggled)
-                .size(16)
-                .text_size(12),
-        )
-        .push(
-            row![]
-                .spacing(10)
-                .align_y(iced::Alignment::Center)
-                .push(
-                    button(text("Check for updates").size(13))
-                        .on_press_maybe((!updates.busy).then_some(Message::UpdateCheckClicked))
-                        .padding([6, 14])
-                        .style(button::secondary),
-                )
-                .push(match status_text(&updates.view.status) {
-                    Some((s, is_error)) => text(s).size(12).color(if is_error {
-                        t::danger()
-                    } else {
-                        t::text_muted()
-                    }),
-                    None => text("").size(12),
-                }),
-        );
+    let mut rows = vec![
+        value_row("Installed version", updates.installed.to_string()),
+        value_row("Last checked", last_check_label(updates.view.last_checked)),
+        toggle_row(
+            "Automatic checks",
+            "Check for updates in the background",
+            updates.auto_check,
+            Message::UpdateAutoCheckToggled,
+        ),
+        row![]
+            .spacing(space::S3)
+            .align_y(Alignment::Center)
+            .push(container(status).width(Length::Fill))
+            .push(secondary_button(
+                "Check for updates".into(),
+                (!updates.busy).then_some(Message::UpdateCheckClicked),
+            ))
+            .into(),
+    ];
     if let Some(ready) = &updates.view.ready {
-        col = col.push(ready_update(ready, ctx));
+        rows.push(ready_update(ready, ctx));
     }
     if let Some(offer) = &updates.view.dmg_update {
-        col = col.push(dmg_offer(offer));
+        rows.push(dmg_offer(offer));
     }
+    let mut notes = column![].spacing(space::S1);
+    let mut any_note = false;
     if let Some(note) = note {
-        col = col.push(text(note.to_string()).size(11).color(t::text_muted()));
+        notes = notes.push(text(note.to_string()).size(type_scale::XS).color(t::text_muted()));
+        any_note = true;
     }
     if let Some(f) = &updates.view.last_failure {
-        col = col.push(
-            text(format!(
-                "Last failure ({}): {}",
-                last_check_label(Some(f.at)),
-                f.message
-            ))
-            .size(11)
-            .color(t::danger()),
+        notes = notes.push(
+            text(format!("Last failure ({}): {}", last_check_label(Some(f.at)), f.message))
+                .size(type_scale::XS)
+                .color(t::danger()),
         );
+        any_note = true;
     }
-    col.into()
+    if any_note {
+        rows.push(notes.into());
+    }
+    rows
 }
 
 /// A ready Update: its Release notes and Restart now, as in the popover.
@@ -364,16 +532,11 @@ fn ready_update<'a>(
         .spacing(6)
         .push(
             text(format!("JAIT {} is ready", ready.version))
-                .size(12)
-                .color(t::text_secondary()),
+                .size(type_scale::SM)
+                .color(t::text_body()),
         )
         .push(crate::views::update_chip::notes_section(&ready.notes, ctx))
-        .push(
-            button(text("Restart now").size(13))
-                .on_press(Message::RestartNowClicked)
-                .padding([6, 14])
-                .style(button::primary),
-        )
+        .push(primary_button("Restart now", Message::RestartNowClicked))
         .into()
 }
 
@@ -383,8 +546,8 @@ fn dmg_offer<'a>(offer: &crate::updater::machine::DmgUpdate) -> Element<'a, Mess
     use crate::updater::manifest::ReleaseNotes;
     let mut col = column![].spacing(4).push(
         text(format!("JAIT {} is available but can't install itself here.", offer.version))
-            .size(12)
-            .color(t::text_secondary()),
+            .size(type_scale::SM)
+            .color(t::text_body()),
     );
     if let ReleaseNotes::Available(entries) = &offer.notes {
         for e in entries {
@@ -396,54 +559,10 @@ fn dmg_offer<'a>(offer: &crate::updater::machine::DmgUpdate) -> Element<'a, Mess
         }
     }
     col.push(
-        button(text(format!("Download JAIT {}", offer.version)).size(13))
-            .on_press(Message::UpdateDmgClicked)
-            .padding([6, 14])
-            .style(button::primary),
+        form_page::submit_button(&format!("Download JAIT {}", offer.version), Message::UpdateDmgClicked)
+            .padding(CONTROL_PADDING),
     )
     .into()
-}
-
-/// Window opacity and blur sliders; both apply live and save on release.
-fn window_section<'a>(form: &'a SettingsFormState) -> Element<'a, Message> {
-    let label = |name: &'static str, value: String| {
-        row![]
-            .push(text(name).size(12).color(t::text_secondary()))
-            .push(iced::widget::space::horizontal().width(Length::Fill))
-            .push(text(value).size(12).color(t::text_muted()))
-    };
-    let blur_value = if form.window_blur == 0 {
-        "Off".to_string()
-    } else {
-        form.window_blur.to_string()
-    };
-    let blur_hint = if form.window_opacity >= 100 {
-        "Blur shows once the window is below 100% opacity"
-    } else {
-        "Blurs what's behind the window"
-    };
-    column![]
-        .spacing(6)
-        .push(label("Window opacity", format!("{}%", form.window_opacity)))
-        .push(
-            slider(
-                t::MIN_WINDOW_OPACITY..=100,
-                form.window_opacity,
-                Message::SettingsWindowOpacityChanged,
-            )
-            .on_release(Message::SettingsWindowEffectsReleased),
-        )
-        .push(label("Background blur", blur_value))
-        .push(
-            slider(
-                0..=window_effects::MAX_BLUR_RADIUS,
-                form.window_blur,
-                Message::SettingsWindowBlurChanged,
-            )
-            .on_release(Message::SettingsWindowEffectsReleased),
-        )
-        .push(text(blur_hint).size(11).color(t::text_muted()))
-        .into()
 }
 
 #[cfg(test)]

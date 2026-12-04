@@ -54,13 +54,15 @@ pub enum TabKey {
     Inbox,
     /// A Dashboard, by local id.
     Dashboard(String),
+    /// The Settings page.
+    Settings,
 }
 
 impl TabKey {
     /// A cross-team page (My Issues, Inbox, a Dashboard). Issues opened from
     /// one stay in that Tab.
     pub fn is_cross_team(&self) -> bool {
-        matches!(self, TabKey::MyIssues | TabKey::Inbox | TabKey::Dashboard(_))
+        matches!(self, TabKey::MyIssues | TabKey::Inbox | TabKey::Dashboard(_) | TabKey::Settings)
     }
 }
 

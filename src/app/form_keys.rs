@@ -16,7 +16,15 @@ impl App {
             Modal::IssueForm if self.issue_form.is_some() => Some(issue_form::tab_order()),
             Modal::ProjectForm if self.project_form.is_some() => Some(projects::tab_order()),
             Modal::RecurringForm => self.recurring_form.as_ref().map(recurring_issue_form::tab_order),
-            Modal::Settings => Some(crate::views::settings::TAB_ORDER.iter().map(|k| Stop::field(*k)).collect()),
+            // The Settings page is a Tab, not a modal: its fields while it shows.
+            Modal::None
+                if self.view == super::View::Settings
+                    && self.settings_form.as_ref().is_some_and(|f| {
+                        f.section == crate::views::settings::SettingsSection::Connection
+                    }) =>
+            {
+                Some(crate::views::settings::TAB_ORDER.iter().map(|k| Stop::field(*k)).collect())
+            }
             Modal::NewDashboard | Modal::EditDashboard => {
                 Some(fields(&[super::DASHBOARD_NAME_KEY, super::DASHBOARD_DESCRIPTION_KEY]))
             }
