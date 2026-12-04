@@ -1,5 +1,12 @@
-<!-- last-sha: c4991aa2ccf9bf150a3aafdb46a91981faca72db -->
+<!-- last-sha: 15fd0a6598e27458051e5016474e97fbed9895b9 -->
 # What's new
+
+## 0.20.0 · 2026-12-03
+- **Put the terminal panel on any side.** The terminal panel can now dock on the left as well as the bottom or right. Drag its grip to another edge of the window, or pick a Dock row in the panel's menu or in Cmd+K. While it's docked on a side, an issue's or project's Properties move into the page so everything still fits.
+- **Drag terminals between panes.** Drag a terminal's chip onto a pane to swap it in or show it there, or drop it on a pane's edge to split that pane. Spots where a drop won't work, like a fifth pane, turn red and say why. Press Esc to cancel a drag. When every pane is in use, a new terminal takes the focused pane and the one it replaces goes back to the strip, and closing or moving a terminal out closes its empty pane.
+- **Terminal commands in Cmd+K.** The command palette now has Split Terminal and Unsplit commands, and typing "Show" followed by a terminal's name puts that terminal in the focused pane.
+- **Sidebar on the right.** A new setting moves the sidebar to the right side of the window, or type "Move sidebar" in Cmd+K. When it's collapsed there, a button at the right end of the tab bar brings it back.
+- **Tidier project pages.** Links and spacing on a project's page now match an issue's page.
 
 ## 0.19.2 · 2026-12-03
 - **A more native look.** The page now sits in a rounded panel on the window background, and the terminal panel and its panes get panels of their own, the way macOS apps look. The title bar is taller with the window buttons moved in from the corner, and the sidebar and bottom bar sit straight on the window background. Scrollbars stay hidden until you point at something that scrolls.
