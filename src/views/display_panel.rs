@@ -1,7 +1,7 @@
 //! Display-options dropdown and filter panel, opened from the header. Both are
-//! rendered as popovers anchored under the header's right edge (see `popover`).
+//! drawn as dropdowns under their own header buttons (see `header::view`).
 
-use iced::widget::{button, column, container, mouse_area, row, Column};
+use iced::widget::{button, column, container, row, Column};
 use crate::views::{checkbox, text};
 use iced::{Alignment, Border, Element, Length, Theme};
 
@@ -13,29 +13,7 @@ use crate::display::{
 };
 use crate::theme as t;
 
-const PANEL_WIDTH: f32 = 340.0;
-/// Header strip height, so the popover sits just beneath it.
-const HEADER_OFFSET: f32 = 44.0;
-
-/// Anchor `panel` under the header, right-aligned, over a transparent backdrop
-/// that closes it on outside click. iced 0.13 has no popover widget, so this is
-/// a `stack!` layer like the modals.
-pub fn popover<'a>(panel: Element<'a, Message>) -> Element<'a, Message> {
-    // Swallow clicks on the panel itself so they don't reach the backdrop.
-    let panel = mouse_area(panel).on_press(Message::Noop);
-    let anchored = container(panel)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::End)
-        .align_y(Alignment::Start)
-        .padding(iced::Padding {
-            top: HEADER_OFFSET,
-            right: 16.0,
-            bottom: 0.0,
-            left: 0.0,
-        });
-    mouse_area(anchored).on_press(Message::CloseModal).into()
-}
+pub const PANEL_WIDTH: f32 = 340.0;
 
 fn panel_style(_theme: &Theme) -> container::Style {
     container::Style {

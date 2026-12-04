@@ -7,6 +7,14 @@ use crate::app::Message;
 use crate::db::models::Project;
 use crate::fonts;
 use crate::theme as t;
+use crate::views::display_panel::PANEL_WIDTH as POPOVER_WIDTH;
+use crate::views::dropdown::dropdown;
+
+/// The open Display or Filter panel, drawn under its header button.
+pub enum HeaderPopover<'a> {
+    Display(Element<'a, Message>),
+    Filter(Element<'a, Message>),
+}
 
 /// The search box's undo key (the dashboard's search box shares it).
 pub const SEARCH_KEY: &str = "header-search";
@@ -179,6 +187,7 @@ pub fn dashboard_bar<'a>(
 /// prompt button). There is no Back button: parent crumbs navigate.
 #[allow(clippy::too_many_arguments)]
 pub fn view<'a>(
+    popover: Option<HeaderPopover<'a>>,
     crumbs: Vec<Crumb>,
     show_controls: bool,
     query: &'a str,
@@ -232,13 +241,12 @@ pub fn view<'a>(
         .padding([5, 12])
         .style(move |theme: &Theme, status| {
             let mut style = button::secondary(theme, status);
+            // Active filters: a filled accent button, with the theme's
+            // contrast-checked text on it. Accent text on the grey secondary
+            // fill was unreadable in several themes.
             if filter_count > 0 {
-                style.text_color = t::accent();
-                style.border = Border {
-                    color: t::accent(),
-                    width: 1.0,
-                    radius: 4.0.into(),
-                };
+                style.background = Some(iced::Background::Color(t::accent_fill(status)));
+                style.text_color = t::on_accent(status);
             }
             style.border.radius = t::radius::SM.into();
             style
@@ -283,6 +291,16 @@ pub fn view<'a>(
     if let Some(msg) = new_action {
         new_button = new_button.on_press(msg);
     }
+
+    // Each button's popover opens right under it (JRST-617). Escape is left to
+    // the app's key handler, which closes any open modal.
+    let (display_menu, filter_menu) = match popover {
+        Some(HeaderPopover::Display(panel)) => (Some(panel), None),
+        Some(HeaderPopover::Filter(panel)) => (None, Some(panel)),
+        None => (None, None),
+    };
+    let display = dropdown(display, display_menu, POPOVER_WIDTH, Message::CloseModal).keyboard_escape();
+    let filter = dropdown(filter, filter_menu, POPOVER_WIDTH, Message::CloseModal).keyboard_escape();
 
     // Always as tall as the "+ New" button, the tallest control, so the bar
     // keeps its height on pages that hide the controls (issue/project detail).

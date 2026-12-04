@@ -7111,8 +7111,13 @@ impl App {
             Message::FocusSearch => {
                 return iced::widget::operation::focus(header::search_input_id());
             }
-            Message::OpenDisplayOptions => self.modal = Modal::DisplayOptions,
-            Message::OpenFilterPanel => self.modal = Modal::FilterPanel,
+            // The buttons toggle their popover, like a native menu button.
+            Message::OpenDisplayOptions => {
+                self.modal = if matches!(self.modal, Modal::DisplayOptions) { Modal::None } else { Modal::DisplayOptions }
+            }
+            Message::OpenFilterPanel => {
+                self.modal = if matches!(self.modal, Modal::FilterPanel) { Modal::None } else { Modal::FilterPanel }
+            }
             Message::Noop => {}
             Message::SetViewMode(m) => {
                 self.board_display_mut().view_mode = m;
@@ -9285,7 +9290,31 @@ impl App {
                 }),
             )
         } else {
+            // The Display / Filter popovers open under their own buttons
+            // (JRST-617), wherever the header sits in the arrangement.
+            let popover = match self.modal {
+                Modal::DisplayOptions => Some(header::HeaderPopover::Display(display_panel::display_view(
+                    self.board_display(),
+                    self.save_view_block_reason(),
+                ))),
+                Modal::FilterPanel => Some(header::HeaderPopover::Filter(display_panel::filter_view(
+                    self.board_filters(),
+                    search,
+                    display_panel::FilterData {
+                        lanes: &self.lanes,
+                        members: &self.members,
+                        labels: &self.labels,
+                        projects: &self.projects,
+                        cross_team: self.view == View::MyIssues,
+                        scoped_to_project: matches!(self.view, View::ProjectDetail(_)),
+                        // Rails can't store "unassigned" in a Saved view.
+                        offer_unassigned: self.open_view.is_none(),
+                    },
+                ))),
+                _ => None,
+            };
             header::view(
+            popover,
             self.breadcrumb(),
             !matches!(
                 self.view,
@@ -9621,7 +9650,7 @@ impl App {
         // An open create/edit form takes the page, as on the web (JRST-454).
         let (header, main_pane) = match self.form_page_view() {
             Some((crumbs, page)) => (
-                header::view(crumbs, false, "", false, None, None, None, None),
+                header::view(None, crumbs, false, "", false, None, None, None, None),
                 page,
             ),
             None => (header, main_pane),
@@ -9759,27 +9788,8 @@ impl App {
 
         // Overlay modals
         let modal_layer: Option<Element<'_, Message>> = match &self.modal {
-            Modal::DisplayOptions => {
-                let panel = display_panel::display_view(self.board_display(), self.save_view_block_reason());
-                modal_layer(display_panel::popover(panel)).into()
-            }
-            Modal::FilterPanel => {
-                let panel = display_panel::filter_view(
-                    self.board_filters(),
-                    search,
-                    display_panel::FilterData {
-                        lanes: &self.lanes,
-                        members: &self.members,
-                        labels: &self.labels,
-                        projects: &self.projects,
-                        cross_team: self.view == View::MyIssues,
-                        scoped_to_project: matches!(self.view, View::ProjectDetail(_)),
-                        // Rails can't store "unassigned" in a Saved view.
-                        offer_unassigned: self.open_view.is_none(),
-                    },
-                );
-                modal_layer(display_panel::popover(panel)).into()
-            }
+            // Dropdowns under the header's buttons (see `header::view`).
+            Modal::DisplayOptions | Modal::FilterPanel => None,
             // Full pages in the main pane (see `form_page_view`), not overlays.
             Modal::IssueForm | Modal::ProjectForm | Modal::RecurringForm => None,
             Modal::Labels => {
