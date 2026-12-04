@@ -505,6 +505,8 @@ pub enum Message {
     SetCompletedFilter(display::CompletedFilter),
     ToggleShowSubIssues,
     ToggleShowEmptyGroups,
+    /// Display panel: show or hide the status column with this key.
+    ToggleLaneColumn(String),
     ToggleShowEmptyRows,
     ToggleShowDependencies,
     ToggleCardProperty(CardProperty),
@@ -2640,14 +2642,8 @@ impl App {
     /// Board columns for the current display options, filters and search.
     /// Focus indices (`focused_lane`/`focused_issue`) index into these.
     fn board_columns(&self) -> Vec<display::Column<'_>> {
-        self.board_layout().0
-    }
-
-    /// `board_columns` plus the empty columns left off the board (Rails'
-    /// "Hidden columns" list; always empty on a dashboard).
-    fn board_layout(&self) -> (Vec<display::Column<'_>>, Vec<display::HiddenColumn>) {
         if matches!(self.view, View::Dashboard(_)) {
-            let columns = self
+            return self
                 .dashboard_evaluation()
                 .groups
                 .into_iter()
@@ -2658,10 +2654,26 @@ impl App {
                     sections: Vec::new(),
                 })
                 .collect();
-            return (columns, Vec::new());
         }
+        let data = self.board_data();
+        let needle = crate::search_match::needle(self.active_search());
+        if self.view == View::MyIssues {
+            let ids = display::my_member_ids(&self.members, self.config.current_user_remote_id);
+            let filters = display::my_issues_filters(self.board_filters(), &ids, &self.lanes);
+            return display::build_board(&data, self.board_display(), &filters, &needle);
+        }
+        display::build_board(&data, self.board_display(), self.board_filters(), &needle)
+    }
+
+    /// The lanes the Display panel lists for show/hide (JRST-617).
+    fn lane_choices(&self) -> Vec<display::LaneChoice> {
+        display::lane_choices(&self.board_data(), self.board_display())
+    }
+
+    /// The board's lookup data; My Issues merges same-named lanes.
+    fn board_data(&self) -> display::Data<'_> {
         let my = self.view == View::MyIssues;
-        let data = display::Data {
+        display::Data {
             team: if my { None } else { self.selected_team() },
             teams: &self.teams,
             merge_lanes_by_name: my,
@@ -2671,14 +2683,7 @@ impl App {
             projects: &self.projects,
             labels: &self.labels,
             issue_labels: &self.issue_labels,
-        };
-        let needle = crate::search_match::needle(self.active_search());
-        if my {
-            let ids = display::my_member_ids(&self.members, self.config.current_user_remote_id);
-            let filters = display::my_issues_filters(self.board_filters(), &ids, &self.lanes);
-            return display::build_board(&data, self.board_display(), &filters, &needle);
         }
-        display::build_board(&data, self.board_display(), self.board_filters(), &needle)
     }
 
     /// Point the focus at `issue_id`'s card if it is on the board. Columns
@@ -7239,6 +7244,11 @@ impl App {
                 d.show_empty_groups = !d.show_empty_groups;
                 self.persist_display();
             }
+            Message::ToggleLaneColumn(key) => {
+                self.board_display_mut().toggle_lane(&key);
+                self.persist_display();
+                self.clamp_focus();
+            }
             Message::ToggleShowEmptyRows => {
                 let d = self.board_display_mut();
                 d.show_empty_rows = !d.show_empty_rows;
@@ -9295,6 +9305,7 @@ impl App {
             let popover = match self.modal {
                 Modal::DisplayOptions => Some(header::HeaderPopover::Display(display_panel::display_view(
                     self.board_display(),
+                    self.lane_choices(),
                     self.save_view_block_reason(),
                 ))),
                 Modal::FilterPanel => Some(header::HeaderPopover::Filter(display_panel::filter_view(
@@ -9334,10 +9345,10 @@ impl App {
             )
         };
 
-        let (columns, hidden_columns) = if matches!(self.view, View::Board | View::MyIssues) {
-            self.board_layout()
+        let columns = if matches!(self.view, View::Board | View::MyIssues) {
+            self.board_columns()
         } else {
-            (Vec::new(), Vec::new())
+            Vec::new()
         };
 
         let my_empty = if self.view == View::MyIssues {
@@ -9404,7 +9415,6 @@ impl App {
                     deps: dep_lines,
                 },
                 &self.swimlane_collapsed(&columns),
-                &hidden_columns,
                 self.focused_lane,
                 self.focused_issue,
                 );

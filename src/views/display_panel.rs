@@ -8,7 +8,7 @@ use iced::{Alignment, Border, Element, Length, Theme};
 use crate::app::Message;
 use crate::db::models::{Label, Lane, Member, Project};
 use crate::display::{
-    merged_status_options, CardProperty, CompletedFilter, DisplayOptions, FilterField, Filters, GroupBy, OrderBy,
+    merged_status_options, CardProperty, LaneChoice, CompletedFilter, DisplayOptions, FilterField, Filters, GroupBy, OrderBy,
     SubGroup, ViewMode, PRIORITY_TITLES,
 };
 use crate::theme as t;
@@ -73,9 +73,12 @@ fn chips<'a, T: Copy + PartialEq + 'a>(
 }
 
 /// The "Display" dropdown: columns / rows / order / completed / properties.
-/// `save_blocked` is the reason "Save view…" is unavailable, if it is.
+/// `lanes` are the status columns, listed for show/hide while grouped by
+/// status (JRST-617). `save_blocked` is the reason "Save view…" is
+/// unavailable, if it is.
 pub fn display_view<'a>(
     opts: &'a DisplayOptions,
+    lanes: Vec<LaneChoice>,
     save_blocked: Option<&'static str>,
 ) -> Element<'a, Message> {
     let mut props: Column<'a, Message> = column![].spacing(4);
@@ -87,6 +90,24 @@ pub fn display_view<'a>(
                 .text_size(12),
         );
     }
+
+    // Grouped by status, the lane list decides which columns show, empty or
+    // not, so "Show empty columns" has nothing to do there.
+    let by_status = opts.group_by == GroupBy::Status;
+    let lane_list = by_status.then(|| {
+        let mut list: Column<'a, Message> = column![].spacing(4);
+        for lane in lanes {
+            let key = lane.key;
+            list = list.push(
+                checkbox(lane.shown)
+                    .label(lane.title)
+                    .on_toggle(move |_| Message::ToggleLaneColumn(key.clone()))
+                    .size(14)
+                    .text_size(12),
+            );
+        }
+        list
+    });
 
     let board = opts.view_mode == ViewMode::Board;
     let body = column![]
@@ -108,6 +129,8 @@ pub fn display_view<'a>(
             Message::SetGroupBy,
             |_| false,
         ))
+        .push(lane_list.is_some().then(|| heading(if board { "VISIBLE COLUMNS" } else { "VISIBLE GROUPS" })))
+        .push(lane_list)
         .push(board.then(|| heading("ROWS")))
         .push(board.then(|| {
             chips(
@@ -126,7 +149,14 @@ pub fn display_view<'a>(
         ))
         .push(heading("COMPLETED ISSUES"))
         .push(chips(
-            &CompletedFilter::ALL,
+            // Grouped by status, hiding the done lanes replaces "Hide". It
+            // stays while it is the current choice (an older config or a
+            // Saved view), so the active setting is never invisible.
+            if by_status && opts.completed_filter() != CompletedFilter::Hide {
+                &CompletedFilter::WINDOWS
+            } else {
+                &CompletedFilter::ALL
+            },
             opts.completed_filter(),
             Message::SetCompletedFilter,
             |_| false,
@@ -139,12 +169,12 @@ pub fn display_view<'a>(
                 .text_size(12),
         )
         .push(heading("BOARD OPTIONS"))
-        .push(
+        .push((!by_status).then(|| {
             checkbox(opts.show_empty_groups).label("Show empty columns")
                 .on_toggle(|_| Message::ToggleShowEmptyGroups)
                 .size(14)
-                .text_size(12),
-        )
+                .text_size(12)
+        }))
         .push(
             checkbox(opts.show_empty_rows).label("Show empty rows")
                 .on_toggle(|_| Message::ToggleShowEmptyRows)

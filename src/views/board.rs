@@ -19,46 +19,6 @@ use crate::views::labels as labels_view;
 use crate::views::lane_icon;
 use crate::views::util;
 
-/// Width of the "Hidden columns" list (Rails' `w-64`).
-const HIDDEN_COLUMNS_W: f32 = 256.0;
-
-/// Rails' "Hidden columns" strip: a left-ruled list of the empty columns the
-/// board left off (`_board_view.html.erb`).
-fn hidden_columns<'a>(hidden: &[display::HiddenColumn]) -> Element<'a, Message> {
-    let mut list: Column<'a, Message> = column![].spacing(space::S2);
-    for h in hidden {
-        list = list.push(
-            row![]
-                .spacing(space::S2)
-                .align_y(iced::Alignment::Center)
-                .push(h.lane_icon.map(lane_icon::view))
-                .push(text(h.title.clone()).size(type_scale::SM).color(t::text_muted())),
-        );
-    }
-    let body = column![]
-        .spacing(space::S3)
-        .push(
-            text("Hidden columns")
-                .size(type_scale::SM)
-                .color(t::text_muted()),
-        )
-        .push(crate::views::scrollbar::scrollable(list).height(Length::Fill));
-    row![
-        iced::widget::rule::vertical(1).style(|_theme: &Theme| iced::widget::rule::Style {
-            color: t::border(),
-            radius: 0.0.into(),
-            fill_mode: iced::widget::rule::FillMode::Full,
-            snap: true,
-        }),
-        container(body)
-            .padding(iced::Padding::ZERO.top(space::S2_5).left(space::S3).right(space::S3))
-            .width(Length::Fixed(HIDDEN_COLUMNS_W))
-            .height(Length::Fill),
-    ]
-    .height(Length::Fill)
-    .into()
-}
-
 /// Lookup data cards need for their optional properties.
 pub struct CardData<'a> {
     /// Each card's identifier uses its own team (cross-team views mix teams).
@@ -89,11 +49,10 @@ pub fn view<'a>(
     columns: &[BoardColumn<'a>],
     data: CardData<'a>,
     row_collapsed: &[bool],
-    hidden: &[display::HiddenColumn],
     focused_lane: usize,
     focused_issue: usize,
 ) -> Element<'a, Message> {
-    if columns.is_empty() && hidden.is_empty() {
+    if columns.is_empty() {
         let msg = if data.lanes.is_empty() {
             "No lanes — select a team"
         } else {
@@ -148,11 +107,11 @@ pub fn view<'a>(
 
     let rows = display::board_rows(columns);
     let board: Element<'a, Message> = if rows.is_empty() {
-        lanes_board(columns, header_row, hidden, &data, slot_w, focused_lane, focused_issue)
+        lanes_board(columns, header_row, &data, slot_w, focused_lane, focused_issue)
     } else {
         let body =
             swimlane_body(columns, &rows, row_collapsed, &data, slot_w, focused_lane, focused_issue);
-        swimlane_board(columns.len(), header_row, body, hidden)
+        swimlane_board(columns.len(), header_row, body)
     };
     // Near-straight wheel strokes stay on their axis, so a vertical swipe
     // doesn't drift the board sideways; diagonals still move both ways.
@@ -191,7 +150,6 @@ pub fn view<'a>(
 fn lanes_board<'a>(
     columns: &[BoardColumn<'a>],
     header_row: Row<'a, Message>,
-    hidden: &[display::HiddenColumn],
     data: &CardData<'a>,
     slot_w: f32,
     focused_lane: usize,
@@ -204,13 +162,7 @@ fn lanes_board<'a>(
         .padding(iced::Padding::ZERO.left(scroll::BOARD_PAD_X))
         .width(Length::Fixed(scroll::board_content_width(columns.len())))
         .height(Length::Fill);
-    // Empty columns hidden by Display > "Show empty columns" off, listed after
-    // the board as Rails does, so empty lanes don't just vanish.
-    let board: Element<'a, Message> = if hidden.is_empty() {
-        board.into()
-    } else {
-        row![board, hidden_columns(hidden)].height(Length::Fill).into()
-    };
+    let board: Element<'a, Message> = board.into();
 
     // Built horizontal from the start: `scrollable()` validates as vertical, which
     // rejects this `Fill`-height content before `.direction()` could apply.
@@ -231,12 +183,11 @@ fn lanes_board<'a>(
 /// fills the visible board, so its vertical scrollbar sits at the board's
 /// visible right edge rather than past the last column. The column headers
 /// ride in a bar-less strip above it that `Message::SwimlanesScrolled` keeps
-/// at the body's sideways offset. Hidden columns stay pinned to the right.
+/// at the body's sideways offset.
 fn swimlane_board<'a>(
     column_count: usize,
     header_row: Row<'a, Message>,
     body: Column<'a, Message>,
-    hidden: &[display::HiddenColumn],
 ) -> Element<'a, Message> {
     let content_w = Length::Fixed(scroll::board_content_width(column_count));
     let pad = iced::Padding::ZERO.left(scroll::BOARD_PAD_X);
@@ -261,12 +212,7 @@ fn swimlane_board<'a>(
     );
     let body = scroll::track_swimlanes(body).width(Length::Fill).height(Length::Fill);
 
-    let board = column![headers, body].width(Length::Fill).height(Length::Fill);
-    if hidden.is_empty() {
-        board.into()
-    } else {
-        row![board, hidden_columns(hidden)].height(Length::Fill).into()
-    }
+    column![headers, body].width(Length::Fill).height(Length::Fill).into()
 }
 
 /// Columns side by side, each scrolling on its own (no sub-group).

@@ -125,6 +125,15 @@ impl CompletedFilter {
         (CompletedFilter::All, "All"),
     ];
 
+    /// `ALL` without "Hide", for boards grouped by status: unchecking the
+    /// done lanes in Display does that there (JRST-617).
+    pub const WINDOWS: [(CompletedFilter, &'static str); 4] = [
+        (CompletedFilter::PastDay, "Past day"),
+        (CompletedFilter::PastWeek, "Past week"),
+        (CompletedFilter::PastMonth, "Past month"),
+        (CompletedFilter::All, "All"),
+    ];
+
     fn window(self) -> Option<chrono::Duration> {
         match self {
             CompletedFilter::PastDay => Some(chrono::Duration::days(1)),
@@ -212,9 +221,8 @@ pub struct DisplayOptions {
     /// Whether issues with a parent are listed (off = top-level issues only).
     #[serde(default = "default_true")]
     pub show_sub_issues: bool,
-    /// Whether every bucket is shown even when empty. Status and priority
-    /// grouping always keep their empty buckets (so lanes stay visible);
-    /// this extends that to the other group-by axes.
+    /// Whether every bucket is shown even when empty. Status grouping
+    /// ignores it: there `hidden_lanes` alone decides (JRST-617).
     #[serde(default)]
     pub show_empty_groups: bool,
     /// Board sub-group rows: whether rows with no issues in any column are
@@ -226,6 +234,12 @@ pub struct DisplayOptions {
     pub show_dependencies: bool,
     #[serde(default = "default_properties")]
     pub properties: Vec<CardProperty>,
+    /// Lanes taken off the board when grouped by status (JRST-617), by
+    /// column key: the lane id, or the lowercased lane name in cross-team
+    /// views that merge same-named lanes. Local only; Saved views don't
+    /// carry it.
+    #[serde(default)]
+    pub hidden_lanes: Vec<String>,
 }
 
 fn default_group_by() -> GroupBy {
@@ -262,6 +276,7 @@ impl Default for DisplayOptions {
             show_empty_rows: false,
             show_dependencies: false,
             properties: default_properties(),
+            hidden_lanes: Vec::new(),
         }
     }
 }
@@ -283,6 +298,16 @@ impl DisplayOptions {
             ],
             ..DisplayOptions::default()
         })
+    }
+
+    /// Show or hide the status column with this key.
+    pub fn toggle_lane(&mut self, key: &str) {
+        match self.hidden_lanes.iter().position(|k| k == key) {
+            Some(i) => {
+                self.hidden_lanes.remove(i);
+            }
+            None => self.hidden_lanes.push(key.to_string()),
+        }
     }
 
     pub fn shows(&self, p: CardProperty) -> bool {
@@ -669,12 +694,28 @@ pub struct Column<'a> {
     pub sections: Vec<Section>,
 }
 
-/// A column left off the board because it has no issues (Rails' "Hidden
-/// columns" list). The "No X" bucket is never listed, as in Rails.
+/// One lane in the Display panel's show/hide list (JRST-617).
 #[derive(Debug, Clone, PartialEq)]
-pub struct HiddenColumn {
+pub struct LaneChoice {
+    /// The key `DisplayOptions::hidden_lanes` stores.
+    pub key: String,
     pub title: String,
     pub lane_icon: Option<LaneIcon>,
+    pub shown: bool,
+}
+
+/// Every status column the board can show, in board order, with whether
+/// `opts` shows it.
+pub fn lane_choices(data: &Data<'_>, opts: &DisplayOptions) -> Vec<LaneChoice> {
+    buckets(Axis::Status, data, &[])
+        .into_iter()
+        .map(|bk| LaneChoice {
+            shown: !opts.hidden_lanes.contains(&bk.key),
+            key: bk.key,
+            title: bk.title,
+            lane_icon: bk.lane_icon,
+        })
+        .collect()
 }
 
 /// Everything `build_columns` reads, borrowed from `App`.
@@ -945,20 +986,20 @@ pub fn build_columns<'a>(
     filters: &Filters,
     needle: &str,
 ) -> Vec<Column<'a>> {
-    build_board(data, opts, filters, needle).0
+    build_board(data, opts, filters, needle)
 }
 
-/// The board columns plus the empty ones left off it. As in Rails, every
-/// group-by axis (status and priority included) drops its empty buckets
-/// unless "Show empty columns" is on; the dropped ones come back as
-/// [`HiddenColumn`]s. Board sub-group rows likewise drop rows with no issues
-/// in any column unless "Show empty rows" is on.
+/// The board columns. Grouped by status, the lanes not in
+/// `opts.hidden_lanes` show, empty or not (JRST-617). Every other group-by
+/// axis drops its empty buckets unless "Show empty columns" is on. Board
+/// sub-group rows likewise drop rows with no issues in any column unless
+/// "Show empty rows" is on.
 pub fn build_board<'a>(
     data: &Data<'a>,
     opts: &DisplayOptions,
     filters: &Filters,
     needle: &str,
-) -> (Vec<Column<'a>>, Vec<HiddenColumn>) {
+) -> Vec<Column<'a>> {
     let visible = visible_issues(data, opts, filters, needle);
     let in_bucket = |axis: Axis, bk: &Bucket| -> Vec<&'a Issue> {
         visible
@@ -1018,23 +1059,23 @@ pub fn build_board<'a>(
     };
 
     let Some(axis) = opts.group_by.axis() else {
-        return (vec![finish("All issues".to_string(), None, visible.clone())], vec![]);
+        return vec![finish("All issues".to_string(), None, visible.clone())];
     };
 
     let mut columns = Vec::new();
-    let mut hidden = Vec::new();
     for bk in buckets(axis, data, &visible) {
-        let members = in_bucket(axis, &bk);
-        if !members.is_empty() || (opts.show_empty_groups && !bk.closed) {
+        let shown = if axis == Axis::Status {
+            !opts.hidden_lanes.contains(&bk.key)
+        } else {
+            let empty = in_bucket(axis, &bk).is_empty();
+            !empty || (opts.show_empty_groups && !bk.closed)
+        };
+        if shown {
+            let members = in_bucket(axis, &bk);
             columns.push(finish(bk.title, bk.lane_icon, members));
-        } else if bk.key != NONE_KEY && !bk.closed {
-            hidden.push(HiddenColumn {
-                title: bk.title,
-                lane_icon: bk.lane_icon,
-            });
         }
     }
-    (columns, hidden)
+    columns
 }
 
 /// One sub-group row of the board, spanning every column.
@@ -1217,28 +1258,51 @@ mod tests {
     }
 
     #[test]
-    fn group_by_status_hides_empty_lanes_unless_asked() {
-        // JRST-455: as in Rails, an empty lane is a hidden column by default.
+    fn group_by_status_shows_every_lane_not_hidden() {
+        // JRST-617: empty lanes show; the Display panel's lane list hides them.
         let lanes = [lane("a", "Todo", 0), lane("b", "Done", 1)];
         let issues = [issue("1", "a", 2)];
         let il = HashMap::new();
         let d = data(&lanes, &issues, &[], &il);
         let mut o = DisplayOptions::default();
-        let (cols, hidden) = build_board(&d, &o, &Filters::default(), "");
-        assert_eq!(cols.len(), 1);
-        assert_eq!(cols[0].title, "Todo");
-        assert_eq!(hidden.iter().map(|h| h.title.as_str()).collect::<Vec<_>>(), ["Done"]);
-        assert!(hidden[0].lane_icon.is_some());
-
-        o.show_empty_groups = true;
-        let (cols, hidden) = build_board(&d, &o, &Filters::default(), "");
-        assert_eq!(cols.len(), 2);
+        let cols = build_board(&d, &o, &Filters::default(), "");
+        assert_eq!(cols.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["Todo", "Done"]);
         assert!(cols[1].issues.is_empty());
-        assert!(hidden.is_empty());
+
+        o.toggle_lane("b");
+        let cols = build_board(&d, &o, &Filters::default(), "");
+        assert_eq!(cols.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["Todo"]);
+
+        // A hidden lane stays hidden even with issues in it.
+        o.toggle_lane("b");
+        o.toggle_lane("a");
+        let cols = build_board(&d, &o, &Filters::default(), "");
+        assert_eq!(cols.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["Done"]);
     }
 
     #[test]
-    fn hidden_columns_skip_the_none_bucket() {
+    fn lane_choices_list_every_lane_with_its_state() {
+        let lanes = [lane("a", "Todo", 0), lane("b", "Done", 1)];
+        let il = HashMap::new();
+        let d = data(&lanes, &[], &[], &il);
+        let mut o = DisplayOptions::default();
+        o.toggle_lane("b");
+        let c = lane_choices(&d, &o);
+        assert_eq!(
+            c.iter().map(|c| (c.key.as_str(), c.title.as_str(), c.shown)).collect::<Vec<_>>(),
+            [("a", "Todo", true), ("b", "Done", false)]
+        );
+        assert!(c[0].lane_icon.is_some());
+    }
+
+    #[test]
+    fn hidden_lanes_default_to_none_in_old_configs() {
+        let o: DisplayOptions = serde_json::from_str("{}").unwrap();
+        assert!(o.hidden_lanes.is_empty());
+    }
+
+    #[test]
+    fn other_axes_still_drop_empty_columns() {
         let lanes = [lane("a", "Todo", 0)];
         let mut x = issue("1", "a", 2);
         x.assignee_id = Some("Ann".into());
@@ -1251,10 +1315,8 @@ mod tests {
             group_by: GroupBy::Assignee,
             ..Default::default()
         };
-        let (cols, hidden) = build_board(&d, &o, &Filters::default(), "");
+        let cols = build_board(&d, &o, &Filters::default(), "");
         assert_eq!(cols.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["Ann"]);
-        // "Unassigned" is empty too, but Rails never lists the "No X" group.
-        assert_eq!(hidden.iter().map(|h| h.title.as_str()).collect::<Vec<_>>(), ["Bob"]);
     }
 
     #[test]
@@ -1274,10 +1336,9 @@ mod tests {
             show_empty_groups: true,
             ..Default::default()
         };
-        let (cols, hidden) = build_board(&d, &o, &Filters::default(), "");
+        let cols = build_board(&d, &o, &Filters::default(), "");
         let titles: Vec<&str> = cols.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(titles, ["Open", "No project"]);
-        assert!(hidden.is_empty());
     }
 
     #[test]
