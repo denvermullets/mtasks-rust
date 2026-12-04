@@ -249,6 +249,8 @@ pub struct TerminalState {
     sidebar: f32,
     /// Which side the app sidebar is on (the device-wide setting).
     sidebar_side: SidebarSide,
+    /// The page being shown is an issue or project with its Properties open.
+    properties_open: bool,
     /// Docked right: the panel body's laid-out size, once measured.
     body: Option<Size>,
     focused: bool,
@@ -315,6 +317,7 @@ impl TerminalState {
             width: None,
             sidebar: panel::SIDEBAR_WIDTH,
             sidebar_side: SidebarSide::Left,
+            properties_open: false,
             body: None,
             focused: false,
             window: Size::new(1100.0, 700.0),
@@ -1246,10 +1249,9 @@ impl TerminalState {
             panel_shown,
             side_width: self.width,
             bottom_height: self.panel.height,
-            // A side Dock puts Properties inline, so no column ever sits
-            // beside the panel; a bottom Dock has no side panel to share
-            // the row with.
-            properties_column: false,
+            // Properties are a column of their own unless a side panel is
+            // showing, which puts them inline (`properties_placement`).
+            properties_column: self.properties_open && !(panel_shown && self.dock.is_side()),
         }
     }
 
@@ -1312,6 +1314,12 @@ impl TerminalState {
 
     /// The app sidebar collapsed or expanded: the panel's room changes, so
     /// the right-docked body is re-measured and each pane resized.
+    /// Whether the current page is an issue or project detail with its
+    /// Properties open: they then take a column of the page's width.
+    pub fn set_properties_open(&mut self, open: bool) {
+        self.properties_open = open;
+    }
+
     pub fn set_sidebar_side(&mut self, side: SidebarSide) {
         if self.sidebar_side != side {
             self.sidebar_side = side;
@@ -2305,6 +2313,22 @@ mod tests {
         assert!(t.side_panel_width(Some(&a())) > 0.0);
         t.set_dock(Dock::Bottom);
         assert_eq!(t.side_panel_width(Some(&a())), 0.0);
+    }
+
+    #[test]
+    fn an_open_properties_column_counts_in_the_arrangement_unless_a_side_panel_makes_it_inline() {
+        let mut t = TerminalState::new();
+        t.set_sidebar_width(220.0);
+        let _ = t.update(TerminalMessage::Window(Size::new(700.0, 800.0)), None);
+        t.panel.visible = true;
+        let sidebar = |t: &TerminalState| t.arrangement(Some(&a())).sidebar.w;
+        assert_eq!(sidebar(&t), 220.0, "no column, no squeeze");
+        t.set_properties_open(true);
+        assert!(sidebar(&t) < 220.0, "the 321px column takes room before the sidebar does");
+        t.set_dock(Dock::Right);
+        let with = t.arrangement(Some(&a()));
+        t.set_properties_open(false);
+        assert_eq!(t.arrangement(Some(&a())), with, "inline beside a side panel: no column");
     }
 
     #[test]

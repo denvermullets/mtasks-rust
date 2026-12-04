@@ -4781,6 +4781,12 @@ impl App {
         self.save_panel();
         self.save_panel_width();
         let panel_scope = self.panel_scope();
+        let properties_open = match self.view {
+            View::IssueDetail(_) => self.config.issue_properties_open,
+            View::ProjectDetail(_) => self.config.project_properties_open,
+            _ => false,
+        };
+        self.terminals.set_properties_open(properties_open);
         self.terminals.sync(panel_scope.as_ref());
         // A Terminal taking the keyboard takes it from the app's text fields
         // too: an editor left focused (a comment composer, say) would
