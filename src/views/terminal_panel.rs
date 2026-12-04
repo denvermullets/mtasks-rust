@@ -735,6 +735,10 @@ fn strip_button<'a>(item: StripItem) -> Element<'a, Message> {
     });
     iced::widget::mouse_area(chip)
         .on_press(Message::Terminal(TerminalMessage::ChipPress(id, active)))
+        // Also ends the press here: the release subscription only starts
+        // once the press is handled, so a quick click's release can arrive
+        // before it and leave the chip held. A second `ChipEnd` is a no-op.
+        .on_release(Message::Terminal(TerminalMessage::ChipEnd))
         .interaction(mouse::Interaction::Pointer)
         .into()
 }
@@ -1105,6 +1109,9 @@ fn grip<'a>() -> Element<'a, Message> {
         });
     iced::widget::mouse_area(dots)
         .on_press(Message::Terminal(TerminalMessage::GripPress))
+        // See `strip_button`: a quick click's release can beat the release
+        // subscription. A second `GripEnd` is a no-op.
+        .on_release(Message::Terminal(TerminalMessage::GripEnd))
         .interaction(mouse::Interaction::Grab)
         .into()
 }

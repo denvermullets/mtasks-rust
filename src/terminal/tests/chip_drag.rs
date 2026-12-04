@@ -70,6 +70,19 @@ fn a_chip_press_that_moves_under_five_pixels_still_selects_the_chip() {
 }
 
 #[test]
+fn a_quick_click_with_no_pointer_sample_ends_and_a_second_release_is_a_no_op() {
+    // The chip's own release can arrive before (or as well as) the drag's
+    // release subscription: either way the press ends once, as a click.
+    let mut t = state_with("single", [Some("k1"), None, None, None]);
+    let k2 = id(&t, "k2");
+    send(&mut t, M::ChipPress(k2, false));
+    send(&mut t, M::ChipEnd);
+    send(&mut t, M::ChipEnd);
+    assert_eq!(keys(&t), vec![Some("k2".to_string())]);
+    assert!(!t.chip_held() && !t.is_dragging());
+}
+
+#[test]
 fn clicking_the_shown_chip_renames_it() {
     let mut t = state_with("single", [Some("k1"), None, None, None]);
     press(&mut t, "k1", (300.0, 500.0));

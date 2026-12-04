@@ -9596,6 +9596,20 @@ impl App {
                 .into(),
             None => base,
         };
+        // While the grip is held or a chip is being dragged, the whole window
+        // shows the grabbing hand. Without this the cursor falls back to whatever is
+        // under the pointer once it leaves the grip or chip. No handlers, so
+        // the layer captures nothing: the drag's own subscription still sees
+        // every move and release.
+        let base: Element<'_, Message> = if self.terminals.grip_held() || self.terminals.is_dragging_chip() {
+            let grabbing = iced::widget::mouse_area(
+                iced::widget::Space::new().width(Length::Fill).height(Length::Fill),
+            )
+            .interaction(iced::mouse::Interaction::Grabbing);
+            iced::widget::stack![base, grabbing].width(Length::Fill).height(Length::Fill).into()
+        } else {
+            base
+        };
 
         // Overlay modals
         let content: Element<'_, Message> = match &self.modal {

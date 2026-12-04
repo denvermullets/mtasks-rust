@@ -40,6 +40,18 @@ fn a_press_that_moves_under_five_pixels_does_nothing() {
 }
 
 #[test]
+fn a_quick_grip_click_with_no_pointer_sample_ends_and_a_second_release_is_a_no_op() {
+    // The grip's own release can arrive before (or as well as) the move's
+    // release subscription: either way the press ends and nothing moves.
+    let mut t = state();
+    send(&mut t, M::GripPress);
+    send(&mut t, M::GripEnd);
+    send(&mut t, M::GripEnd);
+    assert!(!t.grip_held() && !t.is_dragging());
+    assert_eq!((t.dock(), t.take_dock_to_save()), (Dock::Bottom, None));
+}
+
+#[test]
 fn a_press_that_travels_five_pixels_starts_a_move_and_holds_resizes() {
     let mut t = state();
     press_at(&mut t, (500.0, 100.0));
