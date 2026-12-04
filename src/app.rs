@@ -244,6 +244,10 @@ pub enum Message {
     LightboxStep(isize),
     /// `o` in the lightbox: open the current image in the default app (Preview).
     OpenLightboxExternally,
+    /// Right-click → "Copy image" on a drawn image: put this file on the clipboard.
+    CopyImage(std::path::PathBuf),
+    /// The clipboard write from `CopyImage` finished.
+    ImageCopied(Result<(), String>),
     /// Bytes for an Attachment downloaded on a cache miss; cache them, then open.
     AttachmentDownloaded(crate::db::attachments::Attachment, Result<Vec<u8>, String>),
     /// Bytes for an image fetched into the cache for display (JRST-187), keyed by blob key.
@@ -6679,6 +6683,20 @@ impl App {
                     None => self.push_toast("Image hasn't loaded yet", ToastKind::Error, false),
                 }
             }
+            Message::CopyImage(path) => {
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || crate::files::copy::copy_image_file(&path))
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    Message::ImageCopied,
+                );
+            }
+            Message::ImageCopied(result) => match result {
+                Ok(()) => self.push_toast("Image copied", ToastKind::Info, false),
+                Err(e) => self.push_toast(format!("Couldn't copy image: {e}"), ToastKind::Error, false),
+            },
             Message::AttachmentDownloaded(att, result) => match result {
                 Ok(bytes) => {
                     let conn = self.db();

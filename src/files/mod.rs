@@ -6,6 +6,7 @@
 //! - `outbox/` pending uploads. Never touched by cache eviction.
 
 pub mod cache;
+pub mod copy;
 pub mod images;
 pub mod drop;
 pub mod inline;

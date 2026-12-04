@@ -2852,6 +2852,7 @@ dependencies = [
  "csv",
  "dirs",
  "iced",
+ "image",
  "libc",
  "libghostty-vt",
  "mac-notification-sys",

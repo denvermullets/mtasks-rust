@@ -136,12 +136,17 @@ pub fn card<'a>(a: &'a Attachment, images: &'a ImageStore, deletable: bool) -> E
     } else {
         Message::OpenAttachment(a.clone())
     };
-    button(body)
+    let card = button(body)
         .padding(0)
         .width(Length::Fill)
         .on_press(on_press)
-        .style(|_theme: &Theme, _status| button::Style::default())
-        .into()
+        .style(|_theme: &Theme, _status| button::Style::default());
+    // Right-click a loaded image card to copy the image (JRST-619).
+    let loaded = crate::files::images::is_thumbnailable(&a.content_type)
+        .then(|| crate::files::open::blob_key(a))
+        .flatten()
+        .and_then(|k| images.path(&k).map(|p| p.to_path_buf()));
+    crate::views::lightbox::with_copy_menu(card, loaded)
 }
 
 /// Side length of the square thumbnail slot.

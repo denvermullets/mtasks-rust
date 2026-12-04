@@ -560,6 +560,7 @@ fn image_block<'a>(img: &document::ImageBlock, ctx: &BodyCtx<'a>) -> Element<'a,
     // Only a drawn image is dimmed; a pending uuid without its outbox file
     // falls back to the alt card like any other missing image (JRST-613).
     let uploading = path.is_some() && upload == UploadState::Uploading;
+    let drawn = path.clone();
     let el: Element<'a, Message> = match path {
         Some(path) => {
             let opacity = if uploading { UPLOADING_OPACITY } else { 1.0 };
@@ -578,6 +579,8 @@ fn image_block<'a>(img: &document::ImageBlock, ctx: &BodyCtx<'a>) -> Element<'a,
             .into(),
         None => el,
     };
+    // Right-click a drawn image to copy it (JRST-619).
+    let el = crate::views::lightbox::with_copy_menu(el, drawn);
     match upload {
         UploadState::Failed { id, reason } => column![el, failed_row(id, reason)].spacing(4).into(),
         UploadState::Uploading if uploading => column![el, uploading_caption()].spacing(4).into(),

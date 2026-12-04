@@ -28,6 +28,8 @@ md-5 = "0.10"
 base64 = "0.22"
 arboard = { version = "3", default-features = false, features = ["image-data"] }
 png = "0.17"
+# Decodes a cached image for "Copy image" (JRST-619). Same version iced pulls in.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 semver = "1"
 sha2 = "0.10"

@@ -33,11 +33,56 @@ pub fn safe_filename(name: &str) -> String {
     }
 }
 
-/// Copy a cached blob to `<root>/open/<key>/<safe filename>` and return that path.
+/// Image format of `bytes` from its magic number, as a file extension.
+pub fn sniff_image_extension(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("webp")
+    } else if bytes.starts_with(b"BM") {
+        Some("bmp")
+    } else {
+        None
+    }
+}
+
+/// `filename` with `.<sniffed>` appended when the bytes are an image but the
+/// name has no image extension. Inline images are named after their alt text
+/// ("image", "Screenshot 2026-12-04 at 10.15.32"), and an extensionless file
+/// makes `open` pick TextEdit instead of Preview (JRST-619).
+pub fn with_image_extension(filename: &str, head: &[u8]) -> String {
+    let Some(ext) = sniff_image_extension(head) else {
+        return filename.to_string();
+    };
+    let has_image_ext = Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| {
+            matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp")
+        });
+    if has_image_ext {
+        filename.to_string()
+    } else {
+        format!("{filename}.{ext}")
+    }
+}
+
+/// Copy a cached blob to `<root>/open/<key>/<safe filename>` and return that
+/// path. An image whose name lacks an image extension gets one, so the
+/// default app is an image viewer.
 pub fn materialize(root: &Path, key: &str, filename: &str, cached: &Path) -> std::io::Result<PathBuf> {
     let dir = root.join("open").join(key);
     std::fs::create_dir_all(&dir)?;
-    let dest = dir.join(safe_filename(filename));
+    let mut head = [0u8; 16];
+    let n = {
+        use std::io::Read;
+        std::fs::File::open(cached)?.read(&mut head)?
+    };
+    let dest = dir.join(safe_filename(&with_image_extension(filename, &head[..n])));
     std::fs::copy(cached, &dest)?;
     Ok(dest)
 }
@@ -98,6 +143,30 @@ mod tests {
         let out = materialize(&dir, "blob-7", "notes.txt", &blob).unwrap();
         assert_eq!(out, dir.join("open/blob-7/notes.txt"));
         assert_eq!(std::fs::read(&out).unwrap(), b"hello");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0";
+
+    #[test]
+    fn extensionless_images_get_their_sniffed_extension() {
+        assert_eq!(with_image_extension("image", PNG), "image.png");
+        assert_eq!(with_image_extension("Screenshot at 10.15.32", &[0xFF, 0xD8, 0xFF, 0xE0]), "Screenshot at 10.15.32.jpg");
+        assert_eq!(with_image_extension("shot.PNG", PNG), "shot.PNG");
+        assert_eq!(with_image_extension("photo.jpeg", PNG), "photo.jpeg");
+        assert_eq!(with_image_extension("notes", b"hello"), "notes");
+        assert_eq!(with_image_extension("a.gif", b"GIF89a.."), "a.gif");
+        assert_eq!(with_image_extension("w", b"RIFF\0\0\0\0WEBPVP8 "), "w.webp");
+    }
+
+    #[test]
+    fn materialize_names_an_extensionless_image_for_preview() {
+        let dir = std::env::temp_dir().join(format!("mt-open-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let blob = dir.join("blob");
+        std::fs::write(&blob, PNG).unwrap();
+        let out = materialize(&dir, "inline-k", "image", &blob).unwrap();
+        assert_eq!(out, dir.join("open/inline-k/image.png"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
