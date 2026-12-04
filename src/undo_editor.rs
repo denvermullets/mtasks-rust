@@ -6,6 +6,8 @@
 //! Cmd+Shift+Z bound, and [`EditorAction`] carries those keys to `update`.
 //! It also binds macOS Cmd+Delete (delete back to the start of the line),
 //! which iced runs as a plain Backspace.
+//! Up on the first line and Down on the last go to the start and end of
+//! the text, like macOS, and so do Cmd+Up/Down from anywhere.
 
 use std::ops::Deref;
 use std::sync::Arc;
@@ -195,7 +197,16 @@ impl UndoableContent {
             if !matches!(action, Action::Scroll { .. }) {
                 self.history.close_step();
             }
+            let edge = edge_of_text(&action);
+            let before = self.content.cursor();
             self.content.perform(action);
+            // Up on the first line or Down on the last leaves the cursor
+            // where it was; macOS goes to the start or end of the text.
+            if let Some(edge) = edge {
+                if self.content.cursor() == before {
+                    self.content.perform(edge);
+                }
+            }
             return;
         };
         let kind = if self.content.selection().is_some() {
@@ -273,6 +284,21 @@ impl UndoableContent {
     }
 }
 
+/// Where Up/Down (or Shift+Up/Down) go when there is no line to move to: the
+/// start or end of the text, moving or selecting the same way.
+fn edge_of_text(action: &Action) -> Option<Action> {
+    let edge = |m: &Motion| match m {
+        Motion::Up => Some(Motion::DocumentStart),
+        Motion::Down => Some(Motion::DocumentEnd),
+        _ => None,
+    };
+    match action {
+        Action::Move(m) => edge(m).map(Action::Move),
+        Action::Select(m) => edge(m).map(Action::Select),
+        _ => None,
+    }
+}
+
 fn floor_char_boundary(s: &str, mut i: usize) -> usize {
     while i > 0 && !s.is_char_boundary(i) {
         i -= 1;
@@ -280,8 +306,9 @@ fn floor_char_boundary(s: &str, mut i: usize) -> usize {
     i
 }
 
-/// The editor's own keys: Cmd+Z / Cmd+Shift+Z undo and redo, and Cmd+Delete
-/// deletes back to the start of the line.
+/// The editor's own keys: Cmd+Z / Cmd+Shift+Z undo and redo, Cmd+Delete
+/// deletes back to the start of the line, and Cmd+Up/Down go to the start
+/// or end of the text.
 pub fn undo_key(press: &KeyPress) -> Option<EditorAction> {
     if !matches!(press.status, Status::Focused { .. }) || !press.modifiers.command() {
         return None;
@@ -289,6 +316,18 @@ pub fn undo_key(press: &KeyPress) -> Option<EditorAction> {
     match press.key.as_ref() {
         Key::Named(Named::Backspace) if press.modifiers.macos_command() && !press.modifiers.alt() => {
             Some(EditorAction::DeleteToLineStart)
+        }
+        // Cmd+Up/Down: the start or end of the text (Shift selects); iced
+        // treats them as plain Up/Down.
+        Key::Named(arrow @ (Named::ArrowUp | Named::ArrowDown))
+            if !press.modifiers.alt() && !press.modifiers.control() =>
+        {
+            let edge = if arrow == Named::ArrowUp { Motion::DocumentStart } else { Motion::DocumentEnd };
+            Some(EditorAction::Perform(if press.modifiers.shift() {
+                Action::Select(edge)
+            } else {
+                Action::Move(edge)
+            }))
         }
         Key::Character(c) if c.eq_ignore_ascii_case("z") => Some(if press.modifiers.shift() {
             EditorAction::Redo
@@ -539,5 +578,74 @@ mod tests {
         c.perform(Action::Select(Motion::WordLeft));
         c.apply(EditorAction::DeleteToLineStart);
         assert_eq!(text(&c), "hello ");
+    }
+
+    fn selected(c: &UndoableContent) -> Option<String> {
+        c.content().selection()
+    }
+
+    #[test]
+    fn up_on_the_first_line_goes_to_the_start() {
+        let mut c = UndoableContent::with_text("one\ntwo");
+        c.perform(Action::Move(Motion::Right));
+        c.perform(Action::Move(Motion::Right));
+        c.perform(Action::Move(Motion::Up));
+        assert_eq!(c.cursor_position(), (0, 0));
+    }
+
+    #[test]
+    fn down_on_the_last_line_goes_to_the_end() {
+        let mut c = UndoableContent::with_text("one\ntwo");
+        c.perform(Action::Move(Motion::Down));
+        assert_eq!(c.cursor_position().0, 1, "Down from the first line moves one line");
+        c.perform(Action::Move(Motion::Down));
+        assert_eq!(c.cursor_position(), (1, 3));
+    }
+
+    #[test]
+    fn up_and_down_in_the_middle_move_one_line() {
+        let mut c = UndoableContent::with_text("one\ntwo\nthree");
+        c.perform(Action::Move(Motion::Down));
+        c.perform(Action::Move(Motion::Right));
+        c.perform(Action::Move(Motion::Down));
+        assert_eq!(c.cursor_position(), (2, 1));
+        c.perform(Action::Move(Motion::Up));
+        assert_eq!(c.cursor_position(), (1, 1));
+    }
+
+    #[test]
+    fn shift_up_and_down_select_to_the_edges() {
+        let mut c = UndoableContent::with_text("hello world");
+        c.perform(Action::Move(Motion::WordRight));
+        c.perform(Action::Select(Motion::Up));
+        assert_eq!(selected(&c).as_deref(), Some("hello"));
+        let mut c = UndoableContent::with_text("hello world");
+        c.perform(Action::Move(Motion::WordRight));
+        c.perform(Action::Select(Motion::Down));
+        assert_eq!(selected(&c).as_deref(), Some(" world"));
+    }
+
+    fn arrow(named: Named, modifiers: Modifiers) -> KeyPress {
+        KeyPress {
+            key: Key::Named(named),
+            modified_key: Key::Named(named),
+            ..press("z", modifiers, Status::Focused { is_hovered: false })
+        }
+    }
+
+    #[test]
+    fn cmd_up_and_down_go_to_the_start_and_end_of_the_text() {
+        let mut c = UndoableContent::with_text("one\ntwo\nthree");
+        c.perform(Action::Move(Motion::Down));
+        c.perform(Action::Move(Motion::Right));
+        let cmd = Modifiers::COMMAND;
+        c.apply(undo_key(&arrow(Named::ArrowDown, cmd)).unwrap());
+        assert_eq!(c.cursor_position(), (2, 5));
+        c.apply(undo_key(&arrow(Named::ArrowUp, cmd)).unwrap());
+        assert_eq!(c.cursor_position(), (0, 0));
+        c.apply(undo_key(&arrow(Named::ArrowDown, cmd | Modifiers::SHIFT)).unwrap());
+        assert_eq!(selected(&c).as_deref(), Some("one\ntwo\nthree"));
+        assert!(undo_key(&arrow(Named::ArrowUp, Modifiers::empty())).is_none());
+        assert!(undo_key(&arrow(Named::ArrowUp, cmd | Modifiers::ALT)).is_none());
     }
 }

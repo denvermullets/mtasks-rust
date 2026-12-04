@@ -19,6 +19,9 @@
 //! The input is an [`UndoInput`], which wraps iced's and also gives it
 //! macOS Cmd+Delete: delete from the cursor back to the start of the line
 //! (or just the selection), one undo step.
+//! Up/Down and Cmd+Up/Down go to the start/end of the text (Shift
+//! selects), like macOS; a list filter ([`UndoInput::list_keys`]) leaves
+//! bare Up/Down to its list.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -251,7 +254,7 @@ pub fn text_input<'a>(
         })
     };
     let input = widget::text_input(placeholder, value).id(input_id).on_input(edit.clone());
-    UndoInput { input, value: value.to_string(), on_input: Some(Box::new(edit)) }
+    UndoInput { input, value: value.to_string(), on_input: Some(Box::new(edit)), list_keys: false }
 }
 
 /// What Cmd+Delete leaves: the selection removed, or else everything from
@@ -270,6 +273,32 @@ fn delete_to_line_start(value: &Value, cursor: cursor::State) -> Option<(String,
     Some((rest.to_string(), start))
 }
 
+/// Where Up/Down (and Cmd+Up/Down) put a one-line input's cursor: the
+/// start or end of the text, or with Shift a selection from the anchor to
+/// there. `None` for other keys, or with Ctrl/Alt held.
+fn edge_cursor(key: Named, modifiers: keyboard::Modifiers, value: &Value, at: cursor::State) -> Option<cursor::State> {
+    if modifiers.control() || modifiers.alt() {
+        return None;
+    }
+    let edge = match key {
+        Named::ArrowUp => 0,
+        Named::ArrowDown => value.len(),
+        _ => return None,
+    };
+    if !modifiers.shift() {
+        return Some(cursor::State::Index(edge));
+    }
+    let anchor = match at {
+        cursor::State::Index(i) => i,
+        cursor::State::Selection { start, .. } => start,
+    };
+    Some(if anchor == edge {
+        cursor::State::Index(edge)
+    } else {
+        cursor::State::Selection { start: anchor, end: edge }
+    })
+}
+
 type Paragraph = <Renderer as text::Renderer>::Paragraph;
 
 /// An iced `text_input` that also handles Cmd+Delete like macOS. Built by
@@ -279,12 +308,15 @@ pub struct UndoInput<'a> {
     value: String,
     /// The input's `on_input`; `None` when it is read-only.
     on_input: Option<Box<dyn Fn(String) -> Message + 'a>>,
+    /// Up/Down belong to a list this input filters, so the caret ignores them.
+    list_keys: bool,
 }
 
 impl<'a> From<TextInput<'a, Message>> for UndoInput<'a> {
     /// A read-only input (no undo, no Cmd+Delete), so both can share code.
     fn from(input: TextInput<'a, Message>) -> Self {
-        Self { input, value: String::new(), on_input: None }
+        let value = String::new();
+        Self { input, value, on_input: None, list_keys: false }
     }
 }
 
@@ -315,6 +347,13 @@ impl<'a> UndoInput<'a> {
 
     pub fn style(self, style: impl Fn(&Theme, Status) -> Style + 'a) -> Self {
         Self { input: self.input.style(style), ..self }
+    }
+
+    /// Leave bare Up/Down uncaptured for the list this input filters
+    /// (palette, pickers, search), instead of moving the caret to the start
+    /// or end. Cmd+Up/Down still move the caret.
+    pub fn list_keys(self) -> Self {
+        Self { list_keys: true, ..self }
     }
 }
 
@@ -396,6 +435,25 @@ impl<'a> Widget<Message, Theme, Renderer> for UndoInput<'a> {
                 }
                 shell.capture_event();
                 return;
+            }
+        }
+        // Up/Down: a one-line field has no line to move to, so macOS goes
+        // to the start or end of the text (Shift selects that far). Cmd+Up/
+        // Down do the same; a list filter keeps only the bare arrows.
+        if let Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(named), modifiers, .. }) = event {
+            let state = tree.state.downcast_mut::<widget::text_input::State<Paragraph>>();
+            let for_list = self.list_keys && !modifiers.command();
+            if !for_list && self.on_input.is_some() && state.is_focused() {
+                let value = Value::new(&self.value);
+                if let Some(to) = edge_cursor(*named, *modifiers, &value, state.cursor().state(&value)) {
+                    match to {
+                        cursor::State::Index(i) => state.move_cursor_to(i),
+                        cursor::State::Selection { start, end } => state.select_range(start, end),
+                    }
+                    shell.request_redraw();
+                    shell.capture_event();
+                    return;
+                }
             }
         }
         <Inner as Widget<Message, Theme, Renderer>>::update(
@@ -668,5 +726,33 @@ mod tests {
         assert_eq!(diff("abc", "aXc").kind, EditKind::Standalone);
         assert_eq!(diff("", "pasted").kind, EditKind::Standalone);
         assert_eq!(diff("héllo", "hélo").kind, EditKind::Backspace);
+    }
+
+    #[test]
+    fn up_and_down_go_to_the_start_and_end() {
+        use cursor::State::{Index, Selection};
+        let v = Value::new("hello");
+        let none = keyboard::Modifiers::empty();
+        let shift = keyboard::Modifiers::SHIFT;
+        assert_eq!(edge_cursor(Named::ArrowUp, none, &v, Index(3)), Some(Index(0)));
+        assert_eq!(edge_cursor(Named::ArrowDown, none, &v, Index(3)), Some(Index(5)));
+        assert_eq!(edge_cursor(Named::ArrowDown, none, &v, Selection { start: 1, end: 3 }), Some(Index(5)));
+        // Shift selects from the anchor to the edge.
+        assert_eq!(edge_cursor(Named::ArrowUp, shift, &v, Index(3)), Some(Selection { start: 3, end: 0 }));
+        assert_eq!(edge_cursor(Named::ArrowDown, shift, &v, Index(3)), Some(Selection { start: 3, end: 5 }));
+        assert_eq!(
+            edge_cursor(Named::ArrowDown, shift, &v, Selection { start: 1, end: 2 }),
+            Some(Selection { start: 1, end: 5 })
+        );
+        assert_eq!(edge_cursor(Named::ArrowUp, shift, &v, Index(0)), Some(Index(0)));
+        // Other keys and chords are left to iced and the app.
+        assert_eq!(edge_cursor(Named::ArrowLeft, none, &v, Index(3)), None);
+        // Cmd+Up/Down too, and Cmd+Shift selects.
+        let cmd = keyboard::Modifiers::COMMAND;
+        assert_eq!(edge_cursor(Named::ArrowUp, cmd, &v, Index(3)), Some(Index(0)));
+        assert_eq!(edge_cursor(Named::ArrowDown, cmd, &v, Index(3)), Some(Index(5)));
+        assert_eq!(edge_cursor(Named::ArrowUp, cmd | shift, &v, Index(3)), Some(Selection { start: 3, end: 0 }));
+        assert_eq!(edge_cursor(Named::ArrowUp, keyboard::Modifiers::CTRL, &v, Index(3)), None);
+        assert_eq!(edge_cursor(Named::ArrowDown, keyboard::Modifiers::ALT, &v, Index(3)), None);
     }
 }

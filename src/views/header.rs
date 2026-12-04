@@ -202,6 +202,7 @@ pub fn view<'a>(
     } else {
         crate::undo_input::UndoInput::from(text_input("", query).id(search_input_id()))
     }
+    .list_keys()
     .padding([5, 10])
     .size(13)
     .width(Length::Fixed(220.0))

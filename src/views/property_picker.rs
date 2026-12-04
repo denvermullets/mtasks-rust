@@ -466,6 +466,7 @@ fn rule<'a>() -> container::Container<'a, Message> {
 fn search_box<'a>(state: &'a PickerState, placeholder: &'static str) -> Element<'a, Message> {
     container(
         crate::undo_input::text_input(SEARCH_KEY, placeholder, &state.query, Message::PropertyPickerQuery)
+            .list_keys()
             .on_submit(Message::PropertyPickerSubmit)
             .size(type_scale::SM)
             .padding([8, 12]),

@@ -22,6 +22,7 @@ pub fn input_id() -> iced::widget::Id {
 pub fn view(state: &PaletteState) -> Element<'_, Message> {
     let mut content = column![].spacing(14).width(Length::Fixed(520.0)).push(
         crate::undo_input::text_input(INPUT_KEY, "Search views, teams, projects, issues\u{2026}", &state.query, Message::PaletteQueryChanged)
+            .list_keys()
             .on_submit(Message::PaletteSubmit)
             .padding(8)
             .size(14)

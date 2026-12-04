@@ -339,6 +339,7 @@ pub fn filter_view<'a>(
         .push(top)
         .push(
             crate::undo_input::text_input("display-search", "Search…", search, Message::HeaderSearchChanged)
+                .list_keys()
                 .padding([5, 10])
                 .size(13),
         )
