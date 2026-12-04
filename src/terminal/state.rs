@@ -2296,6 +2296,18 @@ mod tests {
     }
 
     #[test]
+    fn a_side_panel_takes_width_from_the_page_only_while_it_is_showing() {
+        let mut t = TerminalState::new();
+        t.set_dock(Dock::Right);
+        t.panel.visible = false;
+        assert_eq!(t.side_panel_width(Some(&a())), 0.0, "hidden: the page keeps its column");
+        t.panel.visible = true;
+        assert!(t.side_panel_width(Some(&a())) > 0.0);
+        t.set_dock(Dock::Bottom);
+        assert_eq!(t.side_panel_width(Some(&a())), 0.0);
+    }
+
+    #[test]
     fn a_terminal_on_screen_is_flagged_only_while_the_window_is_in_the_background() {
         use super::super::ProgramState;
         let mut t = TerminalState::new();

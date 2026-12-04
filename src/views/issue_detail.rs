@@ -231,15 +231,14 @@ pub fn view<'a>(
     pending_paths: &'a crate::views::body::PendingInlineMap,
     picker: Option<&'a PickerState>,
     properties_open: bool,
-    // The Terminal panel's Dock: a side Dock moves Properties under the
-    // description.
-    dock: crate::terminal::panel::Dock,
+    // The Terminal panel is showing on a side Dock: Properties go inline.
+    side_panel: bool,
     // The inline Properties card shows its "More" fields.
     more_properties: bool,
 ) -> Element<'a, Message> {
     // ---- Left column: title, description, activity stub ----
     // ---- Properties: down the right side, or in the header under the title ----
-    let placement = properties_placement(properties_open, dock);
+    let placement = properties_placement(properties_open, side_panel);
     let (inline_props, sidebar) = match placement {
         PropertiesPlacement::Hidden => (None, None),
         PropertiesPlacement::Sidebar => {

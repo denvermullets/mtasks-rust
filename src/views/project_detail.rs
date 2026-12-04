@@ -199,8 +199,8 @@ pub fn view<'a>(
     // Width a right-docked Terminal panel takes from the page (0 when none);
     // any width stacks the Burndown and Issues cards.
     terminal_width: f32,
-    // The Terminal panel's Dock: a side Dock moves Properties inline.
-    dock: crate::terminal::panel::Dock,
+    // The Terminal panel is showing on a side Dock: Properties go inline.
+    side_panel: bool,
     // The inline Properties card shows its "More" fields.
     more_properties: bool,
     // The Terminal panel is on screen: issue rows offer to send their prompt.
@@ -248,7 +248,7 @@ pub fn view<'a>(
         );
 
     // ---- Properties: down the right side, or in the header under the title ----
-    let placement = util::properties_placement(properties_open, dock);
+    let placement = util::properties_placement(properties_open, side_panel);
     let props = properties(project, detail, members, date_picker_state);
     let (inline_props, sidebar_panel) = match placement {
         util::PropertiesPlacement::Hidden => (None, None),
