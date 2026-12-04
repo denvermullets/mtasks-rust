@@ -186,6 +186,35 @@ enum DragKind {
     Split { path: SplitPath, after: usize, horizontal: bool, start: PaneTree },
 }
 
+/// What a mouse event means to a held panel-grip press. A press while one is
+/// held means its release never came (the pointer let go outside the window,
+/// say): that is a cancel, so the Dock reverts.
+fn grip_event(e: &iced::Event) -> Option<Message> {
+    use iced::mouse::Event as M;
+    let msg = match e {
+        iced::Event::Mouse(M::CursorMoved { position }) => TerminalMessage::GripMove(position.x, position.y),
+        iced::Event::Mouse(M::CursorLeft) => TerminalMessage::GripLeft,
+        iced::Event::Mouse(M::ButtonReleased(_)) => TerminalMessage::GripEnd,
+        iced::Event::Mouse(M::ButtonPressed(_)) => TerminalMessage::GripCancel,
+        _ => return None,
+    };
+    Some(Message::Terminal(msg))
+}
+
+/// What a mouse event means to a held chip press; a press while one is held
+/// cancels it, as for `grip_event`.
+fn chip_event(e: &iced::Event) -> Option<Message> {
+    use iced::mouse::Event as M;
+    let msg = match e {
+        iced::Event::Mouse(M::CursorMoved { position }) => TerminalMessage::ChipMove(position.x, position.y),
+        iced::Event::Mouse(M::CursorLeft) => TerminalMessage::ChipLeft,
+        iced::Event::Mouse(M::ButtonReleased(_)) => TerminalMessage::ChipEnd,
+        iced::Event::Mouse(M::ButtonPressed(_)) => TerminalMessage::ChipCancel,
+        _ => return None,
+    };
+    Some(Message::Terminal(msg))
+}
+
 /// How long a cancelled chip drag's ghost takes to fade out.
 pub const GHOST_FADE: std::time::Duration = std::time::Duration::from_millis(150);
 
@@ -1175,18 +1204,7 @@ impl TerminalState {
             }));
         }
         if self.grip.is_some() {
-            subs.push(event::listen_with(|e, _status, _id| match e {
-                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
-                    Some(Message::Terminal(TerminalMessage::GripMove(position.x, position.y)))
-                }
-                iced::Event::Mouse(iced::mouse::Event::CursorLeft) => {
-                    Some(Message::Terminal(TerminalMessage::GripLeft))
-                }
-                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(_)) => {
-                    Some(Message::Terminal(TerminalMessage::GripEnd))
-                }
-                _ => None,
-            }));
+            subs.push(event::listen_with(|e, _status, _id| grip_event(&e)));
         }
         if self.ghost_fade.is_some() {
             // One frame at a time while the ghost fades (~60 per second).
@@ -1196,18 +1214,7 @@ impl TerminalState {
             );
         }
         if self.chip.is_some() {
-            subs.push(event::listen_with(|e, _status, _id| match e {
-                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
-                    Some(Message::Terminal(TerminalMessage::ChipMove(position.x, position.y)))
-                }
-                iced::Event::Mouse(iced::mouse::Event::CursorLeft) => {
-                    Some(Message::Terminal(TerminalMessage::ChipLeft))
-                }
-                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(_)) => {
-                    Some(Message::Terminal(TerminalMessage::ChipEnd))
-                }
-                _ => None,
-            }));
+            subs.push(event::listen_with(|e, _status, _id| chip_event(&e)));
         }
         if self.takes_keys(modal_open) {
             // Needs the cursor position, which a press event doesn't carry.
@@ -2329,6 +2336,27 @@ mod tests {
         let with = t.arrangement(Some(&a()));
         t.set_properties_open(false);
         assert_eq!(t.arrangement(Some(&a())), with, "inline beside a side panel: no column");
+    }
+
+    #[test]
+    fn a_press_during_a_held_drag_means_the_release_was_lost_and_cancels() {
+        use iced::mouse::{Button, Event as M};
+        let press = iced::Event::Mouse(M::ButtonPressed(Button::Left));
+        assert!(matches!(chip_event(&press), Some(Message::Terminal(TerminalMessage::ChipCancel))));
+        assert!(matches!(grip_event(&press), Some(Message::Terminal(TerminalMessage::GripCancel))));
+        let release = iced::Event::Mouse(M::ButtonReleased(Button::Left));
+        assert!(matches!(chip_event(&release), Some(Message::Terminal(TerminalMessage::ChipEnd))));
+        assert!(matches!(grip_event(&release), Some(Message::Terminal(TerminalMessage::GripEnd))));
+        // A moving panel whose release never came reverts when that cancel arrives.
+        let mut t = TerminalState::new();
+        let _ = t.update(TerminalMessage::Window(Size::new(1100.0, 700.0)), None);
+        let _ = t.update(TerminalMessage::GripPress, None);
+        let _ = t.update(TerminalMessage::GripMove(50.0, 350.0), None);
+        let _ = t.update(TerminalMessage::GripMove(5.0, 350.0), None);
+        assert_eq!(t.dock(), Dock::Left);
+        let _ = t.update(TerminalMessage::GripLeft, None);
+        let _ = t.update(TerminalMessage::GripCancel, None);
+        assert_eq!((t.dock(), t.grip_held(), t.take_dock_to_save()), (Dock::Bottom, false, None));
     }
 
     #[test]
