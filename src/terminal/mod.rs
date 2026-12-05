@@ -22,6 +22,7 @@ mod palette;
 pub mod pane_tree;
 pub mod panel;
 pub mod pointer;
+pub mod program;
 pub mod sampler;
 mod roster;
 mod state;
