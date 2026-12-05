@@ -16,7 +16,7 @@ use crate::terminal::{Need, ProgramState, TerminalId};
 
 pub use crate::terminal::program::ProgramKind;
 
-/// Which group a Terminal sits in. Declared in display order.
+/// What a Terminal is doing. Declared in the header counts' order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Bucket {
     NeedsYou,
@@ -141,15 +141,15 @@ impl TerminalListState {
     /// Fold a snapshot taken at `now` into the state and return the rows.
     pub fn build(&mut self, snaps: &[TerminalSnapshot], now: Instant) -> TerminalList {
         self.entries.retain(|id, _| snaps.iter().any(|s| s.id == *id));
-        let mut rows: Vec<TerminalRow> = snaps
+        // Rows keep the snapshot's order (Tab bar order, then strip order) and
+        // never move when a Terminal changes bucket; the dot shows the state.
+        let rows: Vec<TerminalRow> = snaps
             .iter()
             .map(|snap| {
                 let entry = self.commit(snap, now);
                 TerminalRow::new(snap, entry.bucket, entry.entered)
             })
             .collect();
-        // Stable: ties keep the snapshot's order.
-        rows.sort_by(|a, b| a.bucket.cmp(&b.bucket).then(b.entered.cmp(&a.entered)));
         let mut counts = BucketCounts::default();
         for row in &rows {
             match row.bucket {
@@ -486,7 +486,7 @@ mod tests {
     }
 
     #[test]
-    fn orders_by_bucket_then_newest_move_first() {
+    fn rows_keep_the_snapshot_order_whatever_their_bucket() {
         let clock = Clock(Instant::now());
         let mut state = TerminalListState::default();
         let need = |id| with(id, TerminalSnapshot { need: Some(Need::Done), ..snap() });
@@ -499,17 +499,19 @@ mod tests {
         state.build(&[idle(1), work(2), need(3), idle(4)], clock.at(3));
         state.build(&[idle(1), work(2), need(3), idle(4), work(5)], clock.at(4));
         let list = state.build(&[idle(1), work(2), need(3), idle(4), work(5), need(6)], clock.at(5));
-        assert_eq!(ids(&list), vec![6, 3, 5, 2, 4, 1]);
+        assert_eq!(ids(&list), vec![1, 2, 3, 4, 5, 6]);
         assert_eq!(list.counts, BucketCounts { needs_you: 2, working: 2, idle: 2 });
     }
 
     #[test]
-    fn a_fresh_move_jumps_to_the_top_of_its_bucket() {
+    fn a_move_to_another_bucket_does_not_reorder_rows() {
         let clock = Clock(Instant::now());
         let mut state = TerminalListState::default();
-        state.build(&[busy_id(1, true), busy_id(2, false)], clock.at(0));
-        let list = state.build(&[busy_id(1, true), busy_id(2, true)], clock.at(5));
-        assert_eq!(ids(&list), vec![2, 1]);
+        state.build(&[busy_id(1, false), busy_id(2, false)], clock.at(0));
+        let need = with(2, TerminalSnapshot { need: Some(Need::Done), ..snap() });
+        let list = state.build(&[busy_id(1, true), need], clock.at(5));
+        assert_eq!(ids(&list), vec![1, 2]);
+        assert_eq!(list.rows[1].bucket, Bucket::NeedsYou);
     }
 
     fn busy_id(id: u64, active: bool) -> TerminalSnapshot {
@@ -583,9 +585,9 @@ mod tests {
         let list = state.build(&[need(1, true), with(2, snap())], clock.at(0));
         assert_eq!(list.counts.needs_you, 1);
         assert_eq!(list.first_needing_you(), None);
-        // Another one needs you too, though it is older and so sorts below.
+        // Another one needs you too; rows stay in snapshot order.
         let list = state.build(&[need(1, true), with(2, snap()), need(3, false)], clock.at(1));
-        assert_eq!(ids(&list), vec![3, 1, 2]);
+        assert_eq!(ids(&list), vec![1, 2, 3]);
         assert_eq!(list.first_needing_you(), Some(TerminalId(3)));
         let list = state.build(&[need(1, true), need(3, false)], clock.at(2));
         assert_eq!(list.first_needing_you(), Some(TerminalId(3)));

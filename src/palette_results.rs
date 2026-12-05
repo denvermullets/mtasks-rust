@@ -225,8 +225,8 @@ pub struct PaletteData {
     /// This Tab's Terminals (name, in strip order) the focused Pane isn't
     /// showing; empty while the panel is hidden.
     pub other_terminals: Vec<(crate::terminal::TerminalId, String)>,
-    /// Every Open Terminal but the focused one, in sidebar order (Needs you,
-    /// Working, Idle, newest move first).
+    /// Every Open Terminal but the focused one, in sidebar order (Tab bar
+    /// order, then strip order).
     pub terminals: Vec<SearchableTerminal>,
     /// The project page stacks its cards at every width.
     pub project_cards_stacked: bool,

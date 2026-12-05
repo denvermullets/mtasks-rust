@@ -155,12 +155,7 @@ pub fn view<'a>(list: &TerminalList, collapsed: bool, now: Instant) -> Option<El
 /// The rows, scrolling inside a fixed height once there are more than six.
 fn rows_body<'a>(list: &TerminalList, now: Instant) -> Element<'a, Message> {
     let mut body = Column::new().spacing(0);
-    let mut prev = None;
     for r in &list.rows {
-        if prev.is_some_and(|b| b != r.bucket) {
-            body = body.push(container(iced::widget::rule::horizontal(1)).padding([3, 14]));
-        }
-        prev = Some(r.bucket);
         body = body.push(row_view(r, now));
     }
     crate::views::scrollbar::scrollable(body).height(Length::Fixed(body_height(list.rows.len()) + 14.0)).into()

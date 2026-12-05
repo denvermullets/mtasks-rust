@@ -170,7 +170,7 @@ The state of an Open Terminal whose program is waiting on the person: it is bloc
 _Avoid_: Alert, attention, unread
 
 **Terminals section**:
-The part at the bottom of the sidebar listing every Open Terminal in every open tab, grouped by what each is doing, Needs you first. Picking one goes to its tab and shows it there; it never moves the Terminal.
+The part at the bottom of the sidebar listing every Open Terminal in every open tab, in tab order then strip order. Rows never move when a Terminal changes state; a dot on each shows whether it Needs you, is Working or is Idle. Picking one goes to its tab and shows it there; it never moves the Terminal.
 _Avoid_: Agents, active terminals, terminal list
 
 ### Updates

@@ -3006,7 +3006,7 @@ mod tests {
         t.take_signal(two, &status(super::super::ProgramState::Done));
         t.refresh_list(&tabs, Some(Scope::tab_n(1)), now);
         assert_eq!(t.list().counts.needs_you, 1);
-        assert_eq!(rows(&t), vec![two, one], "Needs you comes first");
+        assert_eq!(rows(&t), vec![one, two], "rows keep strip order, whatever their state");
         t.attention.remove(&two);
         t.refresh_list(&tabs, Some(Scope::tab_n(1)), now + std::time::Duration::from_secs(1));
         assert_eq!((t.list().counts.needs_you, t.list().counts.idle), (0, 2));
