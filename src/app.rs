@@ -355,6 +355,10 @@ pub enum Message {
     // UI
     CloseModal,
     ToggleHelp,
+    /// A Terminals section row was clicked: go to that Terminal.
+    PickTerminal(crate::terminal::TerminalId),
+    /// The Terminals section header was clicked: collapse or expand its rows.
+    ToggleTerminalsSection,
     /// Cmd+B: collapse or expand the left teams sidebar.
     ToggleSidebar,
     /// The sidebar's right edge was pressed: it follows the pointer until release.
@@ -7618,6 +7622,14 @@ impl App {
                 return self.palette_go(nav);
             }
 
+            Message::PickTerminal(id) => return self.reveal_terminal(id),
+
+            Message::ToggleTerminalsSection => {
+                let mut new_cfg = self.config.clone();
+                new_cfg.terminals_section_collapsed = !new_cfg.terminals_section_collapsed;
+                self.save_config_change(new_cfg);
+            }
+
             Message::ToggleHelp => {
                 self.show_help = !self.show_help;
             }
@@ -9369,6 +9381,11 @@ impl App {
         });
         let sidebar_column = column![
             crate::views::scrollbar::scrollable(team_sidebar).height(Length::Fill),
+            crate::views::terminals_section::view(
+                self.terminal_list(),
+                self.config.terminals_section_collapsed,
+                std::time::Instant::now(),
+            ),
             team_list::footer(self.selected_team_id.is_some(), self.updater.view().needs_attention()),
         ];
 

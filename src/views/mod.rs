@@ -61,3 +61,4 @@ pub mod whats_new;
 pub mod wheel_guard;
 pub mod axis_lock;
 pub mod click_outside;
+pub mod terminals_section;
