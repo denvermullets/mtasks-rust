@@ -1724,6 +1724,11 @@ impl TerminalState {
         }
     }
 
+    /// The program's last status report in `id`, with its foreground pgid.
+    pub fn program_report(&self, id: TerminalId) -> Option<super::ProgramReport> {
+        self.terminals.program_report(id)
+    }
+
     /// The person can see `id` now: it is in a pane of the panel on screen
     /// and the window has focus.
     fn watching(&self, id: TerminalId) -> bool {
