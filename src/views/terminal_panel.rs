@@ -600,6 +600,9 @@ pub struct GitBarView {
     pub issue: Option<BranchIssue>,
     /// Its file list is open.
     pub files_open: bool,
+    /// The Terminal's team as (id, identifier): a chip at the bar's start
+    /// takes the Tab back to that team's board. `None` for a teamless Terminal.
+    pub team: Option<(String, String)>,
 }
 
 /// One other Tab's Terminals, in the "Move in" list.
@@ -947,6 +950,8 @@ fn exited_bar<'a>(id: TerminalId, kind: PaneNotice) -> Element<'a, Message> {
 
 const ICON_BRANCH: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 6.6c0 3-7 2-7 4.3"/></svg>"##;
 
+const ICON_BOARD: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linejoin="round"><rect x="1.8" y="2.5" width="12.4" height="11" rx="1.2"/><path d="M6 2.5v11M10 2.5v11"/></svg>"##;
+
 /// Width of the git bar's file list.
 const GIT_FILES_W: f32 = 380.0;
 /// Most files one group of the file list shows.
@@ -968,6 +973,25 @@ fn tilde_path(path: &std::path::Path) -> String {
 /// which open the file list.
 fn git_bar<'a>(slot: usize, g: GitBarView) -> Element<'a, Message> {
     let mut left = row![].spacing(8).align_y(iced::Alignment::Center);
+    if let Some((team_id, ident)) = g.team.clone() {
+        let chip = button(
+            row![strip_icon_sized(ICON_BOARD, t::text_secondary(), 11.0), text(ident.clone()).size(11).color(t::text_secondary())]
+                .spacing(4)
+                .align_y(iced::Alignment::Center),
+        )
+        .padding([1, 6])
+        .on_press(Message::Terminal(TerminalMessage::OpenTeam(team_id)))
+        .style(|_theme: &Theme, status| button::Style {
+            background: Some(iced::Background::Color(if matches!(status, button::Status::Hovered) {
+                t::bg_card_focused()
+            } else {
+                t::bg_menu()
+            })),
+            border: iced::Border { radius: 4.0.into(), ..Default::default() },
+            ..Default::default()
+        });
+        left = left.push(hint(chip, format!("Go to {ident}")));
+    }
     {
         // `/` has no file name; say it as the path does.
         let name = g.folder.file_name().map_or_else(|| tilde_path(&g.folder), |n| n.to_string_lossy().into_owned());

@@ -5783,6 +5783,13 @@ impl App {
                 if matches!(m, crate::terminal::TerminalMessage::CloseConfirmed(_)) {
                     self.modal = Modal::None;
                 }
+                // The git bar's team chip: back to the Terminal's team board.
+                if let crate::terminal::TerminalMessage::OpenTeam(team_id) = &m {
+                    let team_id = team_id.clone();
+                    let scope = self.panel_scope();
+                    let _ = self.terminals.update(m, scope.as_ref());
+                    return self.update(Message::SelectTeamView(team_id, View::Board));
+                }
                 // The git bar's issue chip (JRST-616): the branch names an issue.
                 if let crate::terminal::TerminalMessage::OpenIssueRef { team_id, number } = &m {
                     let found = queries::find_issue_id_by_number(&self.db(), team_id, *number).ok().flatten();

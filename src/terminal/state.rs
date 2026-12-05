@@ -177,6 +177,8 @@ pub enum TerminalMessage {
     CloseGitFiles,
     /// The git bar's issue chip: the app opens issue `number` of the team.
     OpenIssueRef { team_id: String, number: i32 },
+    /// The git bar's team chip: the app takes the active Tab to this team's board.
+    OpenTeam(String),
 }
 
 /// How often a shown Terminal in a repo reads git again with no other cause.
@@ -955,7 +957,7 @@ impl TerminalState {
             }
             TerminalMessage::CloseGitFiles => self.git_files = None,
             // The app opens the issue before handing the message here.
-            TerminalMessage::OpenIssueRef { .. } => self.git_files = None,
+            TerminalMessage::OpenIssueRef { .. } | TerminalMessage::OpenTeam(_) => self.git_files = None,
         }
         Task::none()
     }
@@ -1178,6 +1180,10 @@ impl TerminalState {
                             status,
                             issue,
                             files_open: self.git_files == Some(slot),
+                            team: id
+                                .and_then(|id| self.roster.get(id))
+                                .filter(|r| r.team != super::Scope::NO_TEAM)
+                                .and_then(|r| Some((r.team.clone(), self.team_labels.get(&r.team)?.clone()))),
                         }
                     }),
                 }
