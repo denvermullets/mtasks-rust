@@ -141,6 +141,14 @@ _Avoid_: Running, active
 The state of an open Terminal with a program other than the shell in the foreground. Closing a busy Terminal or quitting the app asks first.
 _Avoid_: Running, active
 
+**Working**:
+The state of an Open Terminal that doesn't Need you and whose program is doing something right now: the program says so, or it is visibly using the computer. A Terminal stays Working through brief pauses.
+_Avoid_: Busy (that only means a program is in the foreground), active, running
+
+**Idle**:
+The state of an Open Terminal that is neither Needs you nor Working: sitting at a prompt, or running a program that's waiting quietly. A Busy Terminal can be Idle, like a dev server with no traffic.
+_Avoid_: Stopped, inactive, Busy
+
 **Stopped**:
 The state of a Terminal that isn't Open: its shell has exited, or it was restored on launch and hasn't started yet. It stays in its tab and keeps its name and working directory. A restored Terminal starts when a pane first shows it, and Restart starts a new shell in an exited one.
 _Avoid_: Closed (closing removes the Terminal), Dead (a Rust-side failure of the Terminal itself), Not started (only one way to be stopped)
@@ -156,6 +164,14 @@ _Avoid_: Position, side, placement
 **Pane**:
 One slot of the Terminal panel, showing one Terminal. Panes split the panel between them and can be rearranged; how they're arranged belongs to the tab.
 _Avoid_: Split (that's the act of dividing), window, tile
+
+**Needs you**:
+The state of an Open Terminal whose program is waiting on the person: it is blocked on a prompt, failed, finished with a result to read, or asked for a notification. It lasts until the person looks at the Terminal or the program says it moved on. A bare bell doesn't count.
+_Avoid_: Alert, attention, unread
+
+**Terminals section**:
+The part at the bottom of the sidebar listing every Open Terminal in every open tab, grouped by what each is doing, Needs you first. Picking one goes to its tab and shows it there; it never moves the Terminal.
+_Avoid_: Agents, active terminals, terminal list
 
 ### Updates
 
