@@ -8,14 +8,13 @@
 //! **Working** is the program's own report while its process group is still
 //! in the foreground, else Busy with CPU in the last window; everything else
 //! is **Idle**.
-// The sidebar, palette and Cmd+P tickets build on this API.
-#![allow(dead_code)]
-
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::tabs::TabId;
 use crate::terminal::{Need, ProgramState, TerminalId};
+
+pub use crate::terminal::program::ProgramKind;
 
 /// Which group a Terminal sits in. Declared in display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -29,7 +28,7 @@ pub enum Bucket {
 /// process group it came from. Only trusted while that group is still the
 /// foreground one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProgramReport {
+pub struct ReportedState {
     pub state: ProgramState,
     pub pgid: i32,
 }
@@ -47,9 +46,12 @@ pub struct TerminalSnapshot {
     pub busy: bool,
     /// The foreground process group now, if known.
     pub fg_pgid: Option<i32>,
-    pub report: Option<ProgramReport>,
+    pub report: Option<ReportedState>,
     /// The latest CPU sample over the foreground group: used enough CPU.
     pub cpu_active: bool,
+    /// When the latest *active* CPU sample was taken, if any. The Working
+    /// linger counts from here, not from when the list was rebuilt.
+    pub cpu_active_at: Option<Instant>,
     /// The title the program set in its OSC 7501 report; empty if none.
     pub program_title: String,
     /// The issue identifier from the Terminal's branch, if any.
@@ -57,13 +59,6 @@ pub struct TerminalSnapshot {
     /// The foreground program's name (a shell at a prompt: the shell).
     pub program_name: String,
     pub kind: ProgramKind,
-}
-
-/// Which program a row's mark stands for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProgramKind {
-    Claude,
-    Generic,
 }
 
 /// The colour of a row's state dot.
@@ -138,6 +133,7 @@ pub struct TerminalListState {
 
 impl TerminalListState {
     /// How many Terminals the state remembers.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -178,7 +174,10 @@ impl TerminalListState {
             last_active: None,
         });
         if active {
-            entry.last_active = Some(now);
+            // The sample's own instant, never later than now and never
+            // earlier than one already seen.
+            let at = snap.cpu_active_at.map_or(now, |at| at.min(now));
+            entry.last_active = entry.last_active.max(Some(at));
         }
         let lingering = raw == Bucket::Idle
             && basis == Basis::Cpu
@@ -256,6 +255,7 @@ pub struct BucketCounts {
 }
 
 impl BucketCounts {
+    #[cfg(test)]
     pub fn get(&self, bucket: Bucket) -> usize {
         match bucket {
             Bucket::NeedsYou => self.needs_you,
@@ -282,7 +282,8 @@ impl TerminalList {
 
 /// The bucket the rules give a snapshot at this instant, before any
 /// hysteresis.
-pub fn bucket_for(snap: &TerminalSnapshot) -> Bucket {
+#[cfg(test)]
+fn bucket_for(snap: &TerminalSnapshot) -> Bucket {
     rule(snap).0
 }
 
@@ -303,6 +304,7 @@ mod tests {
             fg_pgid: Some(100),
             report: None,
             cpu_active: false,
+            cpu_active_at: None,
             program_title: String::new(),
             branch_issue: None,
             program_name: "zsh".into(),
@@ -310,8 +312,8 @@ mod tests {
         }
     }
 
-    fn report(state: ProgramState, pgid: i32) -> Option<ProgramReport> {
-        Some(ProgramReport { state, pgid })
+    fn report(state: ProgramState, pgid: i32) -> Option<ReportedState> {
+        Some(ReportedState { state, pgid })
     }
 
     #[test]
@@ -371,6 +373,22 @@ mod tests {
         assert_eq!(row_of(&r, 1).bucket, Bucket::Working, "9 s quiet");
         let r = state.build(&[busy(false)], clock.at(12));
         assert_eq!((row_of(&r, 1).bucket, row_of(&r, 1).entered), (Bucket::Idle, clock.at(12)), "10 s quiet");
+    }
+
+    #[test]
+    fn the_linger_counts_from_the_last_active_sample_not_the_rebuild() {
+        let clock = Clock(Instant::now());
+        let mut state = TerminalListState::default();
+        // One active sample at t=2, then rebuilds (mouse moves) that still
+        // carry it: they must not push the window out.
+        let sampled = TerminalSnapshot { cpu_active_at: Some(clock.at(2)), ..busy(true) };
+        for t in [2, 3, 5, 7, 9] {
+            state.build(&[sampled.clone()], clock.at(t));
+        }
+        let r = state.build(&[busy(false)], clock.at(11));
+        assert_eq!(row_of(&r, 1).bucket, Bucket::Working, "9 s since the sample");
+        let r = state.build(&[busy(false)], clock.at(12));
+        assert_eq!(row_of(&r, 1).bucket, Bucket::Idle, "10 s since the sample");
     }
 
     #[test]

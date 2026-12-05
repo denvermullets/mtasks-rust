@@ -12,6 +12,7 @@
 // Parts of the API (paste, close, pid, ...) wait for later tickets.
 #![allow(dead_code)]
 
+pub mod activity;
 pub mod age;
 pub mod attention;
 mod chip_drag;
@@ -30,6 +31,7 @@ mod state;
 mod types;
 
 pub use attention::Need;
+pub use engine::Foreground;
 pub use palette::active_term_theme;
 pub use state::{TerminalMessage, TerminalState};
 pub use types::*;
@@ -316,6 +318,12 @@ impl Terminals {
     /// exited or unreadable.
     pub fn foreground_pgid(&self, id: TerminalId) -> Option<i32> {
         self.entries.get(&id).filter(|e| !e.engine.exited()).and_then(|e| e.engine.foreground_pgid())
+    }
+
+    /// The foreground group, busy flag and valid report in one read (a single
+    /// `tcgetpgrp`). `None` when the Terminal is gone or exited.
+    pub fn foreground(&self, id: TerminalId) -> Option<Foreground> {
+        self.entries.get(&id).filter(|e| !e.engine.exited()).map(|e| e.engine.foreground())
     }
 
     /// Whether any Terminal, on any team and shown or hidden, is busy.

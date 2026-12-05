@@ -28,6 +28,7 @@ use super::pane_tree::{
     screen_axis, DropKind, DropRefusal, DropTarget, DropZone, EdgeDrop, PaneTree, ScreenAxis, SplitAxis, SplitPath,
 };
 use super::panel::{self, Dock, PanelState, Toggle, MAX_PANES};
+use super::program::ProgramKind;
 use super::roster::Roster;
 use crate::db::panel_states::StoredPanel;
 use crate::tabs::TabId;
@@ -363,20 +364,8 @@ pub struct TerminalState {
     list_state: crate::terminal_list::TerminalListState,
     /// The Terminals section's rows and counts as of the last `refresh_list`.
     list: crate::terminal_list::TerminalList,
-    /// CPU sampler, program names and kinds, fed by `sample_activity`.
-    sampler: super::sampler::CpuSampler,
-    program_names: super::program::ProgramNames,
-    program_kinds: super::program::ProgramKinds,
-    /// Latest sampled activity per Busy Terminal (JRST-640).
-    activity: HashMap<TerminalId, Activity>,
-}
-
-/// What the activity tick learned about one Terminal's foreground program.
-#[derive(Debug, Clone)]
-struct Activity {
-    cpu_active: bool,
-    name: Option<String>,
-    kind: crate::terminal_list::ProgramKind,
+    /// Program names, kinds and CPU activity, fed by the activity tick.
+    activity: super::activity::ActivityProbe,
 }
 
 /// A banner about one Terminal, for the app to post. A click on it reveals
@@ -438,10 +427,7 @@ impl TerminalState {
             git_files: None,
             list_state: Default::default(),
             list: Default::default(),
-            sampler: Default::default(),
-            program_names: super::program::ProgramNames::new(),
-            program_kinds: super::program::ProgramKinds::new(),
-            activity: HashMap::new(),
+            activity: super::activity::ActivityProbe::new(),
         }
     }
 
@@ -1776,33 +1762,9 @@ impl TerminalState {
         self.terminals.ids().into_iter().any(|id| !self.terminals.is_exited(id))
     }
 
-    /// One activity tick: for each Busy Open Terminal sample its foreground
-    /// group's CPU and read its program name and kind (cached per pgid).
-    /// Non-Busy Terminals are not sampled and their results are dropped, as
-    /// are those of groups that are gone.
+    /// One activity tick (see `ActivityProbe::sample`).
     fn sample_activity(&mut self, now: std::time::Instant) {
-        use crate::terminal_list::ProgramKind as K;
-        let mut fresh = HashMap::new();
-        let mut live = Vec::new();
-        for id in self.terminals.ids() {
-            if self.terminals.is_exited(id) || !self.terminals.is_busy(id) {
-                continue;
-            }
-            let Some(pgid) = self.terminals.foreground_pgid(id) else { continue };
-            live.push(pgid);
-            let app = self.terminals.program_report(id).map(|p| p.app).filter(|a| !a.is_empty());
-            let cpu_active = self.sampler.sample(pgid, now).is_some_and(|s| s.is_active());
-            let name = self.program_names.name(pgid);
-            let kind = match self.program_kinds.kind(pgid, app.as_deref()) {
-                super::program::ProgramKind::Claude => K::Claude,
-                super::program::ProgramKind::Generic => K::Generic,
-            };
-            fresh.insert(id, Activity { cpu_active, name, kind });
-        }
-        self.sampler.retain(&live);
-        self.program_names.retain(&live);
-        self.program_kinds.retain(&live);
-        self.activity = fresh;
+        self.activity.sample(&self.terminals, now);
     }
 
     /// The Terminals section's rows and counts, ordered, as of the last
@@ -1817,6 +1779,9 @@ impl TerminalState {
     /// Tab drops its per-Terminal list state here.
     pub fn refresh_list(&mut self, tabs: &[(TabId, String)], active: Option<TabId>, now: std::time::Instant) {
         let snaps = self.list_snapshots(tabs, active);
+        // A Terminal that left the snapshot (closed, stopped, its Tab closed)
+        // loses its reading now, not on the next tick.
+        self.activity.retain_terminals(|id| snaps.iter().any(|s| s.id == id));
         self.list = self.list_state.build(&snaps, now);
     }
 
@@ -1832,11 +1797,14 @@ impl TerminalState {
         let mut snaps = Vec::new();
         for (tab, title) in tabs {
             for r in self.roster.of_tab(*tab) {
-                if !r.shell || self.terminals.is_exited(r.id) {
+                if !r.shell {
                     continue;
                 }
-                let report = self.terminals.program_report(r.id);
-                let act = self.activity.get(&r.id);
+                // One read of the foreground per Terminal: group, busy and
+                // report validity come from the same `tcgetpgrp`.
+                let Some(fg) = self.terminals.foreground(r.id) else { continue };
+                let report = fg.report;
+                let act = self.activity.get(r.id);
                 let branch_issue = self
                     .git
                     .get(&r.id)
@@ -1853,11 +1821,12 @@ impl TerminalState {
                     name: r.name.clone(),
                     current: Some(*tab) == active && focused == Some(r.id),
                     need: self.attention.get(&r.id).copied(),
-                    busy: self.terminals.is_busy(r.id),
-                    fg_pgid: self.terminals.foreground_pgid(r.id),
-                    report: report.as_ref().map(|p| tl::ProgramReport { state: p.state, pgid: p.pgid }),
+                    busy: fg.busy,
+                    fg_pgid: fg.pgid,
+                    report: report.as_ref().map(|p| tl::ReportedState { state: p.state, pgid: p.pgid }),
                     cpu_active: act.is_some_and(|a| a.cpu_active),
-                    kind: act.map_or(tl::ProgramKind::Generic, |a| a.kind),
+                    cpu_active_at: act.and_then(|a| a.cpu_active_at),
+                    kind: act.map_or(ProgramKind::Generic, |a| a.kind),
                     program_title: report.as_ref().map(|p| p.title.clone()).unwrap_or_default(),
                     program_name: act
                         .and_then(|a| a.name.clone())
@@ -2234,6 +2203,7 @@ impl TerminalState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::activity::Activity;
     use crate::db::terminal_records::Stored;
 
     #[test]
@@ -3015,19 +2985,53 @@ mod tests {
         finish(&mut t);
     }
 
+    /// /bin/sh is bash on macOS.
+    fn is_shell(name: &str) -> bool {
+        matches!(name, "sh" | "bash")
+    }
+
     #[test]
-    fn the_activity_tick_runs_only_with_an_open_terminal_and_skips_idle_ones() {
+    fn the_activity_tick_reads_names_for_every_open_terminal_but_samples_only_busy_ones() {
         let mut t = TerminalState::new();
         assert!(!t.any_open());
         let id = open_sh(&mut t, 1);
         assert!(t.any_open());
         assert!(!t.terminals.is_busy(id), "a shell at its prompt is not Busy");
         let now = std::time::Instant::now();
-        t.sample_activity(now);
-        t.sample_activity(now + std::time::Duration::from_secs(2));
-        assert!(t.activity.is_empty(), "only Busy Terminals are sampled");
+        // The fresh shell may still be named for the process that forked it;
+        // read again (with a fresh probe, as names are cached) until it is.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            t.activity = super::super::activity::ActivityProbe::new();
+            t.sample_activity(now);
+            t.sample_activity(now + std::time::Duration::from_secs(2));
+            let named = t.activity.get(id).and_then(|a| a.name.as_deref()).is_some_and(is_shell);
+            if named || !cfg!(target_os = "macos") || std::time::Instant::now() > deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let act = t.activity.get(id).expect("an idle shell is still read");
+        assert!(!act.cpu_active && act.cpu_active_at.is_none(), "CPU is sampled only for Busy Terminals");
         t.refresh_list(&tabs(&[1]), Some(Scope::tab_n(1)), now);
+        if cfg!(target_os = "macos") {
+            assert!(is_shell(&t.list().rows[0].middle), "a shell at a prompt shows the shell's name: {:?}", t.list().rows[0].middle);
+        }
         assert_eq!(t.list().counts.idle, 1);
+        finish(&mut t);
+    }
+
+    #[test]
+    fn a_terminal_that_leaves_the_snapshot_loses_its_activity_at_once() {
+        let mut t = TerminalState::new();
+        let (one, two) = (open_sh(&mut t, 1), open_sh(&mut t, 2));
+        let now = std::time::Instant::now();
+        t.sample_activity(now);
+        assert!(t.activity.get(one).is_some() && t.activity.get(two).is_some());
+        // Tab 2 is closed: its Terminal is no longer in the snapshot.
+        t.refresh_list(&tabs(&[1]), Some(Scope::tab_n(1)), now);
+        assert!(t.activity.get(one).is_some());
+        assert!(t.activity.get(two).is_none());
         finish(&mut t);
     }
 
@@ -3037,13 +3041,13 @@ mod tests {
         let id = open_sh(&mut t, 1);
         t.activity.insert(
             id,
-            Activity { cpu_active: true, name: Some("vim".into()), kind: crate::terminal_list::ProgramKind::Claude },
+            Activity { cpu_active: true, cpu_active_at: None, name: Some("vim".into()), kind: ProgramKind::Claude },
         );
         let snaps = t.list_snapshots(&tabs(&[1]), Some(Scope::tab_n(1)));
         assert_eq!(snaps.len(), 1);
         assert!(snaps[0].cpu_active);
         assert_eq!(snaps[0].program_name, "vim");
-        assert_eq!(snaps[0].kind, crate::terminal_list::ProgramKind::Claude);
+        assert_eq!(snaps[0].kind, ProgramKind::Claude);
         finish(&mut t);
     }
 
