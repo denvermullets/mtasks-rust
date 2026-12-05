@@ -1,5 +1,7 @@
 pub mod attachments;
 pub mod board;
+/// PROTOTYPE (JRST-662), throwaway.
+pub mod claude_panes_prototype;
 pub mod card_layout;
 pub mod body;
 pub mod command_palette;

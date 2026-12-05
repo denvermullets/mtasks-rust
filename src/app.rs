@@ -552,6 +552,8 @@ pub enum Message {
     OpenSettings,
     /// Open the "What's new" modal (the bundled changelog).
     OpenWhatsNew,
+    /// PROTOTYPE (JRST-662), throwaway.
+    ClaudePanesPrototype(crate::views::claude_panes_prototype::ProtoMsg),
     SettingsBaseUrlChanged(String),
     SettingsTokenChanged(String),
     /// Theme picked in Settings: applies live and saves to config immediately.
@@ -7911,6 +7913,7 @@ impl App {
             }
 
             Message::OpenWhatsNew => self.modal = Modal::WhatsNew,
+            Message::ClaudePanesPrototype(p) => crate::views::claude_panes_prototype::update(p),
 
             Message::SettingsBaseUrlChanged(v) => {
                 if let Some(ref mut form) = self.settings_form {
@@ -10399,7 +10402,8 @@ impl App {
         } else {
             toast::overlay(&self.toasts)
         };
-        iced::widget::stack![content, card, toasts].into()
+        // PROTOTYPE (JRST-662): variant switcher.
+        iced::widget::stack![content, card, toasts, crate::views::claude_panes_prototype::switcher()].into()
     }
 }
 
