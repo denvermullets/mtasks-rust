@@ -273,6 +273,13 @@ pub struct TerminalList {
     pub counts: BucketCounts,
 }
 
+impl TerminalList {
+    /// The Terminal Cmd+P goes to: the first Needs-you row in list order.
+    pub fn first_needing_you(&self) -> Option<TerminalId> {
+        self.rows.iter().find(|r| r.bucket == Bucket::NeedsYou).map(|r| r.id)
+    }
+}
+
 /// The bucket the rules give a snapshot at this instant, before any
 /// hysteresis.
 pub fn bucket_for(snap: &TerminalSnapshot) -> Bucket {

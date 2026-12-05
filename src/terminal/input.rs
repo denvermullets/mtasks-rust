@@ -27,6 +27,8 @@ pub enum Route {
     CycleTab(isize),
     /// Cmd+B: collapse or expand the app's teams sidebar.
     ToggleSidebar,
+    /// Cmd+P: go to the next Terminal that Needs you.
+    NextNeedsYou,
     /// Cmd+Shift+] (1) and Cmd+Shift+[ (-1): focus the next or previous pane.
     CyclePane(i32),
     /// Cmd+Shift+J: hide the panel. Terminals keep running.
@@ -36,7 +38,7 @@ pub enum Route {
 }
 
 /// What a key does while a Terminal has focus. Command keys never reach the
-/// shell: Cmd+J, Cmd+Shift+J, Cmd+T, Cmd+Shift+T, Cmd+Option+Left/Right, B, K, C, V, W, [, ], Shift+[, Shift+] and 1 to 9 are the app's, and Cmd+Q is reserved
+/// shell: Cmd+J, Cmd+Shift+J, Cmd+T, Cmd+Shift+T, Cmd+Option+Left/Right, B, K, P, C, V, W, [, ], Shift+[, Shift+] and 1 to 9 are the app's, and Cmd+Q is reserved
 /// (Quit is the native menu item; other Command chords do nothing here, so no
 /// program ever sees one).
 pub fn route(code: Code, mods: Modifiers, text: Option<&str>) -> Route {
@@ -60,6 +62,7 @@ pub fn route(code: Code, mods: Modifiers, text: Option<&str>) -> Route {
             Code::ArrowLeft if mods.alt() => Route::CycleTab(-1),
             Code::ArrowRight if mods.alt() => Route::CycleTab(1),
             Code::KeyB if !mods.shift() => Route::ToggleSidebar,
+            Code::KeyP if !mods.shift() => Route::NextNeedsYou,
             c => tab_position(c).map_or(Route::Ignore, Route::Tab),
         };
     }
@@ -281,6 +284,8 @@ mod tests {
         assert_eq!(route(Code::ArrowLeft, Modifiers::LOGO | Modifiers::ALT, None), Route::CycleTab(-1));
         assert_eq!(route(Code::ArrowRight, Modifiers::LOGO | Modifiers::ALT, None), Route::CycleTab(1));
         assert_eq!(route(Code::KeyB, Modifiers::LOGO, Some("b")), Route::ToggleSidebar);
+        assert_eq!(route(Code::KeyP, Modifiers::LOGO, Some("p")), Route::NextNeedsYou);
+        assert!(matches!(route(Code::KeyP, Modifiers::empty(), Some("p")), Route::Send(_)));
     }
 
     #[test]

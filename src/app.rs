@@ -414,6 +414,8 @@ pub enum Message {
     CloseProjectDependencyMap,
     /// Cmd+K: open the command palette.
     OpenCommandPalette,
+    /// Cmd+P (and its palette row): reveal the top Terminal that Needs you.
+    GoToNextNeedsYouTerminal,
     /// The palette's text field changed.
     PaletteQueryChanged(String),
     /// A palette row was chosen; closes the palette. A row that opens a page
@@ -1413,6 +1415,7 @@ impl App {
             PaletteNav::FocusTerminal => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::FocusTerminal))
             }
+            PaletteNav::NextNeedsYouTerminal => return self.update(Message::GoToNextNeedsYouTerminal),
             PaletteNav::HidePanel => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::Hide))
             }
@@ -1483,6 +1486,7 @@ impl App {
             terminal_dock: self.terminals.dock(),
             sidebar_side: self.config.sidebar_side,
             update_ready: self.updater.view().ready.is_some(),
+            terminal_needs_you: self.terminal_list().first_needing_you().is_some(),
             tabs: self
                 .tab_labels()
                 .into_iter()
@@ -7491,6 +7495,14 @@ impl App {
                 }
             }
 
+            Message::GoToNextNeedsYouTerminal => {
+                // Like the other global shortcuts, not over a modal.
+                if self.modal == Modal::None {
+                    if let Some(id) = self.terminal_list().first_needing_you() {
+                        return self.reveal_terminal(id);
+                    }
+                }
+            }
             Message::OpenCommandPalette => {
                 // Never opens over another modal.
                 if self.modal == Modal::None {
