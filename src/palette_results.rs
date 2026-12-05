@@ -1444,4 +1444,21 @@ mod tests {
             Some(PaletteNav::Terminal { id: crate::terminal::TerminalId(7), kind: ProgramKind::Claude, dot: Dot::NeedsYou })
         );
     }
+
+    #[test]
+    fn open_in_new_tab_treats_terminal_rows_like_tab_rows() {
+        let terminal = PaletteNav::Terminal {
+            id: crate::terminal::TerminalId(1),
+            kind: ProgramKind::Generic,
+            dot: Dot::Idle,
+        };
+        // Both stay on their existing Tab: no page, so no new Tab.
+        assert!(!terminal.opens_page());
+        assert!(!PaletteNav::Tab(0).opens_page());
+        // Cmd+T chooses the highlighted row, so it lands on the same nav.
+        let mut data = data();
+        data.terminals = vec![term(1, "api", Dot::NeedsYou)];
+        let state = PaletteState::new(data);
+        assert!(!state.chosen().unwrap().opens_page());
+    }
 }
