@@ -113,14 +113,24 @@ impl TerminalListState {
     /// Fold a snapshot taken at `now` into the state and return the rows.
     pub fn build(&mut self, snaps: &[TerminalSnapshot], now: Instant) -> TerminalList {
         self.entries.retain(|id, _| snaps.iter().any(|s| s.id == *id));
-        let rows = snaps
+        let mut rows: Vec<TerminalRow> = snaps
             .iter()
             .map(|snap| {
                 let entry = self.commit(snap, now);
                 TerminalRow { id: snap.id, bucket: entry.bucket, entered: entry.entered }
             })
             .collect();
-        TerminalList { rows }
+        // Stable: ties keep the snapshot's order.
+        rows.sort_by(|a, b| a.bucket.cmp(&b.bucket).then(b.entered.cmp(&a.entered)));
+        let mut counts = BucketCounts::default();
+        for row in &rows {
+            match row.bucket {
+                Bucket::NeedsYou => counts.needs_you += 1,
+                Bucket::Working => counts.working += 1,
+                Bucket::Idle => counts.idle += 1,
+            }
+        }
+        TerminalList { rows, counts }
     }
 
     /// Decide the committed bucket for one Terminal: moves take effect at
@@ -159,10 +169,30 @@ pub struct TerminalRow {
     pub entered: Instant,
 }
 
-/// The rows, in display order.
+/// How many Terminals sit in each bucket.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BucketCounts {
+    pub needs_you: usize,
+    pub working: usize,
+    pub idle: usize,
+}
+
+impl BucketCounts {
+    pub fn get(&self, bucket: Bucket) -> usize {
+        match bucket {
+            Bucket::NeedsYou => self.needs_you,
+            Bucket::Working => self.working,
+            Bucket::Idle => self.idle,
+        }
+    }
+}
+
+/// The rows in display order (Needs you, Working, Idle; newest move first
+/// within each), and the count per bucket.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalList {
     pub rows: Vec<TerminalRow>,
+    pub counts: BucketCounts,
 }
 
 /// The bucket the rules give a snapshot at this instant, before any
@@ -336,5 +366,57 @@ mod tests {
         state.build(&[], clock.at(1));
         let r = state.build(&[busy(true)], clock.at(5));
         assert_eq!(row_of(&r, 1).entered, clock.at(5));
+    }
+
+    fn ids(list: &TerminalList) -> Vec<u64> {
+        list.rows.iter().map(|r| r.id.0).collect()
+    }
+
+    fn with(id: u64, s: TerminalSnapshot) -> TerminalSnapshot {
+        TerminalSnapshot { id: TerminalId(id), ..s }
+    }
+
+    #[test]
+    fn orders_by_bucket_then_newest_move_first() {
+        let clock = Clock(Instant::now());
+        let mut state = TerminalListState::default();
+        let need = |id| with(id, TerminalSnapshot { need: Some(Need::Done), ..snap() });
+        let work = |id| with(id, busy(true));
+        let idle = |id| with(id, snap());
+        // Seen at distinct times, each in its bucket from the start.
+        state.build(&[idle(1)], clock.at(0));
+        state.build(&[idle(1), work(2)], clock.at(1));
+        state.build(&[idle(1), work(2), need(3)], clock.at(2));
+        state.build(&[idle(1), work(2), need(3), idle(4)], clock.at(3));
+        state.build(&[idle(1), work(2), need(3), idle(4), work(5)], clock.at(4));
+        let list = state.build(&[idle(1), work(2), need(3), idle(4), work(5), need(6)], clock.at(5));
+        assert_eq!(ids(&list), vec![6, 3, 5, 2, 4, 1]);
+        assert_eq!(list.counts, BucketCounts { needs_you: 2, working: 2, idle: 2 });
+    }
+
+    #[test]
+    fn a_fresh_move_jumps_to_the_top_of_its_bucket() {
+        let clock = Clock(Instant::now());
+        let mut state = TerminalListState::default();
+        state.build(&[busy_id(1, true), busy_id(2, false)], clock.at(0));
+        let list = state.build(&[busy_id(1, true), busy_id(2, true)], clock.at(5));
+        assert_eq!(ids(&list), vec![2, 1]);
+    }
+
+    fn busy_id(id: u64, active: bool) -> TerminalSnapshot {
+        with(id, busy(active))
+    }
+
+    #[test]
+    fn ties_keep_the_snapshot_order_and_empty_buckets_count_zero() {
+        let clock = Clock(Instant::now());
+        let mut state = TerminalListState::default();
+        let list = state.build(&[with(7, snap()), with(3, snap()), with(5, snap())], clock.at(0));
+        assert_eq!(ids(&list), vec![7, 3, 5]);
+        assert_eq!(list.counts, BucketCounts { needs_you: 0, working: 0, idle: 3 });
+        assert_eq!(list.counts.get(Bucket::Idle), 3);
+        let empty = state.build(&[], clock.at(1));
+        assert!(empty.rows.is_empty());
+        assert_eq!(empty.counts, BucketCounts::default());
     }
 }
