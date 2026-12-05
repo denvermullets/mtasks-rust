@@ -2,17 +2,20 @@
 //! pinned between the scrolling team list and the footer. It only draws the
 //! rows `crate::terminal_list` already ordered; it has no keyboard focus.
 
+use std::time::Instant;
+
 use iced::widget::{column, container, row, Column};
 use iced::{Alignment, Background, Border, Color, Element, Length, Theme};
 
 use crate::app::Message;
-use crate::terminal_list::{Dot, TerminalList, TerminalRow};
+use crate::terminal::age::compact_age;
+use crate::terminal_list::{Dot, ProgramKind, TerminalList, TerminalRow};
 use crate::theme as t;
 use crate::views::text;
 
 /// Rows shown before the section scrolls inside itself.
 pub const MAX_ROWS: usize = 6;
-const ROW_HEIGHT: f32 = 24.0;
+const ROW_HEIGHT: f32 = 40.0;
 const ROW_INSET: f32 = 8.0;
 
 /// The body's height for `rows` rows: the rows, capped at `MAX_ROWS`.
@@ -73,28 +76,72 @@ fn header<'a>(list: &TerminalList) -> Element<'a, Message> {
     .into()
 }
 
-fn simple_row<'a>(r: &TerminalRow) -> Element<'a, Message> {
-    container(text(r.name.clone()).size(13).color(t::text_primary()))
-        .padding([0, 14])
-        .height(ROW_HEIGHT)
-        .align_y(Alignment::Center)
-        .width(Length::Fill)
-        .into()
+/// The program's mark. Claude Code gets its own; everything else the generic
+/// terminal glyph.
+fn mark<'a>(kind: ProgramKind) -> Element<'a, Message> {
+    let (glyph, color) = match kind {
+        ProgramKind::Claude => ("\u{273B}", Color::from_rgb(0.85, 0.47, 0.34)),
+        ProgramKind::Generic => (">_", t::text_secondary()),
+    };
+    text(glyph).size(13).font(crate::fonts::SYMBOL).color(color).into()
+}
+
+/// The second line: the Tab's title, then what the Terminal is on.
+pub fn second_line(r: &TerminalRow) -> String {
+    if r.middle.is_empty() {
+        r.tab_title.clone()
+    } else {
+        format!("{} \u{b7} {}", r.tab_title, r.middle)
+    }
+}
+
+fn row_view<'a>(r: &TerminalRow, now: Instant) -> Element<'a, Message> {
+    let icon = row![mark(r.kind), dot(dot_color(r.dot))].spacing(2).align_y(Alignment::End).width(24);
+    let lines = column![
+        row![
+            text(r.name.clone()).size(13).color(t::text_primary()).wrapping(text::Wrapping::None),
+            iced::widget::space::horizontal(),
+            text(compact_age(now.saturating_duration_since(r.entered))).size(11).color(t::text_faint()),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+        container(text(second_line(r)).size(11).color(t::text_muted()).wrapping(text::Wrapping::None)).clip(true),
+    ]
+    .spacing(1)
+    .width(Length::Fill);
+    let bar = if r.current { t::accent() } else { Color::TRANSPARENT };
+    let content = row![
+        container(iced::widget::Space::new().width(3).height(28)).style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(bar)),
+            border: Border { radius: 2.0.into(), ..Default::default() },
+            ..Default::default()
+        }),
+        icon,
+        lines,
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    container(content).padding([0, 6]).height(ROW_HEIGHT).align_y(Alignment::Center).width(Length::Fill).into()
 }
 
 /// The section, or `None` when no Terminal is open (it takes no space then).
-pub fn view<'a>(list: &TerminalList) -> Option<Element<'a, Message>> {
+pub fn view<'a>(list: &TerminalList, now: Instant) -> Option<Element<'a, Message>> {
     if list.rows.is_empty() {
         return None;
     }
     let mut body = Column::new().spacing(0);
+    let mut prev = None;
     for r in &list.rows {
-        body = body.push(simple_row(r));
+        if prev.is_some_and(|b| b != r.bucket) {
+            body = body.push(container(iced::widget::rule::horizontal(1)).padding([3, 14]));
+        }
+        prev = Some(r.bucket);
+        body = body.push(row_view(r, now));
     }
     let col = column![
         iced::widget::rule::horizontal(1),
         header(list),
-        crate::views::scrollbar::scrollable(body).height(Length::Fixed(body_height(list.rows.len()))),
+        crate::views::scrollbar::scrollable(body).height(Length::Fixed(body_height(list.rows.len()) + 14.0)),
     ];
     Some(
         container(col)
@@ -126,8 +173,29 @@ mod tests {
         assert_eq!(body_height(6), body_height(40));
     }
 
+    fn row(tab: &str, middle: &str) -> TerminalRow {
+        TerminalRow {
+            id: crate::terminal::TerminalId(1),
+            tab_id: Default::default(),
+            bucket: crate::terminal_list::Bucket::Idle,
+            entered: Instant::now(),
+            kind: ProgramKind::Generic,
+            dot: Dot::Idle,
+            name: "zsh".into(),
+            tab_title: tab.into(),
+            middle: middle.into(),
+            current: false,
+        }
+    }
+
+    #[test]
+    fn second_line_is_tab_then_middle() {
+        assert_eq!(second_line(&row("JAIT App", "cargo")), "JAIT App \u{b7} cargo");
+        assert_eq!(second_line(&row("JAIT App", "")), "JAIT App");
+    }
+
     #[test]
     fn no_rows_means_no_section() {
-        assert!(view(&list(0, 0, 0)).is_none());
+        assert!(view(&list(0, 0, 0), Instant::now()).is_none());
     }
 }

@@ -9336,7 +9336,7 @@ impl App {
         });
         let sidebar_column = column![
             crate::views::scrollbar::scrollable(team_sidebar).height(Length::Fill),
-            crate::views::terminals_section::view(self.terminal_list()),
+            crate::views::terminals_section::view(self.terminal_list(), std::time::Instant::now()),
             team_list::footer(self.selected_team_id.is_some(), self.updater.view().needs_attention()),
         ];
 
