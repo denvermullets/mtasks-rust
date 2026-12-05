@@ -1307,8 +1307,6 @@ pub struct App {
     label_form: Option<labels_view::LabelFormState>,
     csv_import: Option<csv_import::CsvImportState>,
     show_help: bool,
-    /// The sidebar Terminals section is collapsed to its header.
-    terminals_section_collapsed: bool,
     /// The inline Properties card (issue and project pages) shows its "More"
     /// fields. Session-only.
     more_properties: bool,
@@ -4282,7 +4280,6 @@ impl App {
             label_form: None,
             csv_import: None,
             show_help: false,
-            terminals_section_collapsed: false,
             more_properties: false,
             pending_sync_count,
             config,
@@ -7591,7 +7588,9 @@ impl App {
             }
 
             Message::ToggleTerminalsSection => {
-                self.terminals_section_collapsed = !self.terminals_section_collapsed;
+                let mut new_cfg = self.config.clone();
+                new_cfg.terminals_section_collapsed = !new_cfg.terminals_section_collapsed;
+                self.save_config_change(new_cfg);
             }
 
             Message::ToggleHelp => {
@@ -9347,7 +9346,7 @@ impl App {
             crate::views::scrollbar::scrollable(team_sidebar).height(Length::Fill),
             crate::views::terminals_section::view(
                 self.terminal_list(),
-                self.terminals_section_collapsed,
+                self.config.terminals_section_collapsed,
                 std::time::Instant::now(),
             ),
             team_list::footer(self.selected_team_id.is_some(), self.updater.view().needs_attention()),
