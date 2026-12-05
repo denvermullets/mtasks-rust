@@ -184,6 +184,15 @@ pub enum TerminalMessage {
 /// How often a shown Terminal in a repo reads git again with no other cause.
 const GIT_POLL: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How often a Terminal in no Pane (or while the panel is off screen) reads git
+/// again: only the Terminals section's branch issue depends on it.
+const GIT_POLL_HIDDEN: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long a Terminal waits between git reads when nothing else prompts one.
+fn git_poll_interval(shown: bool) -> std::time::Duration {
+    if shown { GIT_POLL } else { GIT_POLL_HIDDEN }
+}
+
 /// One Terminal's git bar: where its shell is, and what git last said there.
 #[derive(Default)]
 struct GitWatch {
@@ -1299,7 +1308,7 @@ impl TerminalState {
         if self.chip.is_some() {
             subs.push(event::listen_with(|e, _status, _id| chip_event(&e)));
         }
-        if self.on_screen && self.shown.iter().any(Option::is_some) {
+        if self.shown.iter().any(Option::is_some) || !self.terminals.ids().is_empty() {
             subs.push(
                 iced::time::every(std::time::Duration::from_secs(1))
                     .map(|_| Message::Terminal(TerminalMessage::GitTick)),
@@ -1908,12 +1917,11 @@ impl TerminalState {
     fn git_tick(&mut self) -> Task<Message> {
         let live = self.terminals.ids();
         self.git.retain(|id, _| live.contains(id));
-        if !self.on_screen {
-            return Task::none();
-        }
         let now = std::time::Instant::now();
         let mut tasks = Vec::new();
-        for id in self.shown.iter().flatten().copied() {
+        // Every live Terminal is followed; those in no Pane read slowly.
+        for id in live {
+            let shown = self.on_screen && self.shown.contains(&Some(id));
             if self.terminals.is_exited(id) {
                 continue;
             }
@@ -1937,7 +1945,7 @@ impl TerminalState {
             let finished = w.busy && !busy;
             w.busy = busy;
             let Some(root) = root else { continue };
-            let due = moved || finished || w.read_at.is_none_or(|at| now.duration_since(at) >= GIT_POLL);
+            let due = moved || finished || w.read_at.is_none_or(|at| now.duration_since(at) >= git_poll_interval(shown));
             if !due || w.in_flight {
                 continue;
             }
@@ -2161,6 +2169,12 @@ impl TerminalState {
 mod tests {
     use super::*;
     use crate::db::terminal_records::Stored;
+
+    #[test]
+    fn hidden_terminals_read_git_slower_than_shown_ones() {
+        assert_eq!(git_poll_interval(true), GIT_POLL);
+        assert!(git_poll_interval(false) > GIT_POLL);
+    }
 
     fn record(key: &str, team: &str) -> Stored {
         Stored {
