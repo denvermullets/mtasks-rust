@@ -50,6 +50,33 @@ pub struct TerminalSnapshot {
     pub report: Option<ProgramReport>,
     /// The latest CPU sample over the foreground group: used enough CPU.
     pub cpu_active: bool,
+    /// The title the program set in its OSC 7501 report; empty if none.
+    pub program_title: String,
+    /// The issue identifier from the Terminal's branch, if any.
+    pub branch_issue: Option<String>,
+    /// The foreground program's name (a shell at a prompt: the shell).
+    pub program_name: String,
+    pub kind: ProgramKind,
+}
+
+/// Which program a row's mark stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramKind {
+    Claude,
+    Generic,
+}
+
+/// The colour of a row's state dot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dot {
+    /// Needs you (amber).
+    NeedsYou,
+    /// Needs you because the program failed (red).
+    NeedsYouError,
+    /// Working (accent).
+    Working,
+    /// Idle (muted).
+    Idle,
 }
 
 /// Why a Terminal is in the bucket the rules give it right now.
@@ -117,7 +144,7 @@ impl TerminalListState {
             .iter()
             .map(|snap| {
                 let entry = self.commit(snap, now);
-                TerminalRow { id: snap.id, bucket: entry.bucket, entered: entry.entered }
+                TerminalRow::new(snap, entry.bucket, entry.entered)
             })
             .collect();
         // Stable: ties keep the snapshot's order.
@@ -164,9 +191,55 @@ impl TerminalListState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalRow {
     pub id: TerminalId,
+    pub tab_id: TabId,
     pub bucket: Bucket,
     /// When the Terminal entered its bucket; the row shows `now - entered`.
     pub entered: Instant,
+    pub kind: ProgramKind,
+    pub dot: Dot,
+    pub name: String,
+    pub tab_title: String,
+    /// What the Terminal is on: the program's title, else the branch's
+    /// issue, else the foreground program's name.
+    pub middle: String,
+    /// On screen and focused.
+    pub current: bool,
+}
+
+impl TerminalRow {
+    fn new(snap: &TerminalSnapshot, bucket: Bucket, entered: Instant) -> Self {
+        let dot = match bucket {
+            Bucket::NeedsYou if snap.need == Some(Need::Error) => Dot::NeedsYouError,
+            Bucket::NeedsYou => Dot::NeedsYou,
+            Bucket::Working => Dot::Working,
+            Bucket::Idle => Dot::Idle,
+        };
+        TerminalRow {
+            id: snap.id,
+            tab_id: snap.tab_id,
+            bucket,
+            entered,
+            kind: snap.kind,
+            dot,
+            name: snap.name.clone(),
+            tab_title: snap.tab_title.clone(),
+            middle: middle_text(snap),
+            current: snap.current,
+        }
+    }
+}
+
+/// The second line's tail: program title, else branch issue, else program
+/// name. Empty values fall through.
+fn middle_text(snap: &TerminalSnapshot) -> String {
+    let title = snap.program_title.trim();
+    if !title.is_empty() {
+        return title.to_string();
+    }
+    match snap.branch_issue.as_deref().map(str::trim) {
+        Some(issue) if !issue.is_empty() => issue.to_string(),
+        _ => snap.program_name.clone(),
+    }
 }
 
 /// How many Terminals sit in each bucket.
@@ -218,6 +291,10 @@ mod tests {
             fg_pgid: Some(100),
             report: None,
             cpu_active: false,
+            program_title: String::new(),
+            branch_issue: None,
+            program_name: "zsh".into(),
+            kind: ProgramKind::Generic,
         }
     }
 
@@ -405,6 +482,64 @@ mod tests {
 
     fn busy_id(id: u64, active: bool) -> TerminalSnapshot {
         with(id, busy(active))
+    }
+
+    fn only_row(s: TerminalSnapshot) -> TerminalRow {
+        let mut state = TerminalListState::default();
+        state.build(&[s], Instant::now()).rows.remove(0)
+    }
+
+    #[test]
+    fn middle_text_falls_back_title_then_issue_then_program() {
+        let issue = Some("JRST-624".to_string());
+        let cases = [
+            ("title wins", "Fixing tests", issue.clone(), "Fixing tests"),
+            ("title is trimmed", "  Fixing  ", None, "Fixing"),
+            ("empty title falls to the issue", "", issue.clone(), "JRST-624"),
+            ("blank title falls to the issue", "   ", issue.clone(), "JRST-624"),
+            ("no issue falls to the program", "", None, "zsh"),
+            ("empty issue falls to the program", "", Some(String::new()), "zsh"),
+        ];
+        for (name, title, branch_issue, want) in cases {
+            let row = only_row(TerminalSnapshot { program_title: title.into(), branch_issue, ..snap() });
+            assert_eq!(row.middle, want, "{name}");
+        }
+    }
+
+    #[test]
+    fn dot_follows_the_bucket_and_error_is_red() {
+        let cases = [
+            ("blocked", TerminalSnapshot { need: Some(Need::Blocked(BlockKind::Question)), ..snap() }, Dot::NeedsYou),
+            ("error", TerminalSnapshot { need: Some(Need::Error), ..snap() }, Dot::NeedsYouError),
+            ("done", TerminalSnapshot { need: Some(Need::Done), ..snap() }, Dot::NeedsYou),
+            ("notified", TerminalSnapshot { need: Some(Need::Notified), ..snap() }, Dot::NeedsYou),
+            ("working", busy(true), Dot::Working),
+            ("idle", snap(), Dot::Idle),
+            ("bell is idle", TerminalSnapshot { need: Some(Need::Bell), ..snap() }, Dot::Idle),
+        ];
+        for (name, s, want) in cases {
+            assert_eq!(only_row(s).dot, want, "{name}");
+        }
+    }
+
+    #[test]
+    fn identity_kind_and_current_pass_through() {
+        let s = TerminalSnapshot {
+            id: TerminalId(9),
+            name: "agent".into(),
+            tab_title: "JRST-624".into(),
+            current: true,
+            kind: ProgramKind::Claude,
+            ..snap()
+        };
+        let tab = s.tab_id;
+        let row = only_row(s);
+        assert_eq!(
+            (row.id, row.tab_id, row.name.as_str(), row.tab_title.as_str(), row.current, row.kind),
+            (TerminalId(9), tab, "agent", "JRST-624", true, ProgramKind::Claude)
+        );
+        let row = only_row(snap());
+        assert_eq!((row.current, row.kind), (false, ProgramKind::Generic));
     }
 
     #[test]
