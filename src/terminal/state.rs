@@ -343,6 +343,11 @@ pub struct TerminalState {
     git: HashMap<TerminalId, GitWatch>,
     /// The slot whose git bar has its file list open.
     git_files: Option<usize>,
+    /// What the Terminals section remembers per Terminal between rebuilds
+    /// (time in bucket, Working linger). Memory only, never synced.
+    list_state: crate::terminal_list::TerminalListState,
+    /// The Terminals section's rows and counts as of the last `refresh_list`.
+    list: crate::terminal_list::TerminalList,
 }
 
 /// A banner about one Terminal, for the app to post. A click on it reveals
@@ -402,6 +407,8 @@ impl TerminalState {
             actions_menu: false,
             git: HashMap::new(),
             git_files: None,
+            list_state: Default::default(),
+            list: Default::default(),
         }
     }
 
@@ -1724,6 +1731,69 @@ impl TerminalState {
         }
     }
 
+    /// The Terminals section's rows and counts, ordered, as of the last
+    /// `refresh_list`. Every consumer (sidebar, Cmd+P, palette) reads this.
+    pub fn list(&self) -> &crate::terminal_list::TerminalList {
+        &self.list
+    }
+
+    /// Rebuild `list` from every Open Terminal in every open Tab. `tabs` is
+    /// each open Tab's id and title (Terminals of other Tabs are left out),
+    /// `active` the Tab on screen. A Terminal that stopped, closed or lost its
+    /// Tab drops its per-Terminal list state here.
+    pub fn refresh_list(&mut self, tabs: &[(TabId, String)], active: Option<TabId>, now: std::time::Instant) {
+        let snaps = self.list_snapshots(tabs, active);
+        self.list = self.list_state.build(&snaps, now);
+    }
+
+    /// One snapshot per Open Terminal (live shell, not exited) in an open
+    /// Tab, in Tab bar order then strip order.
+    fn list_snapshots(
+        &self,
+        tabs: &[(TabId, String)],
+        active: Option<TabId>,
+    ) -> Vec<crate::terminal_list::TerminalSnapshot> {
+        use crate::terminal_list as tl;
+        let focused = self.focused_terminal().filter(|_| self.on_screen);
+        let mut snaps = Vec::new();
+        for (tab, title) in tabs {
+            for r in self.roster.of_tab(*tab) {
+                if !r.shell || self.terminals.is_exited(r.id) {
+                    continue;
+                }
+                let report = self.terminals.program_report(r.id);
+                let branch_issue = self
+                    .git
+                    .get(&r.id)
+                    .and_then(|w| w.status.as_ref())
+                    .and_then(|s| match s.head.as_ref() {
+                        Some(super::git::Head::Branch(b)) => super::git::branch_issue(b, &self.team_labels),
+                        _ => None,
+                    })
+                    .map(|i| i.label);
+                snaps.push(tl::TerminalSnapshot {
+                    id: r.id,
+                    tab_id: *tab,
+                    tab_title: title.clone(),
+                    name: r.name.clone(),
+                    current: Some(*tab) == active && focused == Some(r.id),
+                    need: self.attention.get(&r.id).copied(),
+                    busy: self.terminals.is_busy(r.id),
+                    fg_pgid: self.terminals.foreground_pgid(r.id),
+                    report: report.as_ref().map(|p| tl::ProgramReport { state: p.state, pgid: p.pgid }),
+                    // JRST-640 fills these from the activity sampler: quiet
+                    // and Generic until then.
+                    cpu_active: false,
+                    kind: tl::ProgramKind::Generic,
+                    program_title: report.as_ref().map(|p| p.title.clone()).unwrap_or_default(),
+                    program_name: report.map(|p| p.app).unwrap_or_default(),
+                    branch_issue,
+                });
+            }
+        }
+        snaps
+    }
+
     /// The program's last status report in `id`, with its foreground pgid.
     pub fn program_report(&self, id: TerminalId) -> Option<super::ProgramReport> {
         self.terminals.program_report(id)
@@ -2800,6 +2870,88 @@ mod tests {
         t.roster.add(id, &Scope::new(Scope::tab_n(2), "a", None), None);
         t.reveal(id, Some(&a()));
         assert!(!t.stored_panel().visible);
+    }
+
+    // The Terminals section's list (JRST-639), over real /bin/sh shells.
+
+    fn open_sh(t: &mut TerminalState, tab: u128) -> TerminalId {
+        let config = SpawnConfig {
+            team: "a".into(),
+            cols: 80,
+            rows: 24,
+            theme: active_term_theme(),
+            cwd: None,
+            program: Some(("/bin/sh".into(), vec![])),
+        };
+        let id = t.terminals.spawn(config).unwrap();
+        t.roster.add(id, &Scope::new(Scope::tab_n(tab), "a", None), None);
+        id
+    }
+
+    fn tabs(ns: &[u128]) -> Vec<(TabId, String)> {
+        ns.iter().map(|n| (Scope::tab_n(*n), format!("Tab {n}"))).collect()
+    }
+
+    fn rows(t: &TerminalState) -> Vec<TerminalId> {
+        t.list().rows.iter().map(|r| r.id).collect()
+    }
+
+    fn finish(t: &mut TerminalState) {
+        for c in t.begin_shutdown() {
+            let _ = c.wait();
+        }
+    }
+
+    #[test]
+    fn the_list_has_open_terminals_of_open_tabs_including_the_active_one() {
+        let mut t = TerminalState::new();
+        let (one, two, closed) = (open_sh(&mut t, 1), open_sh(&mut t, 2), open_sh(&mut t, 3));
+        t.refresh_list(&tabs(&[1, 2]), Some(Scope::tab_n(1)), std::time::Instant::now());
+        let mut got = rows(&t);
+        got.sort_by_key(|id| id.0);
+        assert_eq!(got, vec![one, two], "the Tab that isn't open is left out");
+        assert!(!got.contains(&closed));
+        assert_eq!(t.list().counts.idle, 2);
+        let row = t.list().rows.iter().find(|r| r.id == one).unwrap();
+        assert_eq!((row.tab_id, row.tab_title.as_str()), (Scope::tab_n(1), "Tab 1"));
+        finish(&mut t);
+    }
+
+    #[test]
+    fn a_terminal_that_needs_you_moves_in_and_out_of_needs_you() {
+        let mut t = TerminalState::new();
+        let (one, two) = (open_sh(&mut t, 1), open_sh(&mut t, 1));
+        let tabs = tabs(&[1]);
+        let now = std::time::Instant::now();
+        t.set_window_focused(false);
+        t.take_signal(two, &status(super::super::ProgramState::Done));
+        t.refresh_list(&tabs, Some(Scope::tab_n(1)), now);
+        assert_eq!(t.list().counts.needs_you, 1);
+        assert_eq!(rows(&t), vec![two, one], "Needs you comes first");
+        t.attention.remove(&two);
+        t.refresh_list(&tabs, Some(Scope::tab_n(1)), now + std::time::Duration::from_secs(1));
+        assert_eq!((t.list().counts.needs_you, t.list().counts.idle), (0, 2));
+        finish(&mut t);
+    }
+
+    #[test]
+    fn stopped_and_closed_terminals_leave_the_list_and_their_state() {
+        let mut t = TerminalState::new();
+        let (one, _two, _three) = (open_sh(&mut t, 1), open_sh(&mut t, 2), open_sh(&mut t, 2));
+        let now = std::time::Instant::now();
+        t.refresh_list(&tabs(&[1, 2]), Some(Scope::tab_n(1)), now);
+        assert_eq!((t.list().rows.len(), t.list_state.len()), (3, 3));
+        // Tab 2 closes but may come back: its shells stop.
+        t.stop_tab(Scope::tab_n(2));
+        t.refresh_list(&tabs(&[1]), Some(Scope::tab_n(1)), now);
+        assert_eq!(rows(&t), vec![one]);
+        assert_eq!(t.list_state.len(), 1);
+        // A Terminal closed from the strip goes at once.
+        t.close(one);
+        t.refresh_list(&tabs(&[1]), Some(Scope::tab_n(1)), now);
+        assert!(t.list().rows.is_empty());
+        assert_eq!(t.list_state.len(), 0);
+        finish(&mut t);
     }
 }
 

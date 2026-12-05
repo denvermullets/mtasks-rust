@@ -4873,6 +4873,9 @@ impl App {
         };
         self.terminals.set_properties_open(properties_open);
         self.terminals.sync(panel_scope.as_ref());
+        // The Terminals section's list: rebuilt after every message, so Need
+        // set/cleared, focus, Tab open/close and Terminal start/stop show.
+        self.terminals.refresh_list(&self.tab_titles(), self.active_tab_id(), std::time::Instant::now());
         // A Terminal taking the keyboard takes it from the app's text fields
         // too: an editor left focused (a comment composer, say) would
         // otherwise also handle Cmd+V and the keys meant for the shell.
@@ -4940,6 +4943,13 @@ impl App {
                 })
                 .collect(),
         );
+    }
+
+    /// The Terminals section's ordered rows and per-bucket counts, rebuilt
+    /// after every message. The sidebar, Cmd+P and the palette read this.
+    #[allow(dead_code)] // read by the sidebar, Cmd+P and palette tickets
+    pub(crate) fn terminal_list(&self) -> &crate::terminal_list::TerminalList {
+        self.terminals.list()
     }
 
     /// Focus the Tab Terminal `id` belongs to, then show it and give it the

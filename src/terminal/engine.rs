@@ -371,6 +371,11 @@ impl Engine {
         fg.is_some_and(|fg| fg != self.pid as libc::pid_t)
     }
 
+    /// The PTY's foreground process group now, if it can be read.
+    pub(super) fn foreground_pgid(&self) -> Option<i32> {
+        self.master.lock().ok().and_then(|m| m.process_group_leader())
+    }
+
     pub(super) fn exited(&self) -> bool {
         self.shared.exited.load(Acquire)
     }
