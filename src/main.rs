@@ -38,6 +38,7 @@ mod sync;
 mod tab_state;
 mod tabs;
 mod terminal;
+mod terminal_list;
 mod theme;
 mod titlebar;
 mod undo_editor;
