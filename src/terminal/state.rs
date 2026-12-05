@@ -200,6 +200,11 @@ fn git_poll_interval(shown: bool) -> std::time::Duration {
     if shown { GIT_POLL } else { GIT_POLL_HIDDEN }
 }
 
+/// The poll interval has passed since the last read (or there was none).
+fn git_read_due(shown: bool, read_at: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    read_at.is_none_or(|at| now.duration_since(at) >= git_poll_interval(shown))
+}
+
 /// One Terminal's git bar: where its shell is, and what git last said there.
 #[derive(Default)]
 struct GitWatch {
@@ -1963,6 +1968,15 @@ impl TerminalState {
             let Some(pid) = self.terminals.pid(id) else { continue };
             let busy = self.terminals.is_busy(id);
             let w = self.git.entry(id).or_default();
+            let finished = w.busy && !busy;
+            w.busy = busy;
+            // A Terminal in no shown Pane is only looked at when its slow
+            // interval is up or a program just gave the prompt back: the
+            // 1 s tick costs it no folder or git work otherwise.
+            let interval_due = git_read_due(shown, w.read_at, now);
+            if !shown && !interval_due && !finished {
+                continue;
+            }
             // A folder that can't be read keeps the last one.
             let root = match super::git::live_cwd(pid) {
                 Some(cwd) => {
@@ -1977,10 +1991,12 @@ impl TerminalState {
                 w.root = root.clone();
                 w.status = None;
             }
-            let finished = w.busy && !busy;
-            w.busy = busy;
-            let Some(root) = root else { continue };
-            let due = moved || finished || w.read_at.is_none_or(|at| now.duration_since(at) >= git_poll_interval(shown));
+            let Some(root) = root else {
+                // Nothing to read here; look again after the interval.
+                w.read_at = Some(now);
+                continue;
+            };
+            let due = moved || finished || interval_due;
             if !due || w.in_flight {
                 continue;
             }
@@ -2205,6 +2221,18 @@ mod tests {
     use super::*;
     use super::super::activity::Activity;
     use crate::db::terminal_records::Stored;
+
+    #[test]
+    fn git_reads_are_due_on_the_interval_for_the_pane_that_shows_them() {
+        let t0 = std::time::Instant::now();
+        let secs = std::time::Duration::from_secs;
+        assert!(git_read_due(true, None, t0));
+        assert!(!git_read_due(true, Some(t0), t0 + secs(4)));
+        assert!(git_read_due(true, Some(t0), t0 + secs(5)));
+        // Off screen (or in no Pane) every Terminal waits the slow interval.
+        assert!(!git_read_due(false, Some(t0), t0 + secs(29)));
+        assert!(git_read_due(false, Some(t0), t0 + secs(30)));
+    }
 
     #[test]
     fn hidden_terminals_read_git_slower_than_shown_ones() {
@@ -3018,6 +3046,31 @@ mod tests {
             assert!(is_shell(&t.list().rows[0].middle), "a shell at a prompt shows the shell's name: {:?}", t.list().rows[0].middle);
         }
         assert_eq!(t.list().counts.idle, 1);
+        finish(&mut t);
+    }
+
+    #[test]
+    fn rebuilding_the_list_for_twenty_terminals_is_cheap() {
+        let mut t = TerminalState::new();
+        for _ in 0..20 {
+            open_sh(&mut t, 1);
+        }
+        let tabs = tabs(&[1]);
+        let active = Some(Scope::tab_n(1));
+        let now = std::time::Instant::now();
+        t.sample_activity(now);
+        t.refresh_list(&tabs, active, now);
+        let runs = 20;
+        let started = std::time::Instant::now();
+        for i in 0..runs {
+            t.refresh_list(&tabs, active, now + std::time::Duration::from_millis(i));
+        }
+        let each = started.elapsed() / runs as u32;
+        eprintln!("20-Terminal list rebuild: {each:?}");
+        assert_eq!(t.list().rows.len(), 20);
+        // One foreground read per Terminal: well under a millisecond in
+        // practice; the bound is loose so a busy machine does not flake.
+        assert!(each < std::time::Duration::from_millis(5), "rebuild took {each:?}");
         finish(&mut t);
     }
 

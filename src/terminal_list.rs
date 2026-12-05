@@ -274,9 +274,11 @@ pub struct TerminalList {
 }
 
 impl TerminalList {
-    /// The Terminal Cmd+P goes to: the first Needs-you row in list order.
+    /// The Terminal Cmd+P goes to: the first Needs-you row in list order that
+    /// is not the focused Terminal (the palette leaves that one out too, so
+    /// the shortcut and its palette row always agree).
     pub fn first_needing_you(&self) -> Option<TerminalId> {
-        self.rows.iter().find(|r| r.bucket == Bucket::NeedsYou).map(|r| r.id)
+        self.rows.iter().find(|r| r.bucket == Bucket::NeedsYou && !r.current).map(|r| r.id)
     }
 }
 
@@ -570,6 +572,23 @@ mod tests {
         );
         let row = only_row(snap());
         assert_eq!((row.current, row.kind), (false, ProgramKind::Generic));
+    }
+
+    #[test]
+    fn cmd_p_skips_the_focused_terminal_even_when_it_needs_you() {
+        let clock = Clock(Instant::now());
+        let mut state = TerminalListState::default();
+        let need = |id, current| with(id, TerminalSnapshot { need: Some(Need::Done), current, ..snap() });
+        // Only the focused Terminal needs you: nothing to go to.
+        let list = state.build(&[need(1, true), with(2, snap())], clock.at(0));
+        assert_eq!(list.counts.needs_you, 1);
+        assert_eq!(list.first_needing_you(), None);
+        // Another one needs you too, though it is older and so sorts below.
+        let list = state.build(&[need(1, true), with(2, snap()), need(3, false)], clock.at(1));
+        assert_eq!(ids(&list), vec![3, 1, 2]);
+        assert_eq!(list.first_needing_you(), Some(TerminalId(3)));
+        let list = state.build(&[need(1, true), need(3, false)], clock.at(2));
+        assert_eq!(list.first_needing_you(), Some(TerminalId(3)));
     }
 
     #[test]
