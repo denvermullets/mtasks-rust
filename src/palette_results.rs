@@ -351,7 +351,7 @@ fn push_terminals(needle: &str, data: &PaletteData, rows: &mut Vec<PaletteRow>) 
         let wanted = if needle.is_empty() {
             t.needs_you()
         } else {
-            false // typed queries: JRST-653
+            [&t.name, &t.middle, &t.tab_title].iter().any(|f| name_matches(needle, f))
         };
         if wanted {
             rows.push(PaletteRow {
@@ -1460,5 +1460,41 @@ mod tests {
         data.terminals = vec![term(1, "api", Dot::NeedsYou)];
         let state = PaletteState::new(data);
         assert!(!state.chosen().unwrap().opens_page());
+    }
+
+    #[test]
+    fn typed_query_finds_the_issue_first_then_the_terminal_before_commands() {
+        let mut data = issue_data(None, vec![si("i1", "JRST", Some(624), "Terminals section")]);
+        data.terminals = vec![SearchableTerminal { middle: "JRST-624".into(), ..term(1, "api", Dot::Idle) }];
+        data.terminal_panel_showing = true;
+        data.other_terminals = vec![(crate::terminal::TerminalId(9), "jrst-624 shell".into())];
+        let rows = palette_results("jrst-624", &data);
+        let labels: Vec<_> = rows.iter().map(|r| r.nav.label()).collect();
+        assert_eq!(labels, vec!["Issue", "Terminal", "Command"]);
+    }
+
+    #[test]
+    fn typed_query_matches_name_middle_and_tab_title_only() {
+        let mut data = data();
+        data.terminals = vec![term(1, "api", Dot::Idle)];
+        for hit in ["API", "fixing", "jait app"] {
+            assert_eq!(terminal_navs(&palette_results(hit, &data)).len(), 1, "{hit}");
+        }
+        // Not matched: the Terminal id, the dot or the kind.
+        for miss in ["claude", "idle", "needs"] {
+            assert!(terminal_navs(&palette_results(miss, &data)).is_empty(), "{miss}");
+        }
+    }
+
+    #[test]
+    fn typed_terminals_keep_sidebar_order_and_include_every_bucket() {
+        let mut data = data();
+        data.terminals = vec![
+            term(1, "web-a", Dot::Idle),
+            term(2, "web-b", Dot::NeedsYou),
+            term(3, "other", Dot::Working),
+        ];
+        let ids: Vec<_> = terminal_navs(&palette_results("web", &data)).into_iter().map(|i| i.0).collect();
+        assert_eq!(ids, vec![1, 2]);
     }
 }
