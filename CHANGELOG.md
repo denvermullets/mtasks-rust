@@ -1,10 +1,10 @@
-<!-- last-sha: ec223e2613c740b614a31ef6ab650acf820ae5d1 -->
+<!-- last-sha: 0110d31f76ab4c81740961902074b92569465479 -->
 # What's new
 
 ## 0.22.0 · 2026-12-05
 - **Copy images.** Right-click an image in the full-screen viewer, or an image attachment's thumbnail, and choose "Copy image" to put it on your clipboard. Pasted images without a file type now open in Preview instead of TextEdit.
 - **Emoji & Symbols everywhere.** Ctrl+Cmd+Space (or Edit → Emoji & Symbols) opens the Mac's emoji viewer, and what you pick goes into whichever text field you're typing in.
-- **Know where a terminal is.** The bar under a terminal now leads with the name of the folder it's in (hover for the full path), even outside a git repository, so a terminal pulled in from another tab still tells you which project it's in.
+- **Know where a terminal is.** The bar under a terminal now leads with the name of the folder it's in (hover for the full path), even outside a git repository, so a terminal pulled in from another tab still tells you which project it's in. A terminal that belongs to a team also shows a chip with the team's identifier; click it to jump back to that team's board.
 - **Notifications open in a new tab.** Pressing Enter on a notification opens its issue in a new tab, leaving your Inbox where it was.
 - **Fixes.** On narrow panels, a long parent issue title on a sub-issue now wraps instead of squeezing the Change and Remove buttons.
 
