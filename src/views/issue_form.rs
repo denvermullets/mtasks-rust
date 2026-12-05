@@ -28,6 +28,12 @@ pub struct IssueFormState {
     pub project_id: Option<String>,
     /// Local member UUID; `None` = no assignee.
     pub assignee_id: Option<String>,
+    /// Edit only: the issue's project on a team this install doesn't sync
+    /// (`KEY · Name`), shown while `project_id` is `None`. Picking any
+    /// project clears it, and Save then really clears it on the server.
+    pub ext_project_label: Option<String>,
+    /// Edit only: the assignee who isn't a local member, likewise.
+    pub ext_assignee_name: Option<String>,
     /// Points; `None` = no estimate.
     pub estimate: Option<f64>,
     /// `YYYY-MM-DD`, or empty for none. Checked on Save.
@@ -73,6 +79,8 @@ impl IssueFormState {
             parent_issue_id: None,
             project_id: None,
             assignee_id: None,
+            ext_project_label: None,
+            ext_assignee_name: None,
             estimate: None,
             due_date: String::new(),
             files: Vec::new(),
@@ -120,6 +128,8 @@ impl IssueFormState {
             parent_issue_id: issue.parent_issue_id.clone(),
             project_id: issue.project_id.clone(),
             assignee_id: issue.assignee_id.clone(),
+            ext_project_label: None,
+            ext_assignee_name: None,
             estimate: issue.estimate,
             due_date: issue.due_date.clone().unwrap_or_default(),
             files: Vec::new(),
@@ -257,7 +267,7 @@ pub fn menu_options(
                     choices
                         .projects
                         .iter()
-                        .map(|p| ProjectOption::Project { id: p.id.clone(), name: p.name.clone() }),
+                        .map(|(p, label)| ProjectOption::Project { id: p.id.clone(), name: label.clone() }),
                 )
                 .collect();
             if choices.can_create_project {
@@ -295,7 +305,9 @@ pub fn menu_options(
 /// Project" can make one for this issue's team.
 pub struct Choices<'a> {
     pub members: Vec<&'a Member>,
-    pub projects: Vec<&'a Project>,
+    /// Pickable projects with their label (`KEY · Name` for another team's),
+    /// the home team's first.
+    pub projects: Vec<(&'a Project, String)>,
     pub can_create_project: bool,
 }
 
@@ -438,8 +450,9 @@ pub fn page<'a>(
     let project_name = choices
         .projects
         .iter()
-        .find(|p| Some(&p.id) == form.project_id.as_ref())
-        .map(|p| p.name.clone())
+        .find(|(p, _)| Some(&p.id) == form.project_id.as_ref())
+        .map(|(_, label)| label.clone())
+        .or_else(|| form.project_id.is_none().then(|| form.ext_project_label.clone()).flatten())
         .unwrap_or_else(|| "No project".to_string());
     let project = chip(FormMenu::Project, form_page::chip_face(ICON_PROJECT, project_name));
 

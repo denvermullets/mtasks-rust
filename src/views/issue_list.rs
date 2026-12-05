@@ -303,7 +303,7 @@ pub fn issue_row<'a>(
             .project_id
             .as_ref()
             .and_then(|id| data.projects.iter().find(|p| p.id == *id))
-            .map(|p| p.name.clone())
+            .map(|p| crate::display::project_label(p, &issue.team_id, data.teams))
             .unwrap_or_default();
         r = r.push(body_text(name, W_PROJECT));
     }

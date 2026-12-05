@@ -1104,6 +1104,36 @@ const MIGRATIONS: &[Migration] = &[
             );
         ",
     },
+    Migration {
+        version: 51,
+        name: "issues_unresolved_project_and_assignee",
+        up: "
+            -- Cross-team projects: an issue's project may belong to a team
+            -- this install doesn't sync, and its assignee may be a member of
+            -- that team only. Pull keeps the remote reference here (with a
+            -- label to show) instead of dropping it, and push sends it back,
+            -- so an unrelated local edit never clears the server's value.
+            ALTER TABLE issues ADD COLUMN ext_project_remote_id INTEGER;
+            ALTER TABLE issues ADD COLUMN ext_project_label TEXT;
+            ALTER TABLE issues ADD COLUMN ext_assignee_remote_id INTEGER;
+            ALTER TABLE issues ADD COLUMN ext_assignee_name TEXT;
+            -- A local change of project (or team) replaces the reference.
+            CREATE TRIGGER issues_clear_ext_project
+            AFTER UPDATE OF project_id, team_id ON issues
+            WHEN NEW.project_id IS NOT OLD.project_id OR NEW.team_id IS NOT OLD.team_id
+            BEGIN
+                UPDATE issues SET ext_project_remote_id = NULL, ext_project_label = NULL
+                WHERE id = NEW.id;
+            END;
+            CREATE TRIGGER issues_clear_ext_assignee
+            AFTER UPDATE OF assignee_id, team_id ON issues
+            WHEN NEW.assignee_id IS NOT OLD.assignee_id OR NEW.team_id IS NOT OLD.team_id
+            BEGIN
+                UPDATE issues SET ext_assignee_remote_id = NULL, ext_assignee_name = NULL
+                WHERE id = NEW.id;
+            END;
+        ",
+    },
 ];
 
 /// Migrations that rebuild a table other tables reference. They must run with

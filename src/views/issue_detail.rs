@@ -58,6 +58,11 @@ pub struct IssueDetailState {
     pub loaded: IssueFields,
     /// Activity shows only its last `RECENT_ACTIVITY` lines until "Show all".
     pub show_all_activity: bool,
+    /// The issue's project on a team this install doesn't sync (`KEY ·
+    /// Name`), shown while `project_id` is empty. Reloaded with the detail.
+    pub ext_project_label: Option<String>,
+    /// Its assignee who isn't a local member, likewise.
+    pub ext_assignee_name: Option<String>,
 }
 
 /// The buffered issue fields in the form a commit writes them. `estimate` is
@@ -134,6 +139,8 @@ impl IssueDetailState {
             composer_files: ComposerFiles::default(),
             loaded: IssueFields::default(),
             show_all_activity: false,
+            ext_project_label: None,
+            ext_assignee_name: None,
         }
     }
 
@@ -254,12 +261,12 @@ pub fn view<'a>(
         PropertiesPlacement::Hidden => (None, None),
         PropertiesPlacement::Sidebar => {
             let props =
-                properties(issue, detail, team, lanes, projects, members, deps, parent, picker, SIDEBAR_CONTROL_WIDTH);
+                properties(issue, detail, team, lanes, projects, teams, members, deps, parent, picker, SIDEBAR_CONTROL_WIDTH);
             (None, Some(sidebar_properties(props)))
         }
         PropertiesPlacement::Inline => {
             let props =
-                properties(issue, detail, team, lanes, projects, members, deps, parent, picker, INLINE_CONTROL_WIDTH);
+                properties(issue, detail, team, lanes, projects, teams, members, deps, parent, picker, INLINE_CONTROL_WIDTH);
             (Some(inline_properties(props, more_properties, Message::ToggleMoreProperties)), None)
         }
     };
@@ -367,6 +374,7 @@ fn properties<'a>(
     team: Option<&'a Team>,
     lanes: &'a [Lane],
     projects: &'a [Project],
+    teams: &'a [Team],
     members: &'a [Member],
     deps: &'a DependencyGroups,
     parent: Option<&'a Issue>,
@@ -378,7 +386,8 @@ fn properties<'a>(
         .project_id
         .as_ref()
         .and_then(|id| projects.iter().find(|p| &p.id == id))
-        .map(|p| p.name.clone());
+        .map(|p| crate::display::project_label(p, &issue.team_id, teams))
+        .or_else(|| detail.ext_project_label.clone());
 
     let member_options: Vec<MemberOption> = std::iter::once(MemberOption {
         id: None,
@@ -389,9 +398,13 @@ fn properties<'a>(
         name: m.name.clone(),
     }))
     .collect();
+    // An assignee who isn't a local member (another team's) shows as the
+    // placeholder; picking any row, "Unassigned" included, replaces it.
+    let ext_assignee = detail.ext_assignee_name.clone().filter(|_| issue.assignee_id.is_none());
     let selected_assignee = member_options
         .iter()
         .find(|o| o.id == issue.assignee_id)
+        .filter(|_| ext_assignee.is_none())
         .cloned();
 
     // Creator is read-only (set on create); resolve the local member's name.
@@ -415,6 +428,7 @@ fn properties<'a>(
         pick_list(member_options, selected_assignee, |o: MemberOption| {
             Message::IssueDetailAssigneeChanged(o.id)
         })
+        .placeholder(ext_assignee.unwrap_or_default())
         .width(Length::Fill)
         .text_size(type_scale::SM)
         .padding(SIDEBAR_CONTROL_PADDING)

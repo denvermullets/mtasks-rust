@@ -141,7 +141,7 @@ pub fn view<'a>(
     let identifier = team.map(|t| t.identifier.as_str()).unwrap_or("");
     // Worked out locally, not read from the synced (often stale) flag.
     let today = progress_chart::today();
-    let behind_ids: HashSet<&str> = roadmap_scope(projects)
+    let behind_ids: HashSet<&str> = roadmap_scope(projects, team)
         .filter(|p| progress_chart::behind_schedule(p, issues, today))
         .map(|p| p.id.as_str())
         .collect();
@@ -149,7 +149,7 @@ pub fn view<'a>(
 
     // Projects on the roadmap drive the header counts (mirrors the Rails
     // controller, which flattens the three lanes' values).
-    let on_roadmap: Vec<&Project> = roadmap_scope(projects)
+    let on_roadmap: Vec<&Project> = roadmap_scope(projects, team)
         .filter(|p| p.roadmap_commitment.is_some())
         .collect();
     let behind = on_roadmap.iter().filter(|p| is_behind(p)).count();
@@ -201,7 +201,7 @@ pub fn view<'a>(
     // One lane block per commitment.
     let mut lanes = column![].spacing(12).width(Length::Fill);
     for (commitment, label, subtitle, dot) in lane_defs() {
-        let mut in_lane: Vec<&Project> = roadmap_scope(projects)
+        let mut in_lane: Vec<&Project> = roadmap_scope(projects, team)
             .filter(|p| p.roadmap_commitment == Some(commitment))
             .filter(|p| header::project_matches(p, needle))
             .collect();
@@ -766,9 +766,13 @@ fn divider<'a>() -> Element<'a, Message> {
 
 /// Projects eligible for the roadmap at all: everything but completed ones
 /// (mirrors `current_team.projects.not_completed` in the Rails controller).
-fn roadmap_scope(projects: &[Project]) -> impl Iterator<Item = &Project> {
+/// The team's own non-completed projects. The loaded list also holds other
+/// teams' projects that the team's issues sit in; those aren't on its roadmap.
+fn roadmap_scope<'a>(projects: &'a [Project], team: Option<&Team>) -> impl Iterator<Item = &'a Project> {
+    let team_id = team.map(|t| t.id.clone());
     projects
         .iter()
+        .filter(move |p| team_id.as_ref().is_none_or(|t| *t == p.team_id))
         .filter(|p| p.status != Some(ProjectStatus::Completed))
 }
 
@@ -797,7 +801,7 @@ pub fn add_modal_view<'a>(
 ) -> Element<'a, Message> {
     let identifier = team.map(|t| t.identifier.as_str()).unwrap_or("");
 
-    let mut off_roadmap: Vec<&Project> = roadmap_scope(projects)
+    let mut off_roadmap: Vec<&Project> = roadmap_scope(projects, team)
         .filter(|p| p.roadmap_commitment.is_none())
         .collect();
     off_roadmap.sort_by_key(|p| p.name.to_lowercase());

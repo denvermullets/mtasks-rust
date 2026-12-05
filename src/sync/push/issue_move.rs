@@ -130,6 +130,14 @@ fn apply_move_response(conn: &Connection, entity_id: &str, dto: &IssueDto) -> Re
             .or(issue.assignee_id.clone()),
         None => None,
     };
+    // The server decides whether the project survived the move.
+    let project_id = match &dto.project {
+        Some(r) => queries::find_project_by_remote_id(conn, r.id)
+            .map_err(|e| format!("db: {e}"))?
+            .map(|p| p.id)
+            .or(issue.project_id.clone()),
+        None => None,
+    };
     let parent_issue_id = match &dto.parent_issue {
         Some(r) => queries::find_issue_by_remote_id(conn, r.id)
             .map_err(|e| format!("db: {e}"))?
@@ -138,9 +146,10 @@ fn apply_move_response(conn: &Connection, entity_id: &str, dto: &IssueDto) -> Re
         None => None,
     };
     conn.execute(
-        "UPDATE issues SET team_number = ?1, lane_id = ?2, assignee_id = ?3, parent_issue_id = ?4
-         WHERE id = ?5",
-        rusqlite::params![team_number, lane_id, assignee_id, parent_issue_id, entity_id],
+        "UPDATE issues SET team_number = ?1, lane_id = ?2, assignee_id = ?3, parent_issue_id = ?4,
+                project_id = ?5
+         WHERE id = ?6",
+        rusqlite::params![team_number, lane_id, assignee_id, parent_issue_id, project_id, entity_id],
     )
     .map_err(|e| format!("db: {e}"))?;
     Ok(())

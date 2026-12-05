@@ -347,8 +347,14 @@ fn build_issue_params(
     clear_parent: bool,
 ) -> Result<IssueParams, Outcome> {
     let lane_id = require_remote_id(conn, "lanes", &issue.lane_id)?;
-    let project_id = optional_remote_id(conn, "projects", issue.project_id.as_deref())?;
-    let assignee_id = optional_remote_id(conn, "members", issue.assignee_id.as_deref())?;
+    // A project or assignee this install can't resolve (another team's) is
+    // echoed back, so an unrelated edit doesn't clear it on the server.
+    let ext = queries::issue_ext_refs(conn, &issue.id)
+        .map_err(|e| Outcome::LeavePending(format!("db: {e}")))?;
+    let project_id = optional_remote_id(conn, "projects", issue.project_id.as_deref())?
+        .or(ext.project.map(|p| p.0));
+    let assignee_id = optional_remote_id(conn, "members", issue.assignee_id.as_deref())?
+        .or(ext.assignee.map(|a| a.0));
     let parent_issue_id = optional_remote_id(conn, "issues", issue.parent_issue_id.as_deref())?;
     let label_ids = build_label_ids(conn, &issue.id)?;
 
@@ -557,6 +563,28 @@ mod tests {
         for key in ["estimate", "due_date", "assignee_id", "project_id"] {
             assert_eq!(json.get(key), Some(&serde_json::Value::Null), "{key}");
         }
+    }
+
+    #[test]
+    fn an_unresolved_project_and_assignee_are_echoed_not_cleared() {
+        // Another team's project and assignee, which this install doesn't
+        // sync: an unrelated edit must send them back, not null.
+        let (conn, _) = moved_locally();
+        conn.execute(
+            "UPDATE issues SET assignee_id = NULL, project_id = NULL,
+                    ext_project_remote_id = 77, ext_project_label = 'OPS · Launch',
+                    ext_assignee_remote_id = 88, ext_assignee_name = 'Bob'
+             WHERE id = 'i2'",
+            [],
+        )
+        .unwrap();
+        let json = pushed_parent_json(&build_issue_params(&conn, &issue_row(&conn, "i2"), false).unwrap());
+        assert_eq!((json["project_id"].clone(), json["assignee_id"].clone()), (77.into(), 88.into()));
+        // An explicit clear forgets them, and null goes out.
+        crate::db::queries::forget_issue_ext_refs(&conn, "i2", true, true).unwrap();
+        let json = pushed_parent_json(&build_issue_params(&conn, &issue_row(&conn, "i2"), false).unwrap());
+        assert_eq!(json["project_id"], serde_json::Value::Null);
+        assert_eq!(json["assignee_id"], serde_json::Value::Null);
     }
 
     #[test]

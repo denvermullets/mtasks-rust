@@ -224,7 +224,8 @@ fn pills<'a>(issue: &Issue, data: &CardData<'a>) -> Vec<Pill<'a>> {
             .as_ref()
             .and_then(|id| data.projects.iter().find(|p| p.id == *id))
         {
-            out.push(Pill::Fact { icon: Some(ICON_PROJECT), text: p.name.clone() });
+            let text = crate::display::project_label(p, &issue.team_id, data.teams);
+            out.push(Pill::Fact { icon: Some(ICON_PROJECT), text });
         }
     }
     if d.shows(CardProperty::Status) && d.group_by != GroupBy::Status {

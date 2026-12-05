@@ -629,11 +629,39 @@ impl ProjectIssueFilter {
 /// Newest = created desc; ID = team number asc; Status = lane position asc,
 /// then created desc; Updated = updated desc; Priority = priority asc, then
 /// created desc. Issues whose lane isn't in `lanes` sort after the known ones.
-pub fn sort_project_issues(issues: &mut [&Issue], sort: ProjectIssueSort, lanes: &[Lane]) {
+/// How a project reads on an issue of `home_team_id`: its name, or
+/// `KEY · Name` when it belongs to another team (a cross-team project).
+pub fn project_label(project: &Project, home_team_id: &str, teams: &[Team]) -> String {
+    if project.team_id == home_team_id {
+        return project.name.clone();
+    }
+    match teams.iter().find(|t| t.id == project.team_id) {
+        Some(t) => format!("{} · {}", t.identifier, project.name),
+        None => project.name.clone(),
+    }
+}
+
+/// `projects` with each name replaced by its label for an issue of
+/// `home_team_id`, for pickers that show `name` (the id is what's picked).
+pub fn labelled_projects(projects: Vec<Project>, home_team_id: &str, teams: &[Team]) -> Vec<Project> {
+    projects
+        .into_iter()
+        .map(|mut p| {
+            p.name = project_label(&p, home_team_id, teams);
+            p
+        })
+        .collect()
+}
+
+pub fn sort_project_issues(issues: &mut [&Issue], sort: ProjectIssueSort, lanes: &[Lane], teams: &[Team]) {
     use std::cmp::Reverse;
     match sort {
         ProjectIssueSort::Newest => issues.sort_by(|a, b| b.created_at.cmp(&a.created_at)),
-        ProjectIssueSort::Id => issues.sort_by_key(|i| i.team_number.unwrap_or(i32::MAX)),
+        // A project can hold several teams' issues: team identifier, then number.
+        ProjectIssueSort::Id => issues.sort_by_cached_key(|i| {
+            let key = teams.iter().find(|t| t.id == i.team_id).map(|t| t.identifier.clone());
+            (key.unwrap_or_default(), i.team_number.unwrap_or(i32::MAX))
+        }),
         ProjectIssueSort::Status => {
             let pos = |i: &Issue| {
                 lanes
@@ -921,6 +949,11 @@ fn buckets(axis: Axis, data: &Data<'_>, visible: &[&Issue]) -> Vec<Bucket> {
                         p.status,
                         Some(ProjectStatus::Completed | ProjectStatus::Cancelled)
                     ),
+                    // Another team's project (the team's issues sit in it).
+                    title: match data.team {
+                        Some(t) => project_label(p, &t.id, data.teams),
+                        None => p.name.clone(),
+                    },
                     ..b(&p.id, &p.name)
                 })
                 .collect();
@@ -1534,18 +1567,44 @@ mod tests {
         let ids = |v: &[&Issue]| v.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
         let mut v = vec![&a, &b, &c];
 
-        sort_project_issues(&mut v, ProjectIssueSort::Id, &lanes);
+        sort_project_issues(&mut v, ProjectIssueSort::Id, &lanes, &[]);
         assert_eq!(ids(&v), ["c", "a", "b"]);
-        sort_project_issues(&mut v, ProjectIssueSort::Newest, &lanes);
+        sort_project_issues(&mut v, ProjectIssueSort::Newest, &lanes, &[]);
         assert_eq!(ids(&v), ["c", "b", "a"]);
-        sort_project_issues(&mut v, ProjectIssueSort::Status, &lanes);
+        sort_project_issues(&mut v, ProjectIssueSort::Status, &lanes, &[]);
         assert_eq!(ids(&v), ["b", "c", "a"]); // Done lane first, then newest
-        sort_project_issues(&mut v, ProjectIssueSort::Updated, &lanes);
+        sort_project_issues(&mut v, ProjectIssueSort::Updated, &lanes, &[]);
         assert_eq!(ids(&v), ["a", "c", "b"]);
-        sort_project_issues(&mut v, ProjectIssueSort::Priority, &lanes);
+        sort_project_issues(&mut v, ProjectIssueSort::Priority, &lanes, &[]);
         assert_eq!(ids(&v), ["c", "b", "a"]); // priority 1s, newest first
         assert_eq!(ProjectIssueSort::default(), ProjectIssueSort::Id);
     }
+
+    #[test]
+    fn id_sort_orders_by_team_identifier_then_number() {
+        let lanes = [];
+        let teams = [team("ta", "APP"), team("tb", "OPS")];
+        let mut a = issue("a", "todo", 3);
+        let mut b = issue("b", "todo", 3);
+        let mut c = issue("c", "todo", 3);
+        (a.team_id, a.team_number) = ("tb".into(), Some(1));
+        (b.team_id, b.team_number) = ("ta".into(), Some(9));
+        (c.team_id, c.team_number) = ("ta".into(), Some(2));
+        let mut v = vec![&a, &b, &c];
+        sort_project_issues(&mut v, ProjectIssueSort::Id, &lanes, &teams);
+        let ids: Vec<&str> = v.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["c", "b", "a"]);
+    }
+
+    #[test]
+    fn another_teams_project_reads_key_dot_name() {
+        let teams = [team("ta", "APP"), team("tb", "OPS")];
+        let mut p = project("p", "Launch");
+        p.team_id = "tb".into();
+        assert_eq!(project_label(&p, "tb", &teams), "Launch");
+        assert_eq!(project_label(&p, "ta", &teams), "OPS · Launch");
+    }
+
 
     #[test]
     fn completed_hidden() {

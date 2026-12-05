@@ -667,11 +667,22 @@ pub fn move_issue_to_team(
         None => false,
     };
 
+    // Project: Rails keeps it when the mover is in the project's team. Every
+    // project stored locally is on a team this install syncs (one the user
+    // belongs to), so a local project stays, and the issue may become (or
+    // stop being) cross-team. A project on an unsynced team (an unresolved
+    // reference) is cleared: the move trigger drops it with the team change.
+    let ext_project: Option<i64> = tx.query_row(
+        "SELECT ext_project_remote_id FROM issues WHERE id = ?1",
+        params![issue_id],
+        |r| r.get(0),
+    )?;
+
     let team_number = next_team_number(&tx, target_team_id)?;
     let now = now_ts();
     tx.execute(
         "UPDATE issues SET team_id=?1, team_number=?2, lane_id=?3, assignee_id=?4,
-                project_id=NULL, parent_issue_id=?5, updated_at=?6 WHERE id=?7",
+                parent_issue_id=?5, updated_at=?6 WHERE id=?7",
         params![
             target_team_id,
             team_number,
@@ -698,7 +709,7 @@ pub fn move_issue_to_team(
         lane_id: lane.id.clone(),
         lane_fell_back: matched.is_none(),
         assignee_cleared: old.assignee_id.is_some() && new_assignee.is_none(),
-        project_cleared: old.project_id.is_some(),
+        project_cleared: ext_project.is_some(),
         parent_cleared: old.parent_issue_id.is_some() && !parent_kept,
         labels_removed,
         sub_issues_detached,
@@ -927,6 +938,64 @@ pub fn projects_for_team(conn: &Connection, team_id: &str) -> Result<Vec<Project
          FROM projects WHERE team_id = ?1 ORDER BY name",
     )?;
     let rows = stmt.query_map(params![team_id], Project::from_row)?;
+    rows.collect()
+}
+
+/// Other teams' projects that hold at least one of `team_id`'s live issues
+/// (cross-team projects seen from the issues' home team), by name. Used to
+/// name them on cards and to filter and group the home team's issues by them.
+pub fn other_team_projects_for_team(conn: &Connection, team_id: &str) -> Result<Vec<Project>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, remote_id, team_id, name, description, status, priority,
+                lead_id, start_date, due_date, roadmap_commitment,
+                velocity_score, completed_issues_count, total_issues_count,
+                progress_percentage, behind_schedule,
+                created_at, updated_at
+         FROM projects
+         WHERE team_id != ?1
+           AND id IN (SELECT project_id FROM issues
+                      WHERE team_id = ?1 AND deleted_at IS NULL AND project_id IS NOT NULL)
+         ORDER BY name",
+    )?;
+    let rows = stmt.query_map(params![team_id], Project::from_row)?;
+    rows.collect()
+}
+
+/// Every project an issue on `home_team_id` can join: the home team's, then
+/// other non-archived synced teams' (cross-team projects), by team identifier
+/// and name. Rails' rule is membership of the project's team, and every
+/// synced team is one the user (and token) can reach.
+pub fn pickable_projects(conn: &Connection, home_team_id: &str) -> Result<Vec<Project>> {
+    let mut stmt = conn.prepare(
+        "SELECT p.id, p.remote_id, p.team_id, p.name, p.description, p.status, p.priority,
+                p.lead_id, p.start_date, p.due_date, p.roadmap_commitment,
+                p.velocity_score, p.completed_issues_count, p.total_issues_count,
+                p.progress_percentage, p.behind_schedule,
+                p.created_at, p.updated_at
+         FROM projects p JOIN teams t ON t.id = p.team_id
+         WHERE p.team_id = ?1 OR t.archived_at IS NULL
+         ORDER BY p.team_id != ?1, t.identifier, p.name",
+    )?;
+    let rows = stmt.query_map(params![home_team_id], Project::from_row)?;
+    rows.collect()
+}
+
+/// A project's live issues whose home team isn't the project's team (its
+/// cross-team issues), on non-archived teams this install syncs.
+pub fn cross_team_issues_for_project(conn: &Connection, project_id: &str) -> Result<Vec<Issue>> {
+    let mut stmt = conn.prepare(
+        "SELECT i.id, i.title, i.description, i.priority, i.team_number, i.due_date, i.estimate,
+                i.started_at, i.completed_at, i.canceled_at, i.lane_id, i.team_id,
+                i.project_id, i.parent_issue_id, i.assignee_id, i.creator_id,
+                i.remote_id, i.created_at, i.updated_at
+         FROM issues i
+         JOIN projects p ON p.id = i.project_id
+         JOIN teams t ON t.id = i.team_id
+         WHERE i.project_id = ?1 AND i.team_id != p.team_id
+           AND i.deleted_at IS NULL AND t.archived_at IS NULL
+         ORDER BY i.priority, i.created_at",
+    )?;
+    let rows = stmt.query_map(params![project_id], Issue::from_row)?;
     rows.collect()
 }
 
@@ -2070,6 +2139,69 @@ pub fn upsert_project(conn: &Connection, project: &Project) -> Result<()> {
             project.updated_at,
         ],
     )?;
+    Ok(())
+}
+
+/// An issue's project and assignee references that don't resolve locally
+/// (remote id plus what to show). See migration 51.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IssueExtRefs {
+    /// Remote project id and its label (`KEY · Name` for another team's).
+    pub project: Option<(i64, String)>,
+    /// Remote user id and name.
+    pub assignee: Option<(i64, String)>,
+}
+
+/// Overwrite an issue's unresolved references (pull only: `None` clears).
+pub fn set_issue_ext_refs(conn: &Connection, issue_id: &str, refs: &IssueExtRefs) -> Result<()> {
+    conn.execute(
+        "UPDATE issues SET ext_project_remote_id = ?1, ext_project_label = ?2,
+                ext_assignee_remote_id = ?3, ext_assignee_name = ?4
+         WHERE id = ?5",
+        params![
+            refs.project.as_ref().map(|p| p.0),
+            refs.project.as_ref().map(|p| p.1.as_str()),
+            refs.assignee.as_ref().map(|a| a.0),
+            refs.assignee.as_ref().map(|a| a.1.as_str()),
+            issue_id
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn issue_ext_refs(conn: &Connection, issue_id: &str) -> Result<IssueExtRefs> {
+    conn.query_row(
+        "SELECT ext_project_remote_id, ext_project_label, ext_assignee_remote_id, ext_assignee_name
+         FROM issues WHERE id = ?1",
+        params![issue_id],
+        |r| {
+            let pair = |id: Option<i64>, label: Option<String>| id.map(|i| (i, label.unwrap_or_default()));
+            Ok(IssueExtRefs {
+                project: pair(r.get(0)?, r.get(1)?),
+                assignee: pair(r.get(2)?, r.get(3)?),
+            })
+        },
+    )
+    .optional()
+    .map(Option::unwrap_or_default)
+}
+
+/// The user explicitly chose this issue's project (`project`) and/or
+/// assignee (`assignee`), so any unresolved reference no longer applies:
+/// picking "No project" on a cross-team issue really removes it.
+pub fn forget_issue_ext_refs(conn: &Connection, issue_id: &str, project: bool, assignee: bool) -> Result<()> {
+    if project {
+        conn.execute(
+            "UPDATE issues SET ext_project_remote_id = NULL, ext_project_label = NULL WHERE id = ?1",
+            params![issue_id],
+        )?;
+    }
+    if assignee {
+        conn.execute(
+            "UPDATE issues SET ext_assignee_remote_id = NULL, ext_assignee_name = NULL WHERE id = ?1",
+            params![issue_id],
+        )?;
+    }
     Ok(())
 }
 
@@ -3495,16 +3627,17 @@ mod tests {
     }
 
     #[test]
-    fn move_clears_project_and_removes_all_labels() {
+    fn move_keeps_a_local_project_and_removes_all_labels() {
         let conn = move_setup();
         insert_label(&conn, &make_label("lab1", "bug")).unwrap();
         insert_label(&conn, &make_label("lab2", "ui")).unwrap();
         set_issue_labels(&conn, "i1", &["lab1".into(), "lab2".into()]).unwrap();
         conn.execute("UPDATE issues SET project_id='p1' WHERE id='i1'", []).unwrap();
         let s = move_issue_to_team(&conn, "i1", "t2").unwrap();
-        assert_eq!(issue_row(&conn, "i1").project_id, None);
+        // The project is on a synced team (the mover's), so Rails keeps it.
+        assert_eq!(issue_row(&conn, "i1").project_id.as_deref(), Some("p1"));
         assert!(label_ids_for_issue(&conn, "i1").unwrap().is_empty());
-        assert!(s.project_cleared);
+        assert!(!s.project_cleared);
         assert_eq!(s.labels_removed, 2);
         // The labels themselves survive.
         assert_eq!(labels_for_team(&conn, "t1").unwrap().len(), 2);
@@ -3582,9 +3715,15 @@ mod tests {
     #[test]
     fn move_toast_names_the_team_and_what_was_cleared() {
         let conn = move_setup();
-        conn.execute("UPDATE issues SET assignee_id='m2', project_id='p1' WHERE id='i1'", [])
-            .unwrap();
+        // A project on a team this install doesn't sync is cleared by the move.
+        conn.execute(
+            "UPDATE issues SET assignee_id='m2', ext_project_remote_id=77, ext_project_label='OPS · X'
+             WHERE id='i1'",
+            [],
+        )
+        .unwrap();
         let s = move_issue_to_team(&conn, "i1", "t2").unwrap();
+        assert_eq!(issue_ext_refs(&conn, "i1").unwrap().project, None);
         assert_eq!(s.toast("T2"), "Moved to T2; cleared: lane reset to first, assignee, project");
         let plain = IssueMoveSummary {
             team_number: 1,
@@ -3597,6 +3736,71 @@ mod tests {
             sub_issues_detached: 0,
         };
         assert_eq!(plain.toast("T2"), "Moved to T2");
+    }
+
+    /// `move_setup` plus a project on t2 (`p2`) holding t1's `i1`.
+    fn cross_team_setup() -> Connection {
+        let conn = move_setup();
+        conn.execute_batch(
+            "INSERT INTO projects (id, team_id, name, created_at, updated_at)
+               VALUES ('p2', 't2', 'Launch', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+             UPDATE issues SET project_id = 'p2' WHERE id = 'i1';
+             UPDATE issues SET project_id = 'p2' WHERE id = 'x2';",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn home_team_sees_other_teams_projects_its_issues_sit_in() {
+        let conn = cross_team_setup();
+        let names = |v: Vec<Project>| v.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        assert_eq!(names(other_team_projects_for_team(&conn, "t1").unwrap()), ["p2"]);
+        // t2 owns p2, and no t2 issue sits in t1's project.
+        assert!(other_team_projects_for_team(&conn, "t2").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_projects_cross_team_issues_are_the_other_teams_only() {
+        let conn = cross_team_setup();
+        let ids: Vec<String> =
+            cross_team_issues_for_project(&conn, "p2").unwrap().into_iter().map(|i| i.id).collect();
+        assert_eq!(ids, ["i1"], "x2 is p2's own team's issue");
+        // An archived home team drops out.
+        conn.execute("UPDATE teams SET archived_at = '2026-02-01' WHERE id = 't1'", []).unwrap();
+        assert!(cross_team_issues_for_project(&conn, "p2").unwrap().is_empty());
+    }
+
+    #[test]
+    fn pickable_projects_put_the_home_team_first_and_skip_archived_teams() {
+        let conn = cross_team_setup();
+        let ids = |home: &str| -> Vec<String> {
+            pickable_projects(&conn, home).unwrap().into_iter().map(|p| p.id).collect()
+        };
+        assert_eq!(ids("t1"), ["p1", "p2"]);
+        assert_eq!(ids("t2"), ["p2", "p1"]);
+        conn.execute("UPDATE teams SET archived_at = '2026-02-01' WHERE id = 't2'", []).unwrap();
+        assert_eq!(ids("t1"), ["p1"]);
+    }
+
+    #[test]
+    fn ext_refs_survive_unrelated_edits_and_clear_on_a_real_change() {
+        let conn = move_setup();
+        let refs = IssueExtRefs { project: Some((77, "OPS · X".into())), assignee: Some((8, "Bob".into())) };
+        set_issue_ext_refs(&conn, "i1", &refs).unwrap();
+        // A title edit (project/assignee unchanged) keeps both.
+        let mut i = issue_row(&conn, "i1");
+        i.title = "renamed".into();
+        update_issue(&conn, &i).unwrap();
+        assert_eq!(issue_ext_refs(&conn, "i1").unwrap(), refs);
+        // Picking a local project replaces only the project reference.
+        i.project_id = Some("p1".into());
+        update_issue(&conn, &i).unwrap();
+        let now = issue_ext_refs(&conn, "i1").unwrap();
+        assert_eq!((now.project, now.assignee), (None, refs.assignee.clone()));
+        // An explicit "No assignee" while it's already None locally.
+        forget_issue_ext_refs(&conn, "i1", false, true).unwrap();
+        assert_eq!(issue_ext_refs(&conn, "i1").unwrap(), IssueExtRefs::default());
     }
 
     #[test]

@@ -16,6 +16,33 @@ pub struct RecordRef {
     pub name: String,
 }
 
+/// An issue's project. Rails adds the owning team (`{id, key}`) so clients can
+/// tell another team's project (a cross-team issue) from the home team's.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectRef {
+    pub id: i64,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<TeamKeyRef>,
+}
+
+impl ProjectRef {
+    /// What to show for this project on an issue of the team keyed
+    /// `home_key`: `KEY · Name` when it belongs to another team.
+    pub fn label_for(&self, home_key: Option<&str>) -> String {
+        match &self.team {
+            Some(t) if Some(t.key.as_str()) != home_key => format!("{} · {}", t.key, self.name),
+            _ => self.name.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TeamKeyRef {
+    pub id: i64,
+    pub key: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LabelRef {
     pub id: i64,
@@ -32,7 +59,13 @@ pub struct ParentIssueRef {
 pub struct IssueRef {
     pub id: i64,
     pub identifier: String,
-    pub title: String,
+    /// Null when the reader can't open the issue (`accessible: false`), e.g.
+    /// a related issue on the home team seen through the project's team.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// False when the reader can't open this issue; absent on older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accessible: Option<bool>,
     /// IssueDependency id; present on issue-detail dependency entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dependency_id: Option<i64>,
@@ -73,7 +106,7 @@ pub struct IssueDto {
     pub lane: Option<RecordRef>,
     pub assignee: Option<RecordRef>,
     pub creator: Option<RecordRef>,
-    pub project: Option<RecordRef>,
+    pub project: Option<ProjectRef>,
     #[serde(default)]
     pub labels: Vec<LabelRef>,
     pub created_at: String,
@@ -830,11 +863,13 @@ mod tests {
         })
     }
 
-    fn project_record_ref(conn: &Connection, id: &str) -> Result<RecordRef, ApiError> {
+    fn project_record_ref(conn: &Connection, id: &str) -> Result<ProjectRef, ApiError> {
         let p = lookup_project_by_local_id(conn, id)?;
-        Ok(RecordRef {
+        let team = lookup_team_by_local_id(conn, &p.team_id)?;
+        Ok(ProjectRef {
             id: require_remote(p.remote_id, "project")?,
             name: p.name,
+            team: team.remote_id.map(|id| TeamKeyRef { id, key: team.identifier }),
         })
     }
 
@@ -938,7 +973,8 @@ mod tests {
             Ok(IssueRef {
                 id: require_remote(remote, "issue")?,
                 identifier: format!("{team_identifier}-{tn}"),
-                title,
+                title: Some(title),
+                accessible: Some(true),
                 dependency_id: None,
                 direction: None,
             })
@@ -1357,7 +1393,7 @@ mod tests {
         "lane": {"id": 11, "name": "In Progress"},
         "assignee": {"id": 33, "name": "Alice"},
         "creator": {"id": 34, "name": "Bob"},
-        "project": {"id": 55, "name": "Q2 Roadmap"},
+        "project": {"id": 55, "name": "Q2 Roadmap", "team": {"id": 99, "key": "APO"}},
         "labels": [{"id": 22, "name": "bug"}],
         "created_at": "2026-04-20T10:00:00.000Z",
         "updated_at": "2026-04-26T12:00:00.000Z",
@@ -1500,6 +1536,33 @@ mod tests {
             project_uuid,
             label_uuid,
         )
+    }
+
+    #[test]
+    fn cross_team_project_labels_with_its_team_key() {
+        let dto: IssueDto = serde_json::from_value(serde_json::json!({
+            "id": 1, "identifier": "APO-7", "title": "t", "priority": "low",
+            "estimate": null, "due_date": null, "lane": {"id": 1, "name": "Todo"},
+            "assignee": null, "creator": null,
+            "project": {"id": 5, "name": "Launch", "team": {"id": 2, "key": "OPS"}},
+            "labels": [], "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        let project = dto.project.unwrap();
+        assert_eq!(project.label_for(Some("OPS")), "Launch");
+        assert_eq!(project.label_for(Some("APO")), "OPS · Launch");
+        // Older servers send no team: plain name.
+        let bare = ProjectRef { id: 5, name: "Launch".into(), team: None };
+        assert_eq!(bare.label_for(Some("APO")), "Launch");
+    }
+
+    #[test]
+    fn inaccessible_related_issue_parses_with_null_title() {
+        let r: IssueRef = serde_json::from_value(serde_json::json!({
+            "id": 9, "identifier": "APO-9", "title": null, "accessible": false
+        }))
+        .unwrap();
+        assert_eq!((r.title, r.accessible), (None, Some(false)));
     }
 
     #[test]

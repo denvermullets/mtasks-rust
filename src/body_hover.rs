@@ -253,7 +253,7 @@ pub fn content_for(anchor: &Anchor, records: &Records) -> Option<CardContent> {
                 .project_id
                 .as_ref()
                 .and_then(|id| projects.iter().find(|p| p.id == *id))
-                .map(|p| p.name.clone());
+                .map(|p| crate::display::project_label(p, &issue.team_id, teams));
             let due = issue.due_date.as_deref().and_then(due_label);
             Some(CardContent::Issue(IssueCard {
                 identifier,

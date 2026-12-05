@@ -726,7 +726,11 @@ fn issue_row<'a>(
     });
 
     let project_cell: Element<'a, Message> = match project {
-        Some(p) => labelled_cell(ICON_PROJECT, p.name.clone(), W_PROJECT),
+        Some(p) => labelled_cell(
+            ICON_PROJECT,
+            crate::display::project_label(p, &issue.team_id, data.teams),
+            W_PROJECT,
+        ),
         None => Space::new().width(W_PROJECT).into(),
     };
     let due = dashboard_eval::due_label(issue, data.projects, e.today);

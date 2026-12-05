@@ -1313,6 +1313,14 @@ pub struct App {
     /// or cancelling it returns to the issue form.
     project_form_from_issue: bool,
     project_detail: Option<project_detail::ProjectDetailState>,
+    /// The open project page's (or map's) data: the team's own plus the
+    /// project's cross-team issues from other synced teams, with their lanes,
+    /// labels and members. Only the project views read it, so team lists and
+    /// the board stay team-only. `None` off a project view.
+    project_scope: Option<ProjectScope>,
+    /// Every project on a non-archived synced team: what the issue form's
+    /// project menu offers (the home team's first, others as `KEY · Name`).
+    pickable_projects: Vec<Project>,
     /// Cards and edges of the open `View::ProjectDependencyMap`, rebuilt by
     /// `refresh_project_map` on open, scope change and data reload.
     project_map: Option<crate::views::project_dependency_map::ProjectMapData>,
@@ -1664,6 +1672,11 @@ impl App {
             self.lanes = queries::lanes_for_team(&conn, team_id).unwrap_or_default();
             self.issues = queries::issues_for_team(&conn, team_id).unwrap_or_default();
             self.projects = queries::projects_for_team(&conn, team_id).unwrap_or_default();
+            // Other teams' projects holding this team's issues: named on cards
+            // and offered by the filter and group-by. The Projects table and
+            // roadmap filter to the team's own.
+            self.projects
+                .extend(queries::other_team_projects_for_team(&conn, team_id).unwrap_or_default());
             self.members = queries::members_for_team(&conn, team_id).unwrap_or_default();
             self.labels = queries::labels_for_team(&conn, team_id).unwrap_or_default();
             self.issue_labels = build_issue_labels_map(&conn, team_id);
@@ -1679,6 +1692,8 @@ impl App {
             self.block_counts.clear();
         }
 
+        self.load_project_scope(&conn);
+        self.pickable_projects = queries::pickable_projects(&conn, "").unwrap_or_default();
         self.reload_dashboard_config(&conn);
         self.reload_recurring(&conn);
         self.reload_detail_origin(&conn);
@@ -1702,6 +1717,62 @@ impl App {
         self.clamp_focus();
     }
 
+    /// The projects a recurring template on the selected team can target:
+    /// its own, then other synced teams' as `KEY · Name` (Rails checks the
+    /// same eligibility rule on save).
+    fn recurring_projects(&self) -> Vec<Project> {
+        let Some(team_id) = self.selected_team_id.as_deref() else {
+            return Vec::new();
+        };
+        let mut list: Vec<Project> = self.pickable_projects.clone();
+        list.sort_by_key(|p| p.team_id != team_id);
+        display::labelled_projects(list, team_id, &self.teams)
+    }
+
+    /// Build `project_scope` for the open project view from the loaded team
+    /// data plus the project's cross-team issues (and their teams' lanes,
+    /// labels and members). Cleared on any other view.
+    fn load_project_scope(&mut self, conn: &rusqlite::Connection) {
+        let Some(project_id) = self.view.project_id().map(str::to_string) else {
+            self.project_scope = None;
+            return;
+        };
+        if self.view.is_cross_team() {
+            self.project_scope = None;
+            return;
+        }
+        let extra = queries::cross_team_issues_for_project(conn, &project_id).unwrap_or_default();
+        let mut scope = ProjectScope {
+            project_id,
+            issues: self.issues.clone(),
+            lanes: self.lanes.clone(),
+            labels: self.labels.clone(),
+            members: self.members.clone(),
+            issue_labels: self.issue_labels.clone(),
+            cross_team: false,
+        };
+        let mut teams: Vec<String> = extra.iter().map(|i| i.team_id.clone()).collect();
+        teams.sort();
+        teams.dedup();
+        teams.retain(|t| self.selected_team_id.as_deref() != Some(t.as_str()));
+        scope.cross_team = !teams.is_empty();
+        for team_id in &teams {
+            scope.lanes.extend(queries::lanes_for_team(conn, team_id).unwrap_or_default());
+            scope.labels.extend(queries::labels_for_team(conn, team_id).unwrap_or_default());
+            for m in queries::members_for_team(conn, team_id).unwrap_or_default() {
+                if !scope.members.iter().any(|x| x.id == m.id) {
+                    scope.members.push(m);
+                }
+            }
+            scope.issue_labels.extend(build_issue_labels_map(conn, team_id));
+        }
+        // The team's own issues are already in; add only the other teams'.
+        scope
+            .issues
+            .extend(extra.into_iter().filter(|i| teams.contains(&i.team_id)));
+        self.project_scope = Some(scope);
+    }
+
     /// Rebuild the project dependency map's cards from the loaded mirror
     /// data. No-op (and drops the cache) on any other view.
     fn refresh_project_map(&mut self) {
@@ -1719,15 +1790,16 @@ impl App {
             .iter()
             .find(|t| t.id == project.team_id)
             .map_or("", |t| t.identifier.as_str());
+        let scope = self.project_scope.as_ref().filter(|s| s.project_id == *project_id);
         self.project_map = Some(crate::views::project_dependency_map::build(
             crate::views::project_dependency_map::MapInput {
                 project,
                 deps: &deps,
-                issues: &self.issues,
-                lanes: &self.lanes,
+                issues: scope.map_or(&self.issues, |s| &s.issues),
+                lanes: scope.map_or(&self.lanes, |s| &s.lanes),
                 projects: &self.projects,
-                members: &self.members,
-                issue_labels: &self.issue_labels,
+                members: scope.map_or(&self.members, |s| &s.members),
+                issue_labels: scope.map_or(&self.issue_labels, |s| &s.issue_labels),
                 active_only: *active_only,
                 team_identifier: identifier,
             },
@@ -1969,12 +2041,38 @@ impl App {
             .detail_team_id()
             .map(|team_id| queries::members_for_team(conn, team_id).unwrap_or_default())
             .unwrap_or_default();
+        // A cross-team issue is assignable to either team's members (Rails:
+        // home team ∪ project's team), so every editor sees the same list.
+        if let View::IssueDetail(ref issue_id) = self.view {
+            let project_team = self
+                .issues
+                .iter()
+                .find(|i| i.id == *issue_id)
+                .filter(|i| i.project_id.is_some())
+                .and_then(|i| {
+                    let p = self.projects.iter().find(|p| Some(&p.id) == i.project_id.as_ref())?;
+                    (p.team_id != i.team_id).then(|| p.team_id.clone())
+                });
+            if let Some(team_id) = project_team {
+                for m in queries::members_for_team(conn, &team_id).unwrap_or_default() {
+                    if !self.detail_members.iter().any(|x| x.id == m.id) {
+                        self.detail_members.push(m);
+                    }
+                }
+                self.detail_members.sort_by(|a, b| a.name.cmp(&b.name));
+            }
+        }
         self.map_deps = if matches!(self.view, View::DependencyMap { .. }) {
             queries::all_issue_dependencies(conn).unwrap_or_default()
         } else {
             Vec::new()
         };
         if let View::IssueDetail(ref issue_id) = self.view {
+            if let Some(d) = self.issue_detail.as_mut().filter(|d| d.issue_id == *issue_id) {
+                let ext = queries::issue_ext_refs(conn, issue_id).unwrap_or_default();
+                d.ext_project_label = ext.project.map(|p| p.1);
+                d.ext_assignee_name = ext.assignee.map(|a| a.1);
+            }
             self.detail_deps =
                 queries::dependency_groups_for_issue(conn, issue_id).unwrap_or_default();
             self.detail_comments = queries::comments_for_issue(conn, issue_id).unwrap_or_default();
@@ -2534,7 +2632,16 @@ impl App {
             .unwrap_or_default();
         let choices = issue_form::Choices {
             members: self.members.iter().filter(|m| m.team_id == form_team).collect(),
-            projects: self.projects.iter().filter(|p| p.team_id == form_team).collect(),
+            projects: {
+                let mut list: Vec<(&Project, String)> = self
+                    .pickable_projects
+                    .iter()
+                    .map(|p| (p, display::project_label(p, form_team, &self.teams)))
+                    .collect();
+                // Home team's first; the query's team/name order is kept.
+                list.sort_by_key(|(p, _)| p.team_id != form_team);
+                list
+            },
             // A new project goes to the selected team.
             can_create_project: self.selected_team_id.as_deref() == Some(form_team),
         };
@@ -2765,16 +2872,20 @@ impl App {
     /// project field, which the page already scopes), completed/sub-issue
     /// settings, search and ordering.
     fn project_detail_issues(&self, project_id: &str, needle: &str) -> Vec<&Issue> {
+        // Every issue in the project, the cross-team ones included.
+        let scope = self.project_scope.as_ref().filter(|s| s.project_id == project_id);
+        let issues = scope.map_or(&self.issues, |s| &s.issues);
+        let lanes = scope.map_or(&self.lanes, |s| &s.lanes);
         let data = display::Data {
             team: self.selected_team(),
             teams: &self.teams,
-            merge_lanes_by_name: false,
-            lanes: &self.lanes,
-            issues: &self.issues,
-            members: &self.members,
+            merge_lanes_by_name: scope.is_some_and(|s| s.cross_team),
+            lanes,
+            issues,
+            members: scope.map_or(&self.members, |s| &s.members),
             projects: &self.projects,
-            labels: &self.labels,
-            issue_labels: &self.issue_labels,
+            labels: scope.map_or(&self.labels, |s| &s.labels),
+            issue_labels: scope.map_or(&self.issue_labels, |s| &s.issue_labels),
         };
         // The Show chip owns completed/canceled visibility here, and the board's
         // filters have no control on this page (the header hides Filter), so
@@ -2783,13 +2894,13 @@ impl App {
         display_opts.show_completed = true;
         let filters = display::Filters::default();
         let mut out = display::visible_from(
-            self.issues
+            issues
                 .iter()
                 .filter(|i| i.project_id.as_deref() == Some(project_id))
                 // Rails' "Show: Active" drops completed and canceled issues.
                 .filter(|i| {
                     self.project_issue_filter == display::ProjectIssueFilter::All
-                        || crate::dep_graph::is_active(i, &self.lanes)
+                        || crate::dep_graph::is_active(i, lanes)
                 }),
             &data,
             &display_opts,
@@ -2797,7 +2908,7 @@ impl App {
             needle,
         );
         // The project page has its own sort (Rails' chips), not the board's.
-        display::sort_project_issues(&mut out, self.project_issue_sort, &self.lanes);
+        display::sort_project_issues(&mut out, self.project_issue_sort, lanes, &self.teams);
         out
     }
 
@@ -3803,7 +3914,12 @@ impl App {
         let conn = self.db();
         let team_id = issue.team_id.clone();
         let lanes = queries::lanes_for_team(&conn, &team_id).unwrap_or_default();
-        let projects = queries::projects_for_team(&conn, &team_id).unwrap_or_default();
+        // The home team's projects, then other synced teams' as `KEY · Name`.
+        let projects = display::labelled_projects(
+            queries::pickable_projects(&conn, &team_id).unwrap_or_default(),
+            &team_id,
+            &self.teams,
+        );
         let (labels, usage, current) = if field == Field::Labels {
             let labels = queries::labels_for_team(&conn, &team_id).unwrap_or_default();
             let mut usage: HashMap<String, usize> = HashMap::new();
@@ -3869,6 +3985,7 @@ impl App {
             }
             Choice::Project(id) => {
                 self.modal = Modal::None;
+                let _ = queries::forget_issue_ext_refs(&self.db(), &issue_id, true, false);
                 self.update_issue_by_id(&issue_id, |issue| issue.project_id = id);
                 return Task::none();
             }
@@ -4103,6 +4220,7 @@ impl App {
         self.view = View::ProjectDetail(project.id.clone());
         self.composer_focused = false;
         let conn = self.db();
+        self.load_project_scope(&conn);
         self.load_detail_dependencies(&conn);
         self.fetch_project_comments_task(&conn, project)
     }
@@ -4318,6 +4436,8 @@ impl App {
             new_issue_scope: None,
             project_form_from_issue: false,
             project_detail: None,
+            project_scope: None,
+            pickable_projects: Vec::new(),
             project_map: None,
             project_sort: ProjectSort::Created,
             project_sort_dir: SortDir::Asc,
@@ -6356,12 +6476,14 @@ impl App {
             Message::IssueAssigneeChanged(member_id) => {
                 if let Some(ref mut form) = self.issue_form {
                     form.assignee_id = member_id;
+                    form.ext_assignee_name = None;
                     form.open_menu = None;
                 }
             }
             Message::IssueProjectChanged(project_id) => {
                 if let Some(ref mut form) = self.issue_form {
                     form.project_id = project_id;
+                    form.ext_project_label = None;
                     form.open_menu = None;
                 }
             }
@@ -6480,6 +6602,13 @@ impl App {
                                 payload.as_deref(),
                                 |c| {
                                     queries::update_issue(c, &issue)?;
+                                    // A cleared unresolved project/assignee is a real clear.
+                                    queries::forget_issue_ext_refs(
+                                        c,
+                                        &issue.id,
+                                        form.ext_project_label.is_none(),
+                                        form.ext_assignee_name.is_none(),
+                                    )?;
                                     queries::set_issue_labels(
                                         c,
                                         &issue.id,
@@ -6857,6 +6986,9 @@ impl App {
 
             // --- Issue detail: live-apply pick_lists ---
             Message::IssueDetailAssigneeChanged(member_id) => {
+                if let Some(d) = &self.issue_detail {
+                    let _ = queries::forget_issue_ext_refs(&self.db(), &d.issue_id, false, true);
+                }
                 self.apply_issue_update(|i| i.assignee_id = member_id);
             }
 
@@ -7502,6 +7634,7 @@ impl App {
                 self.commit_project_detail();
                 self.composer_focused = false;
                 self.view = View::project_dependency_map(project_id);
+                self.load_project_scope(&self.db());
                 self.refresh_project_map();
             }
             Message::SetProjectMapActiveOnly(next) => {
@@ -8251,10 +8384,16 @@ impl App {
                             .flatten()
                             .map(|m| m.id)
                     });
+                    let own_projects: Vec<Project> = self
+                        .projects
+                        .iter()
+                        .filter(|p| p.team_id == team_id)
+                        .cloned()
+                        .collect();
                     let ctx = csv_io::ImportContext {
                         team,
                         lanes: &self.lanes,
-                        projects: &self.projects,
+                        projects: &own_projects,
                         members: &self.members,
                         issues: &issues,
                         fallback_creator_id: fallback_creator_id.as_deref(),
@@ -8539,6 +8678,9 @@ impl App {
                                 queries::label_ids_for_issue(&conn, &issue_id).unwrap_or_default();
                             let mut form =
                                 issue_form::IssueFormState::from_issue(&issue, label_ids);
+                            let ext = queries::issue_ext_refs(&conn, &issue_id).unwrap_or_default();
+                            form.ext_project_label = ext.project.map(|p| p.1);
+                            form.ext_assignee_name = ext.assignee.map(|a| a.1);
                             form.error = Some(errs.join("; "));
                             self.issue_form = Some(form);
                             self.modal = Modal::IssueForm;
@@ -9114,7 +9256,7 @@ impl App {
                         crate::views::recurring_issue_form::RecurringFormState::new(
                             chrono::Local::now().date_naive(),
                         )
-                        .with_routing_options(&self.members, &self.projects, &self.lanes),
+                        .with_routing_options(&self.members, &self.recurring_projects(), &self.lanes),
                     );
                     self.modal = Modal::RecurringForm;
                 }
@@ -9131,7 +9273,7 @@ impl App {
                                 labels,
                                 chrono::Local::now().date_naive(),
                             )
-                            .with_routing_options(&self.members, &self.projects, &self.lanes),
+                            .with_routing_options(&self.members, &self.recurring_projects(), &self.lanes),
                         );
                         self.modal = Modal::RecurringForm;
                     }
@@ -9569,6 +9711,7 @@ impl App {
                 let mut list: Vec<&Project> = self
                     .projects
                     .iter()
+                    .filter(|p| self.selected_team_id.as_deref() == Some(p.team_id.as_str()))
                     .filter(|p| {
                         !self.hide_completed_projects
                             || !matches!(
@@ -9594,20 +9737,24 @@ impl App {
                     &self.project_detail,
                 ) {
                     (Some(project), Some(detail)) if detail.project_id == *project_id => {
+                        let scope =
+                            self.project_scope.as_ref().filter(|s| s.project_id == *project_id);
+                        let scope_issues = scope.map_or(&self.issues, |s| &s.issues);
+                        let scope_lanes = scope.map_or(&self.lanes, |s| &s.lanes);
                         project_detail::view(
                             project,
                             detail,
                             self.detail_team(),
                             &self.detail_members,
                             &self.detail_comment_authors,
-                            &self.issues,
+                            scope_issues,
                             self.project_detail_issues(project_id, &needle),
                             self.board_display(),
                             self.project_issue_sort,
                             self.project_issue_filter,
                             &self.issue_labels,
                             self.hovered_project_issue.as_deref(),
-                            &self.lanes,
+                            scope_lanes,
                             &self.teams,
                             &self.detail_comments,
                             &self.detail_attachments,
@@ -10361,6 +10508,19 @@ fn breadcrumb(
 }
 
 /// Group the team's issue↔label join rows into a per-issue map for the board.
+/// See `App::project_scope`.
+#[derive(Debug, Default)]
+struct ProjectScope {
+    project_id: String,
+    issues: Vec<Issue>,
+    lanes: Vec<Lane>,
+    labels: Vec<Label>,
+    members: Vec<Member>,
+    issue_labels: HashMap<String, Vec<Label>>,
+    /// Whether any issue is on another team (lanes then merge by name).
+    cross_team: bool,
+}
+
 fn build_issue_labels_map(
     conn: &rusqlite::Connection,
     team_id: &str,

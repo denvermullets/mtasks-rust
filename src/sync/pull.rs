@@ -1123,6 +1123,7 @@ fn apply_pulled_issues(conn: &Connection, local_team_id: &str, dtos: Vec<IssueDt
                 || dto.blocked_issues.is_some()
                 || dto.related_issues.is_some()
                 || dto.duplicates.is_some();
+            let ext = unresolved_refs(conn, &dto);
             let dto = relax_issue_fks(conn, dto);
             // A detail payload with no `files` key means no files.
             let pulled_files = if is_detail {
@@ -1138,6 +1139,9 @@ fn apply_pulled_issues(conn: &Connection, local_team_id: &str, dtos: Vec<IssueDt
                 .into_model(conn, local_team_id.to_string(), existing_uuid)
                 .map_err(|e| format!("convert: {e}"))?;
             queries::upsert_issue(conn, &issue).map_err(|e| format!("db (upsert): {e}"))?;
+            // After the upsert: its project/assignee change clears the refs.
+            queries::set_issue_ext_refs(conn, &issue.id, &ext)
+                .map_err(|e| format!("db (ext refs): {e}"))?;
             // Recurring issues are pulled before issues, so the origin
             // resolves locally; an unresolved id keeps the stored value.
             crate::db::recurring_issues::set_issue_origin(conn, &issue.id, recurring_remote_id)
@@ -1273,6 +1277,24 @@ fn resolve_local_label_ids(conn: &Connection, remote_ids: &[i64]) -> Result<Vec<
         }
     }
     Ok(local)
+}
+
+/// The project and assignee an issue points at that this install can't
+/// resolve: another team's project (a cross-team issue on a team we don't
+/// sync) or a member of that team only. Kept so push echoes them back.
+fn unresolved_refs(conn: &Connection, dto: &IssueDto) -> queries::IssueExtRefs {
+    let home_key = dto.identifier.rsplit_once('-').map(|(k, _)| k);
+    let project = dto
+        .project
+        .as_ref()
+        .filter(|r| matches!(queries::find_project_by_remote_id(conn, r.id), Ok(None)))
+        .map(|r| (r.id, r.label_for(home_key)));
+    let assignee = dto
+        .assignee
+        .as_ref()
+        .filter(|r| matches!(queries::find_member_by_remote_id(conn, r.id), Ok(None)))
+        .map(|r| (r.id, r.name.clone()));
+    queries::IssueExtRefs { project, assignee }
 }
 
 fn relax_issue_fks(conn: &Connection, mut dto: IssueDto) -> IssueDto {
