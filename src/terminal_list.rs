@@ -137,6 +137,11 @@ pub struct TerminalListState {
 }
 
 impl TerminalListState {
+    /// How many Terminals the state remembers.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
     /// Fold a snapshot taken at `now` into the state and return the rows.
     pub fn build(&mut self, snaps: &[TerminalSnapshot], now: Instant) -> TerminalList {
         self.entries.retain(|id, _| snaps.iter().any(|s| s.id == *id));
@@ -262,7 +267,7 @@ impl BucketCounts {
 
 /// The rows in display order (Needs you, Working, Idle; newest move first
 /// within each), and the count per bucket.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TerminalList {
     pub rows: Vec<TerminalRow>,
     pub counts: BucketCounts,

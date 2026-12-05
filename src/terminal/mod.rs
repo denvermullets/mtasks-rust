@@ -312,6 +312,12 @@ impl Terminals {
         self.entries.get(&id).is_some_and(|e| !e.engine.exited() && e.engine.busy())
     }
 
+    /// The Terminal's foreground process group now. `None` when it is gone,
+    /// exited or unreadable.
+    pub fn foreground_pgid(&self, id: TerminalId) -> Option<i32> {
+        self.entries.get(&id).filter(|e| !e.engine.exited()).and_then(|e| e.engine.foreground_pgid())
+    }
+
     /// Whether any Terminal, on any team and shown or hidden, is busy.
     pub fn any_busy(&self) -> bool {
         self.entries.keys().any(|&id| self.is_busy(id))
