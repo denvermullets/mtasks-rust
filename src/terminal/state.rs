@@ -185,6 +185,8 @@ const GIT_POLL: std::time::Duration = std::time::Duration::from_secs(5);
 /// One Terminal's git bar: where its shell is, and what git last said there.
 #[derive(Default)]
 struct GitWatch {
+    /// The shell's folder at the last tick it could be read.
+    cwd: Option<std::path::PathBuf>,
     /// The work tree the shell's folder is in, at the last tick.
     root: Option<std::path::PathBuf>,
     status: Option<Arc<super::git::GitStatus>>,
@@ -1165,13 +1167,15 @@ impl TerminalState {
                         let exited = self.roster.get(id).is_some_and(|r| r.shell) && self.terminals.is_exited(id);
                         panel::pane_notice(exited, dead).map(|n| (id, n))
                     }),
-                    git: self.git_status(slot).filter(|_| !too_small).map(|status| {
-                        let issue = match &status.head {
+                    git: self.bar_folder(slot).filter(|_| !too_small).map(|folder| {
+                        let status = self.git_status(slot).cloned();
+                        let issue = match status.as_ref().and_then(|s| s.head.as_ref()) {
                             Some(super::git::Head::Branch(b)) => super::git::branch_issue(b, &self.team_labels),
                             _ => None,
                         };
                         terminal_panel::GitBarView {
-                            status: status.clone(),
+                            folder: folder.clone(),
+                            status,
                             issue,
                             files_open: self.git_files == Some(slot),
                         }
@@ -1791,7 +1795,7 @@ impl TerminalState {
     fn grid(&self, cell: (f32, f32), slot: usize) -> (u16, u16) {
         let size = self.panel.pane_size(self.body(), self.dock, slot);
         let (w, h) = panel::pane_content(size);
-        let bar = if self.git_status(slot).is_some() { terminal_panel::GIT_BAR_HEIGHT } else { 0.0 };
+        let bar = if self.bar_folder(slot).is_some() { terminal_panel::GIT_BAR_HEIGHT } else { 0.0 };
         panel::grid_for(w, (h - bar).max(0.0), cell.0, cell.1)
     }
 
@@ -1801,6 +1805,15 @@ impl TerminalState {
         let w = self.git.get(&id)?;
         w.root.as_ref()?;
         w.status.as_ref()
+    }
+
+    /// The folder the bar under this slot's Terminal names: the work tree
+    /// it is in, else the shell's own folder. `None` (no bar) until the
+    /// shell's folder has been read once.
+    fn bar_folder(&self, slot: usize) -> Option<&std::path::PathBuf> {
+        let id = self.shown.get(slot).copied().flatten()?;
+        let w = self.git.get(&id)?;
+        w.root.as_ref().or(w.cwd.as_ref())
     }
 
     /// Follow each shown shell's folder and start the git reads that are
@@ -1823,7 +1836,11 @@ impl TerminalState {
             let w = self.git.entry(id).or_default();
             // A folder that can't be read keeps the last one.
             let root = match super::git::live_cwd(pid) {
-                Some(cwd) => super::git::repo_root(&cwd),
+                Some(cwd) => {
+                    let root = super::git::repo_root(&cwd);
+                    w.cwd = Some(cwd);
+                    root
+                }
                 None => w.root.clone(),
             };
             let moved = root != w.root;

@@ -590,7 +590,12 @@ pub const GIT_BAR_HEIGHT: f32 = 22.0;
 
 /// What a pane's git bar shows (JRST-616).
 pub struct GitBarView {
-    pub status: Arc<GitStatus>,
+    /// The work tree's top folder, or the shell's folder outside one: its
+    /// name leads the bar, so a Terminal moved in from another Tab still
+    /// says which project it is in.
+    pub folder: std::path::PathBuf,
+    /// What git said; `None` outside a work tree or before the first read.
+    pub status: Option<Arc<GitStatus>>,
     /// The issue the branch name points at.
     pub issue: Option<BranchIssue>,
     /// Its file list is open.
@@ -947,12 +952,46 @@ const GIT_FILES_W: f32 = 380.0;
 /// Most files one group of the file list shows.
 const GIT_FILES_MAX: usize = 200;
 
-/// The line under a Terminal in a work tree: branch, ahead/behind, an
+const ICON_FOLDER: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linejoin="round"><path d="M1.8 4.2c0-.7.5-1.2 1.2-1.2h3l1.5 1.6h5.5c.7 0 1.2.5 1.2 1.2v6.2c0 .7-.5 1.2-1.2 1.2H3c-.7 0-1.2-.5-1.2-1.2z"/></svg>"##;
+
+/// `path` with the home folder written `~`.
+fn tilde_path(path: &std::path::Path) -> String {
+    match dirs::home_dir().and_then(|home| path.strip_prefix(home).ok().map(std::path::Path::to_path_buf)) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// The line under a Terminal in a work tree: the repo's folder, branch, ahead/behind, an
 /// operation in progress, the issue the branch names, and the change counts,
 /// which open the file list.
 fn git_bar<'a>(slot: usize, g: GitBarView) -> Element<'a, Message> {
-    let s = &g.status;
     let mut left = row![].spacing(8).align_y(iced::Alignment::Center);
+    {
+        // `/` has no file name; say it as the path does.
+        let name = g.folder.file_name().map_or_else(|| tilde_path(&g.folder), |n| n.to_string_lossy().into_owned());
+        let repo = row![
+            strip_icon_sized(ICON_FOLDER, t::text_primary(), 12.0),
+            text(name)
+                .size(12)
+                .color(t::text_primary())
+                .wrapping(iced::widget::text::Wrapping::None),
+        ]
+        .spacing(4)
+        .align_y(iced::Alignment::Center);
+        left = left.push(hint(repo, tilde_path(&g.folder)));
+    }
+    let Some(s) = g.status.clone() else {
+        return container(left)
+            .padding([0, 4])
+            .height(GIT_BAR_HEIGHT)
+            .center_y(GIT_BAR_HEIGHT)
+            .width(Length::Fill)
+            .clip(true)
+            .into();
+    };
+    let s = &s;
     let (head, head_color) = match &s.head {
         Some(Head::Branch(b)) => (b.clone(), t::text_secondary()),
         Some(Head::Detached(Some(oid))) => (format!("detached at {oid}"), t::warning()),
@@ -1015,7 +1054,7 @@ fn git_bar<'a>(slot: usize, g: GitBarView) -> Element<'a, Message> {
         .padding([1, 6])
         .on_press_maybe((!s.is_clean()).then_some(Message::Terminal(TerminalMessage::ToggleGitFiles(slot))))
         .style(icon_button_style(open));
-    let files = (open && !s.is_clean()).then(|| git_files(&g.status));
+    let files = (open && !s.is_clean()).then(|| git_files(s));
     let counts = dropdown(anchor, files, GIT_FILES_W, Message::Terminal(TerminalMessage::CloseGitFiles));
 
     let left = crate::views::scrollbar::with_direction(
@@ -1331,7 +1370,7 @@ fn icon_button_style(on: bool) -> impl Fn(&Theme, button::Status) -> button::Sty
 }
 
 /// `content` with `tip` shown above it on hover.
-fn hint<'a>(content: impl Into<Element<'a, Message>>, tip: &'a str) -> Element<'a, Message> {
+fn hint<'a>(content: impl Into<Element<'a, Message>>, tip: impl iced::widget::text::IntoFragment<'a>) -> Element<'a, Message> {
     iced::widget::tooltip(
         content,
         container(text(tip).size(12).color(t::text_strong()))
