@@ -1,5 +1,12 @@
-<!-- last-sha: 38b7f263bf92c964f58d3cbfae41dbfa9112ac56 -->
+<!-- last-sha: ec223e2613c740b614a31ef6ab650acf820ae5d1 -->
 # What's new
+
+## 0.22.0 · 2026-12-05
+- **Copy images.** Right-click an image in the full-screen viewer, or an image attachment's thumbnail, and choose "Copy image" to put it on your clipboard. Pasted images without a file type now open in Preview instead of TextEdit.
+- **Emoji & Symbols everywhere.** Ctrl+Cmd+Space (or Edit → Emoji & Symbols) opens the Mac's emoji viewer, and what you pick goes into whichever text field you're typing in.
+- **Know where a terminal is.** The bar under a terminal now leads with the name of the folder it's in (hover for the full path), even outside a git repository, so a terminal pulled in from another tab still tells you which project it's in.
+- **Notifications open in a new tab.** Pressing Enter on a notification opens its issue in a new tab, leaving your Inbox where it was.
+- **Fixes.** On narrow panels, a long parent issue title on a sub-issue now wraps instead of squeezing the Change and Remove buttons.
 
 ## 0.21.0 · 2026-12-04
 - **Git in the terminal.** When a terminal is in a git repository, a bar under it shows the branch, how far it's ahead of or behind its remote, any merge or rebase in progress, and counts of staged, modified, untracked and conflicted files. Click the counts for a list of changed files with their line counts. If the branch name points at an issue, a chip opens that issue.
