@@ -927,6 +927,7 @@ impl TerminalState {
                         return Task::done(Message::Tab(crate::app::TabMessage::Cycle(delta)))
                     }
                     Route::ToggleSidebar => return Task::done(Message::ToggleSidebar),
+                    Route::NextNeedsYou => return Task::done(Message::GoToNextNeedsYouTerminal),
                     Route::Send(key) => {
                         if let Some(id) = self.focused_terminal() {
                             self.terminals.send_key(id, key);

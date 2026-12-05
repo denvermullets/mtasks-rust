@@ -122,3 +122,37 @@ fn revealing_clears_the_need_even_when_the_pane_is_too_small_to_draw() {
     assert_eq!(focused_id(&t), a);
     finish(t);
 }
+
+/// What Cmd+P does: the top Needs-you row of the list, revealed.
+fn press_cmd_p(t: &mut TerminalState, tick: u64) -> Option<TerminalId> {
+    let tabs = [(Scope::tab_n(1), "t".to_string())];
+    let now = Instant::now() + Duration::from_secs(tick);
+    t.refresh_list(&tabs, Some(Scope::tab_n(1)), now);
+    let id = t.list().first_needing_you()?;
+    t.reveal(id, Some(&scope()));
+    t.refresh_list(&tabs, Some(Scope::tab_n(1)), now + Duration::from_millis(1));
+    Some(id)
+}
+
+#[test]
+fn cmd_p_walks_the_terminals_that_need_you_in_list_order_then_does_nothing() {
+    let mut t = TerminalState::new();
+    let a = start(&mut t);
+    flag_done(&mut t);
+    let b = start(&mut t);
+    flag_done(&mut t);
+    let tabs = [(Scope::tab_n(1), "t".to_string())];
+    t.refresh_list(&tabs, Some(Scope::tab_n(1)), Instant::now());
+    let needing = crate::terminal_list::Bucket::NeedsYou;
+    let order: Vec<_> = t.list().rows.iter().filter(|r| r.bucket == needing).map(|r| r.id).collect();
+    assert_eq!(order.len(), 2);
+    assert!(order.contains(&a) && order.contains(&b));
+
+    assert_eq!(press_cmd_p(&mut t, 1), Some(order[0]));
+    assert_eq!(focused_id(&t), order[0]);
+    assert_eq!(press_cmd_p(&mut t, 2), Some(order[1]));
+    assert_eq!(focused_id(&t), order[1]);
+    assert_eq!(press_cmd_p(&mut t, 3), None, "nothing is waiting any more");
+    assert_eq!(focused_id(&t), order[1], "a no-op leaves the focus alone");
+    finish(t);
+}

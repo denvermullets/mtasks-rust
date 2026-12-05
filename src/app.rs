@@ -410,6 +410,8 @@ pub enum Message {
     CloseProjectDependencyMap,
     /// Cmd+K: open the command palette.
     OpenCommandPalette,
+    /// Cmd+P (and its palette row): reveal the top Terminal that Needs you.
+    GoToNextNeedsYouTerminal,
     /// The palette's text field changed.
     PaletteQueryChanged(String),
     /// A palette row was chosen; closes the palette. A row that opens a page
@@ -4947,7 +4949,6 @@ impl App {
 
     /// The Terminals section's ordered rows and per-bucket counts, rebuilt
     /// after every message. The sidebar, Cmd+P and the palette read this.
-    #[allow(dead_code)] // read by the sidebar, Cmd+P and palette tickets
     pub(crate) fn terminal_list(&self) -> &crate::terminal_list::TerminalList {
         self.terminals.list()
     }
@@ -7467,6 +7468,14 @@ impl App {
                 }
             }
 
+            Message::GoToNextNeedsYouTerminal => {
+                // Like the other global shortcuts, not over a modal.
+                if self.modal == Modal::None {
+                    if let Some(id) = self.terminal_list().first_needing_you() {
+                        return self.reveal_terminal(id);
+                    }
+                }
+            }
             Message::OpenCommandPalette => {
                 // Never opens over another modal.
                 if self.modal == Modal::None {
