@@ -8,6 +8,7 @@ use crate::app::View;
 use crate::db::models::Team;
 use crate::db::queries::{SearchableIssue, SearchableProject};
 use crate::issue_match::IssueQuery;
+use crate::terminal_list::{Dot, ProgramKind};
 
 /// Where choosing a row goes; also says what kind of row it is.
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +70,10 @@ pub enum PaletteNav {
     CheckForUpdates,
     /// Restart now (`Message::RestartNowClicked`); offered only while an Update is ready.
     RestartToUpdate,
+    /// Pick this Open Terminal (`App::reveal_terminal`): its Tab, then the
+    /// Terminal. Opens no page, so "Open in new Tab" is a plain pick. The
+    /// kind and dot are what the row draws.
+    Terminal { id: crate::terminal::TerminalId, kind: ProgramKind, dot: Dot },
 }
 
 impl PaletteNav {
@@ -115,6 +120,7 @@ impl PaletteNav {
             | PaletteNav::CheckForUpdates
             | PaletteNav::RestartToUpdate => "Command",
             PaletteNav::Tab(_) => "Tab",
+            PaletteNav::Terminal { .. } => "Terminal",
         }
     }
 }
@@ -147,6 +153,32 @@ pub struct SearchableDashboard {
 pub struct SearchableTab {
     pub label: String,
     pub active: bool,
+}
+
+/// An Open Terminal as the palette searches it: one sidebar row, minus the
+/// focused Terminal.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchableTerminal {
+    pub id: crate::terminal::TerminalId,
+    pub name: String,
+    pub tab_title: String,
+    /// The row's middle text, as the sidebar shows it.
+    pub middle: String,
+    pub kind: ProgramKind,
+    pub dot: Dot,
+    /// Time in its bucket when the palette opened.
+    pub age: std::time::Duration,
+}
+
+impl SearchableTerminal {
+    fn needs_you(&self) -> bool {
+        matches!(self.dot, Dot::NeedsYou | Dot::NeedsYouError)
+    }
+
+    /// `Tab \u{b7} middle \u{b7} 2m`, like the sidebar row's second line.
+    fn secondary(&self) -> String {
+        format!("{} \u{b7} {} \u{b7} {}", self.tab_title, self.middle, crate::terminal::age::compact_age(self.age))
+    }
 }
 
 /// Where the keyboard is, as far as the focus commands care.
@@ -187,6 +219,9 @@ pub struct PaletteData {
     /// This Tab's Terminals (name, in strip order) the focused Pane isn't
     /// showing; empty while the panel is hidden.
     pub other_terminals: Vec<(crate::terminal::TerminalId, String)>,
+    /// Every Open Terminal but the focused one, in sidebar order (Needs you,
+    /// Working, Idle, newest move first).
+    pub terminals: Vec<SearchableTerminal>,
     /// The project page stacks its cards at every width.
     pub project_cards_stacked: bool,
     /// Where the Terminal panel is docked.
@@ -208,10 +243,16 @@ pub fn palette_results(query: &str, data: &PaletteData) -> Vec<PaletteRow> {
     // A typed query that names a team ranks the team (and its pages) above
     // issues whose titles merely contain it. The empty palette keeps views
     // first.
-    if !needle.is_empty() {
+    if needle.is_empty() {
+        // Cmd+K then Enter goes to whatever waits on the person.
+        push_terminals(&needle, data, &mut rows);
+    } else {
         push_teams(&needle, data, &mut rows);
     }
     push_issues(query, data, &mut rows);
+    if !needle.is_empty() {
+        push_terminals(&needle, data, &mut rows);
+    }
     push_commands(&needle, data, &mut rows);
     push_tabs(&needle, data, &mut rows);
     push_views(&needle, data, &mut rows);
@@ -299,6 +340,26 @@ fn push_issues(query: &str, data: &PaletteData, rows: &mut Vec<PaletteRow>) {
             secondary: format!("{} \u{b7} {}", s.issue.title, s.team_name),
             nav: PaletteNav::Issue(s.issue.id.clone()),
         });
+    }
+}
+
+/// Terminal rows in sidebar order. The empty palette lists only those that
+/// Need you; a typed query matches any Open Terminal by name, visible middle
+/// text or Tab title.
+fn push_terminals(needle: &str, data: &PaletteData, rows: &mut Vec<PaletteRow>) {
+    for t in &data.terminals {
+        let wanted = if needle.is_empty() {
+            t.needs_you()
+        } else {
+            [&t.name, &t.middle, &t.tab_title].iter().any(|f| name_matches(needle, f))
+        };
+        if wanted {
+            rows.push(PaletteRow {
+                primary: t.name.clone(),
+                secondary: t.secondary(),
+                nav: PaletteNav::Terminal { id: t.id, kind: t.kind, dot: t.dot },
+            });
+        }
     }
 }
 
@@ -1316,5 +1377,124 @@ mod tests {
             .collect();
         assert_eq!(navs, vec![PaletteNav::Tab(0), PaletteNav::Tab(2)]);
         assert!(palette_results("zzz", &data).is_empty());
+    }
+
+    fn term(id: u64, name: &str, dot: Dot) -> SearchableTerminal {
+        SearchableTerminal {
+            id: crate::terminal::TerminalId(id),
+            name: name.into(),
+            tab_title: "JRST JAIT App".into(),
+            middle: "Fixing tests".into(),
+            kind: ProgramKind::Claude,
+            dot,
+            age: std::time::Duration::from_secs(125),
+        }
+    }
+
+    fn terminal_navs(rows: &[PaletteRow]) -> Vec<crate::terminal::TerminalId> {
+        rows.iter()
+            .filter_map(|r| match r.nav {
+                PaletteNav::Terminal { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn empty_palette_lists_needs_you_terminals_first_in_list_order() {
+        let mut data = data();
+        data.terminals = vec![
+            term(1, "api", Dot::NeedsYouError),
+            term(2, "web", Dot::NeedsYou),
+            term(3, "busy", Dot::Working),
+            term(4, "idle", Dot::Idle),
+        ];
+        let rows = palette_results("", &data);
+        assert_eq!(terminal_navs(&rows), vec![crate::terminal::TerminalId(1), crate::terminal::TerminalId(2)]);
+        assert!(matches!(rows[0].nav, PaletteNav::Terminal { .. }));
+        assert!(matches!(rows[1].nav, PaletteNav::Terminal { .. }));
+        assert!(rows.len() > 2, "views follow");
+    }
+
+    #[test]
+    fn terminal_row_shows_name_and_tab_middle_age() {
+        let mut data = data();
+        data.terminals = vec![term(1, "api", Dot::NeedsYou)];
+        let row = &palette_results("", &data)[0];
+        assert_eq!(row.primary, "api");
+        assert_eq!(row.secondary, "JRST JAIT App \u{b7} Fixing tests \u{b7} 2m");
+        assert_eq!(row.nav.label(), "Terminal");
+        assert!(!row.nav.opens_page());
+    }
+
+    #[test]
+    fn no_needs_you_terminal_leaves_the_empty_palette_unchanged() {
+        let mut with = data();
+        with.terminals = vec![term(3, "busy", Dot::Working), term(4, "idle", Dot::Idle)];
+        assert_eq!(palette_results("", &with), palette_results("", &data()));
+    }
+
+    #[test]
+    fn choosing_a_terminal_row_returns_its_nav() {
+        let mut data = data();
+        data.terminals = vec![term(7, "api", Dot::NeedsYou)];
+        let state = PaletteState::new(data);
+        assert_eq!(
+            state.chosen(),
+            Some(PaletteNav::Terminal { id: crate::terminal::TerminalId(7), kind: ProgramKind::Claude, dot: Dot::NeedsYou })
+        );
+    }
+
+    #[test]
+    fn open_in_new_tab_treats_terminal_rows_like_tab_rows() {
+        let terminal = PaletteNav::Terminal {
+            id: crate::terminal::TerminalId(1),
+            kind: ProgramKind::Generic,
+            dot: Dot::Idle,
+        };
+        // Both stay on their existing Tab: no page, so no new Tab.
+        assert!(!terminal.opens_page());
+        assert!(!PaletteNav::Tab(0).opens_page());
+        // Cmd+T chooses the highlighted row, so it lands on the same nav.
+        let mut data = data();
+        data.terminals = vec![term(1, "api", Dot::NeedsYou)];
+        let state = PaletteState::new(data);
+        assert!(!state.chosen().unwrap().opens_page());
+    }
+
+    #[test]
+    fn typed_query_finds_the_issue_first_then_the_terminal_before_commands() {
+        let mut data = issue_data(None, vec![si("i1", "JRST", Some(624), "Terminals section")]);
+        data.terminals = vec![SearchableTerminal { middle: "JRST-624".into(), ..term(1, "api", Dot::Idle) }];
+        data.terminal_panel_showing = true;
+        data.other_terminals = vec![(crate::terminal::TerminalId(9), "jrst-624 shell".into())];
+        let rows = palette_results("jrst-624", &data);
+        let labels: Vec<_> = rows.iter().map(|r| r.nav.label()).collect();
+        assert_eq!(labels, vec!["Issue", "Terminal", "Command"]);
+    }
+
+    #[test]
+    fn typed_query_matches_name_middle_and_tab_title_only() {
+        let mut data = data();
+        data.terminals = vec![term(1, "api", Dot::Idle)];
+        for hit in ["API", "fixing", "jait app"] {
+            assert_eq!(terminal_navs(&palette_results(hit, &data)).len(), 1, "{hit}");
+        }
+        // Not matched: the Terminal id, the dot or the kind.
+        for miss in ["claude", "idle", "needs"] {
+            assert!(terminal_navs(&palette_results(miss, &data)).is_empty(), "{miss}");
+        }
+    }
+
+    #[test]
+    fn typed_terminals_keep_sidebar_order_and_include_every_bucket() {
+        let mut data = data();
+        data.terminals = vec![
+            term(1, "web-a", Dot::Idle),
+            term(2, "web-b", Dot::NeedsYou),
+            term(3, "other", Dot::Working),
+        ];
+        let ids: Vec<_> = terminal_navs(&palette_results("web", &data)).into_iter().map(|i| i.0).collect();
+        assert_eq!(ids, vec![1, 2]);
     }
 }
