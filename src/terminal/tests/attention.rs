@@ -105,3 +105,60 @@ fn the_terminal_answers_the_program_status_probe() {
     });
     close_all(t);
 }
+
+fn wait_report(t: &Terminals, id: TerminalId, want: bool) -> Option<ProgramReport> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let r = t.program_report(id);
+        if r.is_some() == want {
+            return r;
+        }
+        assert!(Instant::now() < deadline, "report presence never became {want}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_status_report_is_kept_with_its_pgid_until_the_program_ends() {
+    let mut t = terminals();
+    let id = t.spawn(sh_config("t1")).unwrap();
+    wait_for(&t, id, "a prompt", |f| f.lines().iter().any(|l| l.contains('$')));
+    assert_eq!(t.program_report(id), None);
+    // A child of the shell: its own process group, in the foreground.
+    type_line(
+        &t,
+        id,
+        r#"sh -c 'printf "\033]7501;state=working:app=claude-code:title=Rml4\033\\\\"; sleep 3'"#,
+    );
+    let r = wait_report(&t, id, true).unwrap();
+    assert_eq!(r.state, ProgramState::Working);
+    assert_eq!(r.app, "claude-code");
+    assert_eq!(r.title, "Fix");
+    assert!(r.pgid > 0 && r.pgid != t.pid(id).unwrap() as i32, "the program's group, not the shell's");
+    // The program ends and the shell is back in the foreground: the report is gone.
+    assert_eq!(wait_report(&t, id, false), None);
+    close_all(t);
+}
+
+#[test]
+fn a_clear_report_drops_the_stored_one() {
+    let mut t = terminals();
+    let id = t
+        .spawn(script(
+            r"printf '\033]7501;state=working\033\\'; sleep 1; printf '\033]7501;state=clear\033\\'; sleep 30",
+        ))
+        .unwrap();
+    wait_report(&t, id, true);
+    assert_eq!(wait_report(&t, id, false), None);
+    close_all(t);
+}
+
+#[test]
+fn closing_a_terminal_drops_its_report() {
+    let mut t = terminals();
+    let id = t.spawn(script(r"printf '\033]7501;state=idle\033\\'; sleep 30")).unwrap();
+    let r = wait_report(&t, id, true).unwrap();
+    assert_eq!(r.state, ProgramState::Idle);
+    t.close(id).unwrap().wait();
+    assert_eq!(t.program_report(id), None);
+}

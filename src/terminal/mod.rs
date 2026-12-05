@@ -12,6 +12,7 @@
 // Parts of the API (paste, close, pid, ...) wait for later tickets.
 #![allow(dead_code)]
 
+pub mod age;
 pub mod attention;
 mod chip_drag;
 mod engine;
@@ -320,6 +321,14 @@ impl Terminals {
             .values()
             .filter(|e| e.team == team && !e.engine.exited())
             .count()
+    }
+
+    /// The program's last OSC 7501 report in this Terminal with the foreground
+    /// pgid it came with. `None` when it sent none, sent `clear`, the foreground
+    /// process group has changed since (the program exited), or the Terminal
+    /// is gone or exited. Memory only.
+    pub fn program_report(&self, id: TerminalId) -> Option<ProgramReport> {
+        self.entries.get(&id).filter(|e| !e.engine.exited()).and_then(|e| e.engine.report())
     }
 
     /// Every Terminal's attention signals since the last call, by Terminal
