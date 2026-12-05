@@ -163,7 +163,14 @@ fn row_view<'a>(r: &TerminalRow, now: Instant) -> Element<'a, Message> {
     ]
     .spacing(6)
     .align_y(Alignment::Center);
-    container(content).padding([0, 6]).height(ROW_HEIGHT).align_y(Alignment::Center).width(Length::Fill).into()
+    // A plain button: only a left click picks, so a right click does nothing.
+    button(content)
+        .on_press(Message::PickTerminal(r.id))
+        .padding([0, 6])
+        .height(ROW_HEIGHT)
+        .width(Length::Fill)
+        .style(header_style)
+        .into()
 }
 
 /// The section, or `None` when no Terminal is open (it takes no space then).

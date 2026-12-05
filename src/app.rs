@@ -355,6 +355,8 @@ pub enum Message {
     // UI
     CloseModal,
     ToggleHelp,
+    /// A Terminals section row was clicked: go to that Terminal.
+    PickTerminal(crate::terminal::TerminalId),
     /// The Terminals section header was clicked: collapse or expand its rows.
     ToggleTerminalsSection,
     /// Cmd+B: collapse or expand the left teams sidebar.
@@ -7586,6 +7588,8 @@ impl App {
                 }
                 return self.palette_go(nav);
             }
+
+            Message::PickTerminal(id) => return self.reveal_terminal(id),
 
             Message::ToggleTerminalsSection => {
                 let mut new_cfg = self.config.clone();
