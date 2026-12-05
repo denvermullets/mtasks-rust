@@ -28,6 +28,7 @@ use super::pane_tree::{
     screen_axis, DropKind, DropRefusal, DropTarget, DropZone, EdgeDrop, PaneTree, ScreenAxis, SplitAxis, SplitPath,
 };
 use super::panel::{self, Dock, PanelState, Toggle, MAX_PANES};
+use super::program::ProgramKind;
 use super::roster::Roster;
 use crate::db::panel_states::StoredPanel;
 use crate::tabs::TabId;
@@ -36,6 +37,9 @@ use super::{
     active_term_theme, Closing, MouseAction, MouseInput, Scope, SpawnConfig, TerminalId, Terminals,
     WheelInput,
 };
+/// How often the activity tick runs (JRST-640).
+const ACTIVITY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
 use crate::app::Message;
 use crate::theme as t;
 use crate::views::terminal_panel::{self, Pane, PaneView, PanelView, StripItem, TermFont};
@@ -169,6 +173,9 @@ pub enum TerminalMessage {
     /// Once a second while the panel shows: follow each shown shell's folder
     /// and read git again where it is due (JRST-616).
     GitTick,
+    /// Every ~2 s while any Terminal is Open: sample CPU, program name and
+    /// kind of each Busy Terminal's foreground group (JRST-640).
+    ActivityTick,
     /// A git read of the work tree at this root finished; `None` when git couldn't read it.
     GitLoaded(TerminalId, std::path::PathBuf, Option<Arc<super::git::GitStatus>>),
     /// The git bar's counts in this slot: open or close its file list.
@@ -183,6 +190,20 @@ pub enum TerminalMessage {
 
 /// How often a shown Terminal in a repo reads git again with no other cause.
 const GIT_POLL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How often a Terminal in no Pane (or while the panel is off screen) reads git
+/// again: only the Terminals section's branch issue depends on it.
+const GIT_POLL_HIDDEN: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long a Terminal waits between git reads when nothing else prompts one.
+fn git_poll_interval(shown: bool) -> std::time::Duration {
+    if shown { GIT_POLL } else { GIT_POLL_HIDDEN }
+}
+
+/// The poll interval has passed since the last read (or there was none).
+fn git_read_due(shown: bool, read_at: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    read_at.is_none_or(|at| now.duration_since(at) >= git_poll_interval(shown))
+}
 
 /// One Terminal's git bar: where its shell is, and what git last said there.
 #[derive(Default)]
@@ -343,6 +364,13 @@ pub struct TerminalState {
     git: HashMap<TerminalId, GitWatch>,
     /// The slot whose git bar has its file list open.
     git_files: Option<usize>,
+    /// What the Terminals section remembers per Terminal between rebuilds
+    /// (time in bucket, Working linger). Memory only, never synced.
+    list_state: crate::terminal_list::TerminalListState,
+    /// The Terminals section's rows and counts as of the last `refresh_list`.
+    list: crate::terminal_list::TerminalList,
+    /// Program names, kinds and CPU activity, fed by the activity tick.
+    activity: super::activity::ActivityProbe,
 }
 
 /// A banner about one Terminal, for the app to post. A click on it reveals
@@ -402,6 +430,9 @@ impl TerminalState {
             actions_menu: false,
             git: HashMap::new(),
             git_files: None,
+            list_state: Default::default(),
+            list: Default::default(),
+            activity: super::activity::ActivityProbe::new(),
         }
     }
 
@@ -920,6 +951,7 @@ impl TerminalState {
                         return Task::done(Message::Tab(crate::app::TabMessage::Cycle(delta)))
                     }
                     Route::ToggleSidebar => return Task::done(Message::ToggleSidebar),
+                    Route::NextNeedsYou => return Task::done(Message::GoToNextNeedsYouTerminal),
                     Route::Send(key) => {
                         if let Some(id) = self.focused_terminal() {
                             self.terminals.send_key(id, key);
@@ -943,6 +975,7 @@ impl TerminalState {
             }
             TerminalMessage::Copied(_) => {}
             TerminalMessage::GitTick => return self.git_tick(),
+            TerminalMessage::ActivityTick => self.sample_activity(std::time::Instant::now()),
             TerminalMessage::GitLoaded(id, root, status) => {
                 if let Some(w) = self.git.get_mut(&id) {
                     w.in_flight = false;
@@ -1291,7 +1324,12 @@ impl TerminalState {
         if self.chip.is_some() {
             subs.push(event::listen_with(|e, _status, _id| chip_event(&e)));
         }
-        if self.on_screen && self.shown.iter().any(Option::is_some) {
+        if self.any_open() {
+            subs.push(
+                iced::time::every(ACTIVITY_INTERVAL).map(|_| Message::Terminal(TerminalMessage::ActivityTick)),
+            );
+        }
+        if self.shown.iter().any(Option::is_some) || !self.terminals.ids().is_empty() {
             subs.push(
                 iced::time::every(std::time::Duration::from_secs(1))
                     .map(|_| Message::Terminal(TerminalMessage::GitTick)),
@@ -1724,6 +1762,93 @@ impl TerminalState {
         }
     }
 
+    /// Some Terminal is Open (a live shell), shown or not.
+    pub fn any_open(&self) -> bool {
+        self.terminals.ids().into_iter().any(|id| !self.terminals.is_exited(id))
+    }
+
+    /// One activity tick (see `ActivityProbe::sample`).
+    fn sample_activity(&mut self, now: std::time::Instant) {
+        self.activity.sample(&self.terminals, now);
+    }
+
+    /// The Terminals section's rows and counts, ordered, as of the last
+    /// `refresh_list`. Every consumer (sidebar, Cmd+P, palette) reads this.
+    pub fn list(&self) -> &crate::terminal_list::TerminalList {
+        &self.list
+    }
+
+    /// Rebuild `list` from every Open Terminal in every open Tab. `tabs` is
+    /// each open Tab's id and title (Terminals of other Tabs are left out),
+    /// `active` the Tab on screen. A Terminal that stopped, closed or lost its
+    /// Tab drops its per-Terminal list state here.
+    pub fn refresh_list(&mut self, tabs: &[(TabId, String)], active: Option<TabId>, now: std::time::Instant) {
+        let snaps = self.list_snapshots(tabs, active);
+        // A Terminal that left the snapshot (closed, stopped, its Tab closed)
+        // loses its reading now, not on the next tick.
+        self.activity.retain_terminals(|id| snaps.iter().any(|s| s.id == id));
+        self.list = self.list_state.build(&snaps, now);
+    }
+
+    /// One snapshot per Open Terminal (live shell, not exited) in an open
+    /// Tab, in Tab bar order then strip order.
+    fn list_snapshots(
+        &self,
+        tabs: &[(TabId, String)],
+        active: Option<TabId>,
+    ) -> Vec<crate::terminal_list::TerminalSnapshot> {
+        use crate::terminal_list as tl;
+        let focused = self.focused_terminal().filter(|_| self.on_screen);
+        let mut snaps = Vec::new();
+        for (tab, title) in tabs {
+            for r in self.roster.of_tab(*tab) {
+                if !r.shell {
+                    continue;
+                }
+                // One read of the foreground per Terminal: group, busy and
+                // report validity come from the same `tcgetpgrp`.
+                let Some(fg) = self.terminals.foreground(r.id) else { continue };
+                let report = fg.report;
+                let act = self.activity.get(r.id);
+                let branch_issue = self
+                    .git
+                    .get(&r.id)
+                    .and_then(|w| w.status.as_ref())
+                    .and_then(|s| match s.head.as_ref() {
+                        Some(super::git::Head::Branch(b)) => super::git::branch_issue(b, &self.team_labels),
+                        _ => None,
+                    })
+                    .map(|i| i.label);
+                snaps.push(tl::TerminalSnapshot {
+                    id: r.id,
+                    tab_id: *tab,
+                    tab_title: title.clone(),
+                    name: r.name.clone(),
+                    current: Some(*tab) == active && focused == Some(r.id),
+                    need: self.attention.get(&r.id).copied(),
+                    busy: fg.busy,
+                    fg_pgid: fg.pgid,
+                    report: report.as_ref().map(|p| tl::ReportedState { state: p.state, pgid: p.pgid }),
+                    cpu_active: act.is_some_and(|a| a.cpu_active),
+                    cpu_active_at: act.and_then(|a| a.cpu_active_at),
+                    kind: act.map_or(ProgramKind::Generic, |a| a.kind),
+                    program_title: report.as_ref().map(|p| p.title.clone()).unwrap_or_default(),
+                    program_name: act
+                        .and_then(|a| a.name.clone())
+                        .or_else(|| report.map(|p| p.app))
+                        .unwrap_or_default(),
+                    branch_issue,
+                });
+            }
+        }
+        snaps
+    }
+
+    /// The program's last status report in `id`, with its foreground pgid.
+    pub fn program_report(&self, id: TerminalId) -> Option<super::ProgramReport> {
+        self.terminals.program_report(id)
+    }
+
     /// The person can see `id` now: it is in a pane of the panel on screen
     /// and the window has focus.
     fn watching(&self, id: TerminalId) -> bool {
@@ -1754,10 +1879,14 @@ impl TerminalState {
         self.roster.get(id).map(|r| r.tab)
     }
 
-    /// Bring `id` to the person: show the panel, focus the pane showing it
-    /// (or put it in the focused pane) and give it the keyboard. A banner
-    /// click calls this once its Tab is open. Nothing happens unless the
-    /// Tab of `scope` has it.
+    /// Bring `id` to the person: show the panel, give it the keyboard and
+    /// clear its Need. A Terminal already in a Pane just takes focus there.
+    /// One in the strip but in no Pane brings back the split it was last
+    /// part of (or shows alone), and the split on screen is put away to come
+    /// back later; it never takes over the focused Pane. Every way of
+    /// picking a Terminal (banner, Terminals section, Cmd+K, Cmd+P) ends
+    /// here once its Tab is open. Nothing happens unless the Tab of `scope`
+    /// has it.
     pub fn reveal(&mut self, id: TerminalId, scope: Option<&Scope>) {
         if !scope.is_some_and(|s| self.owned_by(s).contains(&id)) {
             return;
@@ -1828,18 +1957,26 @@ impl TerminalState {
     fn git_tick(&mut self) -> Task<Message> {
         let live = self.terminals.ids();
         self.git.retain(|id, _| live.contains(id));
-        if !self.on_screen {
-            return Task::none();
-        }
         let now = std::time::Instant::now();
         let mut tasks = Vec::new();
-        for id in self.shown.iter().flatten().copied() {
+        // Every live Terminal is followed; those in no Pane read slowly.
+        for id in live {
+            let shown = self.on_screen && self.shown.contains(&Some(id));
             if self.terminals.is_exited(id) {
                 continue;
             }
             let Some(pid) = self.terminals.pid(id) else { continue };
             let busy = self.terminals.is_busy(id);
             let w = self.git.entry(id).or_default();
+            let finished = w.busy && !busy;
+            w.busy = busy;
+            // A Terminal in no shown Pane is only looked at when its slow
+            // interval is up or a program just gave the prompt back: the
+            // 1 s tick costs it no folder or git work otherwise.
+            let interval_due = git_read_due(shown, w.read_at, now);
+            if !shown && !interval_due && !finished {
+                continue;
+            }
             // A folder that can't be read keeps the last one.
             let root = match super::git::live_cwd(pid) {
                 Some(cwd) => {
@@ -1854,10 +1991,12 @@ impl TerminalState {
                 w.root = root.clone();
                 w.status = None;
             }
-            let finished = w.busy && !busy;
-            w.busy = busy;
-            let Some(root) = root else { continue };
-            let due = moved || finished || w.read_at.is_none_or(|at| now.duration_since(at) >= GIT_POLL);
+            let Some(root) = root else {
+                // Nothing to read here; look again after the interval.
+                w.read_at = Some(now);
+                continue;
+            };
+            let due = moved || finished || interval_due;
             if !due || w.in_flight {
                 continue;
             }
@@ -2080,7 +2219,26 @@ impl TerminalState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::activity::Activity;
     use crate::db::terminal_records::Stored;
+
+    #[test]
+    fn git_reads_are_due_on_the_interval_for_the_pane_that_shows_them() {
+        let t0 = std::time::Instant::now();
+        let secs = std::time::Duration::from_secs;
+        assert!(git_read_due(true, None, t0));
+        assert!(!git_read_due(true, Some(t0), t0 + secs(4)));
+        assert!(git_read_due(true, Some(t0), t0 + secs(5)));
+        // Off screen (or in no Pane) every Terminal waits the slow interval.
+        assert!(!git_read_due(false, Some(t0), t0 + secs(29)));
+        assert!(git_read_due(false, Some(t0), t0 + secs(30)));
+    }
+
+    #[test]
+    fn hidden_terminals_read_git_slower_than_shown_ones() {
+        assert_eq!(git_poll_interval(true), GIT_POLL);
+        assert!(git_poll_interval(false) > GIT_POLL);
+    }
 
     fn record(key: &str, team: &str) -> Stored {
         Stored {
@@ -2715,6 +2873,75 @@ mod tests {
         assert_eq!(t.panel.tree, before);
     }
 
+    fn flag_done(t: &mut TerminalState, id: TerminalId) {
+        t.set_window_focused(false);
+        t.take_signal(id, &status(super::super::ProgramState::Done));
+        assert_eq!(t.attention.get(&id).copied(), Some(Need::Done));
+    }
+
+    #[test]
+    fn revealing_in_a_hidden_panel_shows_it_focuses_the_terminal_and_clears_its_need() {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a"), record("k2", "a")]);
+        let (k1, k2) = (t.roster.id_of_key("k1").unwrap(), t.roster.id_of_key("k2").unwrap());
+        t.restore_panel(&StoredPanel { visible: false, ..panel("columns", [Some("k1"), Some("k2"), None, None]) });
+        flag_done(&mut t, k2);
+        t.reveal(k2, Some(&a()));
+        assert!(t.stored_panel().visible && t.focused);
+        assert_eq!(t.focused_terminal(), Some(k2));
+        assert_eq!(t.panel.slots()[..2], [Some(k1), Some(k2)], "the arrangement is as it was");
+        assert!(t.attention.get(&k2).is_none());
+    }
+
+    #[test]
+    fn revealing_a_terminal_in_a_pane_only_focuses_that_pane() {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a"), record("k2", "a")]);
+        let (k1, k2) = (t.roster.id_of_key("k1").unwrap(), t.roster.id_of_key("k2").unwrap());
+        t.restore_panel(&panel("columns", [Some("k1"), Some("k2"), None, None]));
+        t.panel.focus(0);
+        flag_done(&mut t, k2);
+        let (tree, groups) = (t.panel.tree.clone(), t.panel.groups.len());
+        t.reveal(k2, Some(&a()));
+        assert_eq!(t.focused_terminal(), Some(k2));
+        assert_eq!(t.panel.slots()[..2], [Some(k1), Some(k2)]);
+        assert_eq!((t.panel.tree.clone(), t.panel.groups.len()), (tree, groups), "nothing rearranged");
+        assert!(t.attention.get(&k2).is_none());
+    }
+
+    #[test]
+    fn revealing_a_strip_only_terminal_brings_back_its_own_split_without_taking_the_focused_pane() {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a"), record("k2", "a"), record("k3", "a")]);
+        let ids: Vec<_> = ["k1", "k2", "k3"].iter().map(|k| t.roster.id_of_key(k).unwrap()).collect();
+        t.restore_panel(&panel("columns", [Some("k1"), Some("k2"), None, None]));
+        // k3 shows alone; the k1 | k2 split is put away.
+        t.reveal(ids[2], Some(&a()));
+        assert_eq!(t.panel.slots(), [Some(ids[2]), None, None, None]);
+        flag_done(&mut t, ids[1]);
+        t.reveal(ids[1], Some(&a()));
+        assert_eq!(t.panel.slots()[..2], [Some(ids[0]), Some(ids[1])], "its split is back");
+        assert_eq!(t.focused_terminal(), Some(ids[1]));
+        assert_eq!(t.shown[..2], [Some(ids[0]), Some(ids[1])], "the panes redraw with the split");
+        assert!(!t.shown.contains(&Some(ids[2])), "k3 was put away, not overwritten");
+        assert!(t.attention.get(&ids[1]).is_none());
+        // k3 still has its own arrangement to come back to.
+        t.reveal(ids[2], Some(&a()));
+        assert_eq!(t.panel.slots(), [Some(ids[2]), None, None, None]);
+    }
+
+    #[test]
+    fn revealing_clears_the_need_even_when_no_pane_could_draw_it() {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a")]);
+        let id = t.roster.id_of_key("k1").unwrap();
+        // No window size, no sync: nothing is laid out or drawn.
+        flag_done(&mut t, id);
+        t.reveal(id, Some(&a()));
+        assert!(t.attention.get(&id).is_none());
+        assert!(t.tab_need(Scope::tab_n(1)).is_none());
+    }
+
     #[test]
     fn revealing_a_terminal_from_another_tab_does_nothing() {
         let mut t = TerminalState::new();
@@ -2722,6 +2949,179 @@ mod tests {
         t.roster.add(id, &Scope::new(Scope::tab_n(2), "a", None), None);
         t.reveal(id, Some(&a()));
         assert!(!t.stored_panel().visible);
+    }
+
+    // The Terminals section's list (JRST-639), over real /bin/sh shells.
+
+    fn open_sh(t: &mut TerminalState, tab: u128) -> TerminalId {
+        let config = SpawnConfig {
+            team: "a".into(),
+            cols: 80,
+            rows: 24,
+            theme: active_term_theme(),
+            cwd: None,
+            program: Some(("/bin/sh".into(), vec![])),
+        };
+        let id = t.terminals.spawn(config).unwrap();
+        t.roster.add(id, &Scope::new(Scope::tab_n(tab), "a", None), None);
+        id
+    }
+
+    fn tabs(ns: &[u128]) -> Vec<(TabId, String)> {
+        ns.iter().map(|n| (Scope::tab_n(*n), format!("Tab {n}"))).collect()
+    }
+
+    fn rows(t: &TerminalState) -> Vec<TerminalId> {
+        t.list().rows.iter().map(|r| r.id).collect()
+    }
+
+    fn finish(t: &mut TerminalState) {
+        for c in t.begin_shutdown() {
+            let _ = c.wait();
+        }
+    }
+
+    #[test]
+    fn the_list_has_open_terminals_of_open_tabs_including_the_active_one() {
+        let mut t = TerminalState::new();
+        let (one, two, closed) = (open_sh(&mut t, 1), open_sh(&mut t, 2), open_sh(&mut t, 3));
+        t.refresh_list(&tabs(&[1, 2]), Some(Scope::tab_n(1)), std::time::Instant::now());
+        let mut got = rows(&t);
+        got.sort_by_key(|id| id.0);
+        assert_eq!(got, vec![one, two], "the Tab that isn't open is left out");
+        assert!(!got.contains(&closed));
+        assert_eq!(t.list().counts.idle, 2);
+        let row = t.list().rows.iter().find(|r| r.id == one).unwrap();
+        assert_eq!((row.tab_id, row.tab_title.as_str()), (Scope::tab_n(1), "Tab 1"));
+        finish(&mut t);
+    }
+
+    #[test]
+    fn a_terminal_that_needs_you_moves_in_and_out_of_needs_you() {
+        let mut t = TerminalState::new();
+        let (one, two) = (open_sh(&mut t, 1), open_sh(&mut t, 1));
+        let tabs = tabs(&[1]);
+        let now = std::time::Instant::now();
+        t.set_window_focused(false);
+        t.take_signal(two, &status(super::super::ProgramState::Done));
+        t.refresh_list(&tabs, Some(Scope::tab_n(1)), now);
+        assert_eq!(t.list().counts.needs_you, 1);
+        assert_eq!(rows(&t), vec![one, two], "rows keep strip order, whatever their state");
+        t.attention.remove(&two);
+        t.refresh_list(&tabs, Some(Scope::tab_n(1)), now + std::time::Duration::from_secs(1));
+        assert_eq!((t.list().counts.needs_you, t.list().counts.idle), (0, 2));
+        finish(&mut t);
+    }
+
+    /// /bin/sh is bash on macOS.
+    fn is_shell(name: &str) -> bool {
+        matches!(name, "sh" | "bash")
+    }
+
+    #[test]
+    fn the_activity_tick_reads_names_for_every_open_terminal_but_samples_only_busy_ones() {
+        let mut t = TerminalState::new();
+        assert!(!t.any_open());
+        let id = open_sh(&mut t, 1);
+        assert!(t.any_open());
+        assert!(!t.terminals.is_busy(id), "a shell at its prompt is not Busy");
+        let now = std::time::Instant::now();
+        // The fresh shell may still be named for the process that forked it;
+        // read again (with a fresh probe, as names are cached) until it is.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            t.activity = super::super::activity::ActivityProbe::new();
+            t.sample_activity(now);
+            t.sample_activity(now + std::time::Duration::from_secs(2));
+            let named = t.activity.get(id).and_then(|a| a.name.as_deref()).is_some_and(is_shell);
+            if named || !cfg!(target_os = "macos") || std::time::Instant::now() > deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let act = t.activity.get(id).expect("an idle shell is still read");
+        assert!(!act.cpu_active && act.cpu_active_at.is_none(), "CPU is sampled only for Busy Terminals");
+        t.refresh_list(&tabs(&[1]), Some(Scope::tab_n(1)), now);
+        if cfg!(target_os = "macos") {
+            assert!(is_shell(&t.list().rows[0].middle), "a shell at a prompt shows the shell's name: {:?}", t.list().rows[0].middle);
+        }
+        assert_eq!(t.list().counts.idle, 1);
+        finish(&mut t);
+    }
+
+    #[test]
+    fn rebuilding_the_list_for_twenty_terminals_is_cheap() {
+        let mut t = TerminalState::new();
+        for _ in 0..20 {
+            open_sh(&mut t, 1);
+        }
+        let tabs = tabs(&[1]);
+        let active = Some(Scope::tab_n(1));
+        let now = std::time::Instant::now();
+        t.sample_activity(now);
+        t.refresh_list(&tabs, active, now);
+        let runs = 20;
+        let started = std::time::Instant::now();
+        for i in 0..runs {
+            t.refresh_list(&tabs, active, now + std::time::Duration::from_millis(i));
+        }
+        let each = started.elapsed() / runs as u32;
+        eprintln!("20-Terminal list rebuild: {each:?}");
+        assert_eq!(t.list().rows.len(), 20);
+        // One foreground read per Terminal: well under a millisecond in
+        // practice; the bound is loose so a busy machine does not flake.
+        assert!(each < std::time::Duration::from_millis(5), "rebuild took {each:?}");
+        finish(&mut t);
+    }
+
+    #[test]
+    fn a_terminal_that_leaves_the_snapshot_loses_its_activity_at_once() {
+        let mut t = TerminalState::new();
+        let (one, two) = (open_sh(&mut t, 1), open_sh(&mut t, 2));
+        let now = std::time::Instant::now();
+        t.sample_activity(now);
+        assert!(t.activity.get(one).is_some() && t.activity.get(two).is_some());
+        // Tab 2 is closed: its Terminal is no longer in the snapshot.
+        t.refresh_list(&tabs(&[1]), Some(Scope::tab_n(1)), now);
+        assert!(t.activity.get(one).is_some());
+        assert!(t.activity.get(two).is_none());
+        finish(&mut t);
+    }
+
+    #[test]
+    fn sampled_activity_reaches_the_snapshot() {
+        let mut t = TerminalState::new();
+        let id = open_sh(&mut t, 1);
+        t.activity.insert(
+            id,
+            Activity { cpu_active: true, cpu_active_at: None, name: Some("vim".into()), kind: ProgramKind::Claude },
+        );
+        let snaps = t.list_snapshots(&tabs(&[1]), Some(Scope::tab_n(1)));
+        assert_eq!(snaps.len(), 1);
+        assert!(snaps[0].cpu_active);
+        assert_eq!(snaps[0].program_name, "vim");
+        assert_eq!(snaps[0].kind, ProgramKind::Claude);
+        finish(&mut t);
+    }
+
+    #[test]
+    fn stopped_and_closed_terminals_leave_the_list_and_their_state() {
+        let mut t = TerminalState::new();
+        let (one, _two, _three) = (open_sh(&mut t, 1), open_sh(&mut t, 2), open_sh(&mut t, 2));
+        let now = std::time::Instant::now();
+        t.refresh_list(&tabs(&[1, 2]), Some(Scope::tab_n(1)), now);
+        assert_eq!((t.list().rows.len(), t.list_state.len()), (3, 3));
+        // Tab 2 closes but may come back: its shells stop.
+        t.stop_tab(Scope::tab_n(2));
+        t.refresh_list(&tabs(&[1]), Some(Scope::tab_n(1)), now);
+        assert_eq!(rows(&t), vec![one]);
+        assert_eq!(t.list_state.len(), 1);
+        // A Terminal closed from the strip goes at once.
+        t.close(one);
+        t.refresh_list(&tabs(&[1]), Some(Scope::tab_n(1)), now);
+        assert!(t.list().rows.is_empty());
+        assert_eq!(t.list_state.len(), 0);
+        finish(&mut t);
     }
 }
 

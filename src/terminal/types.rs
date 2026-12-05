@@ -312,6 +312,19 @@ pub enum ProgramState {
     Clear,
 }
 
+/// A program's last OSC 7501 status report, kept with the foreground process
+/// group it came from. Memory only. It is stale (and dropped) once the
+/// Terminal's foreground pgid is no longer `pgid`: the program exited or died.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramReport {
+    pub state: ProgramState,
+    /// The app name the program sent; empty when it sent none.
+    pub app: String,
+    pub title: String,
+    /// The PTY's foreground process group when the report arrived.
+    pub pgid: i32,
+}
+
 /// Something a program in a Terminal asked of the person, from the escape
 /// sequences that ask for attention. Text is what the program sent, lossily
 /// made UTF-8; empty when it sent none.

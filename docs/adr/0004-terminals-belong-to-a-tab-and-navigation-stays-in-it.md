@@ -27,4 +27,5 @@ ADR 0003 rejected per-Tab Terminals because a Tab is short-lived and a project l
 - **The sidebar no longer counts Open Terminals per team**, since a Tab's Terminals can come from several teams. The count moves to the tab bar, per Tab.
 - **Removing a team** sends any Tab on it to the Home page. That Tab's Terminals stay with it.
 - **Migration**: each stored Terminal goes to the open Tab for its project, else the one for its team, else a new Tab opened on its project or team. `terminal_records` gets a Tab id, and `open_tabs` gets stable ids in place of keys.
+- **Terminal rows in the command palette, like Tab rows, go to the Terminal's existing Tab.** They open no page, so the new-Tab rule doesn't apply, and "Open in new Tab" on one acts as a plain pick.
 - ADR 0001 still holds (parked state, reload on switch), but parked state is looked up by Tab id, not by `TabKey`.

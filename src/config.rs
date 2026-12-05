@@ -102,6 +102,10 @@ pub struct Config {
     /// Device-wide and local-only, shown by default.
     #[serde(default)]
     pub sidebar_collapsed: bool,
+    /// Whether the sidebar's Terminals section is collapsed to its header.
+    /// Device-wide and local-only (config.toml, never synced), open by default.
+    #[serde(default)]
+    pub terminals_section_collapsed: bool,
     /// Width of the left teams sidebar, set by dragging its right edge;
     /// `None` is the default. Device-wide and local-only.
     #[serde(default)]
@@ -336,6 +340,7 @@ impl Default for Config {
             native_notifications: true,
             project_properties_open: false,
             sidebar_collapsed: false,
+            terminals_section_collapsed: false,
             sidebar_width: None,
             sidebar_side: Default::default(),
             issue_properties_open: true,
@@ -543,6 +548,15 @@ mod tests {
         }
         let right: Config = toml::from_str("sidebar_side = \"right\"\n").unwrap();
         assert_eq!(right.sidebar_side, SidebarSide::Right);
+    }
+
+    #[test]
+    fn terminals_section_collapsed_defaults_open_and_round_trips() {
+        let old: Config = toml::from_str("api_base_url = \"http://x\"\n").unwrap();
+        assert!(!old.terminals_section_collapsed);
+        let cfg = Config { terminals_section_collapsed: true, ..Default::default() };
+        let back: Config = toml::from_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
+        assert!(back.terminals_section_collapsed);
     }
 
     #[test]

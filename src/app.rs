@@ -39,6 +39,31 @@ mod tab_update;
 mod updater_wiring;
 pub use tab_update::{NewTabTarget, TabMessage};
 
+/// Messages that only move a pointer, scroll or redraw a hover, so they
+/// cannot change the Terminals section's rows (no Need, focus, Tab or
+/// Terminal change). The list is not rebuilt for them. Keep this list short
+/// and obvious: a message that might matter belongs in the rebuild.
+fn leaves_terminal_list_alone(m: &Message) -> bool {
+    matches!(
+        m,
+        Message::Noop
+            | Message::BodyHover(..)
+            | Message::RowHover(..)
+            | Message::CardHover(..)
+            | Message::HoverTimer(_)
+            | Message::HoverCardEntered
+            | Message::HoverCardLeft
+            | Message::HoverScrolled
+            | Message::Scrolled(..)
+            | Message::SwimlanesScrolled(..)
+            | Message::SidebarDragMove(_)
+            | Message::RoadmapDragMove(_)
+            | Message::Tab(TabMessage::DragMove(_))
+            | Message::PaletteMove(_)
+            | Message::ToastTick
+    )
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     // Navigation
@@ -355,6 +380,10 @@ pub enum Message {
     // UI
     CloseModal,
     ToggleHelp,
+    /// A Terminals section row was clicked: go to that Terminal.
+    PickTerminal(crate::terminal::TerminalId),
+    /// The Terminals section header was clicked: collapse or expand its rows.
+    ToggleTerminalsSection,
     /// Cmd+B: collapse or expand the left teams sidebar.
     ToggleSidebar,
     /// The sidebar's right edge was pressed: it follows the pointer until release.
@@ -410,6 +439,8 @@ pub enum Message {
     CloseProjectDependencyMap,
     /// Cmd+K: open the command palette.
     OpenCommandPalette,
+    /// Cmd+P (and its palette row): reveal the top Terminal that Needs you.
+    GoToNextNeedsYouTerminal,
     /// The palette's text field changed.
     PaletteQueryChanged(String),
     /// A palette row was chosen; closes the palette. A row that opens a page
@@ -1409,6 +1440,7 @@ impl App {
             PaletteNav::FocusTerminal => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::FocusTerminal))
             }
+            PaletteNav::NextNeedsYouTerminal => return self.update(Message::GoToNextNeedsYouTerminal),
             PaletteNav::HidePanel => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::Hide))
             }
@@ -1416,6 +1448,7 @@ impl App {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::FocusApp))
             }
             PaletteNav::Tab(i) => return self.update(Message::Tab(TabMessage::Focus(i))),
+            PaletteNav::Terminal { id, .. } => return self.reveal_terminal(id),
             PaletteNav::Settings => return self.update(Message::OpenSettings),
             PaletteNav::WhatsNew => return self.update(Message::OpenWhatsNew),
             PaletteNav::RestartToUpdate => return self.update(Message::RestartNowClicked),
@@ -1473,16 +1506,37 @@ impl App {
             terminal_panel_showing: self.terminals.panel_showing(self.panel_scope().as_ref()),
             terminal_pane_count: self.terminals.palette_pane_count(self.panel_scope().as_ref()),
             other_terminals: self.terminals.palette_terminals(self.panel_scope().as_ref()),
+            terminals: self.palette_open_terminals(),
             project_cards_stacked: self.config.project_cards_stacked,
             terminal_dock: self.terminals.dock(),
             sidebar_side: self.config.sidebar_side,
             update_ready: self.updater.view().ready.is_some(),
+            terminal_needs_you: self.terminal_list().first_needing_you().is_some(),
             tabs: self
                 .tab_labels()
                 .into_iter()
                 .map(|(label, active)| crate::palette_results::SearchableTab { label, active })
                 .collect(),
         }
+    }
+
+    /// Every Open Terminal but the focused one, in sidebar order, for the palette.
+    fn palette_open_terminals(&self) -> Vec<crate::palette_results::SearchableTerminal> {
+        let now = std::time::Instant::now();
+        self.terminal_list()
+            .rows
+            .iter()
+            .filter(|r| !r.current)
+            .map(|r| crate::palette_results::SearchableTerminal {
+                id: r.id,
+                name: r.name.clone(),
+                tab_title: r.tab_title.clone(),
+                middle: r.middle.clone(),
+                kind: r.kind,
+                dot: r.dot,
+                age: now.saturating_duration_since(r.entered),
+            })
+            .collect()
     }
 
     /// Saved views of unarchived teams, for the palette.
@@ -4831,6 +4885,7 @@ impl App {
         let saved_view_before = self.open_view.as_ref().map(|v| v.view_id.clone());
         let team_nav = matches!(message, Message::SelectTeamView(..));
         let terminal_keys_before = self.terminals.takes_keys(self.modal != Modal::None);
+        let list_untouched = leaves_terminal_list_alone(&message);
         let mut task = self.update_inner(message);
         // Navigation stays in the active Tab, which follows where it went.
         self.follow_active_tab();
@@ -4873,6 +4928,12 @@ impl App {
         };
         self.terminals.set_properties_open(properties_open);
         self.terminals.sync(panel_scope.as_ref());
+        // The Terminals section's list: rebuilt after each message, so Need
+        // set/cleared, focus, Tab open/close and Terminal start/stop show,
+        // except for the pointer-move and redraw ones that cannot change it.
+        if !list_untouched {
+            self.terminals.refresh_list(&self.tab_titles(), self.active_tab_id(), std::time::Instant::now());
+        }
         // A Terminal taking the keyboard takes it from the app's text fields
         // too: an editor left focused (a comment composer, say) would
         // otherwise also handle Cmd+V and the keys meant for the shell.
@@ -4940,6 +5001,12 @@ impl App {
                 })
                 .collect(),
         );
+    }
+
+    /// The Terminals section's ordered rows and per-bucket counts, rebuilt
+    /// after every message. The sidebar, Cmd+P and the palette read this.
+    pub(crate) fn terminal_list(&self) -> &crate::terminal_list::TerminalList {
+        self.terminals.list()
     }
 
     /// Focus the Tab Terminal `id` belongs to, then show it and give it the
@@ -7457,6 +7524,14 @@ impl App {
                 }
             }
 
+            Message::GoToNextNeedsYouTerminal => {
+                // Like the other global shortcuts, not over a modal.
+                if self.modal == Modal::None {
+                    if let Some(id) = self.terminal_list().first_needing_you() {
+                        return self.reveal_terminal(id);
+                    }
+                }
+            }
             Message::OpenCommandPalette => {
                 // Never opens over another modal.
                 if self.modal == Modal::None {
@@ -7574,6 +7649,14 @@ impl App {
                     return Task::batch([open, go]);
                 }
                 return self.palette_go(nav);
+            }
+
+            Message::PickTerminal(id) => return self.reveal_terminal(id),
+
+            Message::ToggleTerminalsSection => {
+                let mut new_cfg = self.config.clone();
+                new_cfg.terminals_section_collapsed = !new_cfg.terminals_section_collapsed;
+                self.save_config_change(new_cfg);
             }
 
             Message::ToggleHelp => {
@@ -9327,6 +9410,11 @@ impl App {
         });
         let sidebar_column = column![
             crate::views::scrollbar::scrollable(team_sidebar).height(Length::Fill),
+            crate::views::terminals_section::view(
+                self.terminal_list(),
+                self.config.terminals_section_collapsed,
+                std::time::Instant::now(),
+            ),
             team_list::footer(self.selected_team_id.is_some(), self.updater.view().needs_attention()),
         ];
 
@@ -10606,6 +10694,20 @@ fn clamped_focus(counts: &[usize], lane: usize, issue: usize) -> (usize, usize) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pointer_and_hover_messages_leave_the_terminal_list_alone() {
+        use super::{leaves_terminal_list_alone as alone, Message as M};
+        assert!(alone(&M::Noop));
+        assert!(alone(&M::SidebarDragMove(10.0)));
+        assert!(alone(&M::HoverCardEntered));
+        assert!(alone(&M::Tab(super::TabMessage::DragMove(3.0))));
+        // Anything that can change a Need, focus, Tab or Terminal rebuilds.
+        assert!(!alone(&M::GoToNextNeedsYouTerminal));
+        assert!(!alone(&M::ToggleTerminalsSection));
+        assert!(!alone(&M::WindowResized(iced::Size::new(1.0, 1.0))));
+        assert!(!alone(&M::Tab(super::TabMessage::DragEnd)));
+    }
+
     #[test]
     fn restored_focus_is_clamped_onto_a_real_row() {
         // A group vanished: lane 3 of 2 groups lands on the last group.

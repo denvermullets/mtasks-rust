@@ -56,6 +56,8 @@ struct Shared {
     exited: AtomicBool,
     /// Attention requests (status reports, notifications, bells) the UI hasn't taken.
     signals: Mutex<Vec<Signal>>,
+    /// The program's last status report and the foreground pgid it came with.
+    report: Mutex<Option<ProgramReport>>,
 }
 
 /// Most signals kept for the UI to take; a program ringing the bell in a loop
@@ -65,6 +67,19 @@ const MAX_SIGNALS: usize = 64;
 impl Shared {
     /// Queue a signal and wake the UI, hidden or not: a hidden Terminal is
     /// exactly the one whose program needs to reach the person.
+    /// Keep (or, for `Clear`, forget) a status report, with the PTY's
+    /// foreground pgid right now.
+    fn keep_report(&self, signal: &Signal, pgid: Option<libc::pid_t>) {
+        let Signal::Status { state, app, title, .. } = signal else { return };
+        let mut r = self.report.lock().unwrap_or_else(|p| p.into_inner());
+        *r = match (state, pgid) {
+            (ProgramState::Clear, _) | (_, None) => None,
+            (state, Some(pgid)) => {
+                Some(ProgramReport { state: *state, app: app.clone(), title: title.clone(), pgid })
+            }
+        };
+    }
+
     fn signal(&self, signal: Signal, wake: &Wake) {
         let mut q = self.signals.lock().unwrap_or_else(|p| p.into_inner());
         if q.len() < MAX_SIGNALS {
@@ -96,6 +111,27 @@ fn program_status(s: libghostty_vt::terminal::ProgramStatus<'_>) -> Option<Signa
         _ => return None,
     };
     Some(Signal::Status { state, app: lossy(s.app()), title: lossy(s.title()), message: lossy(s.message()) })
+}
+
+/// The stored report as it may be read now. The foreground group `fg` is
+/// what it is checked against: a different group means the program ended, so
+/// the report is dropped for good. An unreadable group (`None`) is a
+/// transient failure: keep the report, but don't trust it for this read.
+fn judge_report(stored: &mut Option<ProgramReport>, fg: Option<i32>) -> Option<ProgramReport> {
+    let fg = fg?;
+    if stored.as_ref().is_some_and(|rep| rep.pgid != fg) {
+        *stored = None;
+    }
+    stored.clone()
+}
+
+/// One read of a Terminal's foreground: the group, whether the shell has
+/// given the foreground to a program, and the report if it still holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Foreground {
+    pub pgid: Option<i32>,
+    pub busy: bool,
+    pub report: Option<ProgramReport>,
 }
 
 pub(super) struct Engine {
@@ -289,6 +325,7 @@ impl Engine {
             frame: Mutex::new(Arc::new(Frame::default())),
             exited: AtomicBool::new(false),
             signals: Mutex::new(Vec::new()),
+            report: Mutex::new(None),
         });
         let inflight = Arc::new(AtomicU64::new(0));
         let (tx, rx) = channel::<Cmd>();
@@ -355,8 +392,35 @@ impl Engine {
         fg.is_some_and(|fg| fg != self.pid as libc::pid_t)
     }
 
+    /// The PTY's foreground process group now, if it can be read.
+    pub(super) fn foreground_pgid(&self) -> Option<i32> {
+        self.master.lock().ok().and_then(|m| m.process_group_leader())
+    }
+
     pub(super) fn exited(&self) -> bool {
         self.shared.exited.load(Acquire)
+    }
+
+    /// The program's last status report, unless the foreground process group
+    /// changed since it arrived (the program ended): then it is dropped. When
+    /// the foreground group can't be read just now the report is kept but not
+    /// trusted for this read (`None`), so a transient failure loses nothing.
+    pub(super) fn report(&self) -> Option<ProgramReport> {
+        let fg = self.foreground_pgid();
+        self.report_for(fg)
+    }
+
+    fn report_for(&self, fg: Option<i32>) -> Option<ProgramReport> {
+        let mut r = self.shared.report.lock().unwrap_or_else(|p| p.into_inner());
+        judge_report(&mut r, fg)
+    }
+
+    /// The foreground group, whether it is the shell's, and the still-valid
+    /// report, all from one `tcgetpgrp`.
+    pub(super) fn foreground(&self) -> Foreground {
+        let pgid = self.foreground_pgid();
+        let busy = pgid.is_some_and(|fg| fg != self.pid as libc::pid_t);
+        Foreground { pgid, busy, report: self.report_for(pgid) }
     }
 
     /// The attention signals queued since the last call, oldest first.
@@ -780,9 +844,11 @@ fn owner(
         // Attention. Setting the OSC 7501 handler also answers a program's
         // `OSC 7501 ; ?` probe (through `on_pty_write`), which is how Claude
         // Code learns it can report "blocked on a permission prompt".
-        let (sh, wk) = (shared.clone(), wake.clone());
+        let (sh, wk, m) = (shared.clone(), wake.clone(), master.clone());
         term.on_program_status(move |_t, s| {
             if let Some(signal) = program_status(s) {
+                let pgid = m.lock().ok().and_then(|m| m.process_group_leader());
+                sh.keep_report(&signal, pgid);
                 sh.signal(signal, &wk);
             }
         })
@@ -1386,5 +1452,34 @@ mod cost {
         timed("truecolor fg+bg, all differ", &|x, y| {
             format!("\x1b[38;2;{};{};{};48;2;{};{};{}mx", (x * 7) % 256, (y * 11) % 256, (x * y) % 256, (x * 3) % 256, (y * 5) % 256, (x + y) % 256)
         });
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+
+    fn rep(pgid: i32) -> Option<ProgramReport> {
+        Some(ProgramReport { state: ProgramState::Working, app: String::new(), title: String::new(), pgid })
+    }
+
+    #[test]
+    fn a_report_is_kept_while_its_group_is_in_the_foreground() {
+        let mut stored = rep(5);
+        assert_eq!(judge_report(&mut stored, Some(5)), rep(5));
+    }
+
+    #[test]
+    fn a_different_foreground_group_drops_the_report_for_good() {
+        let mut stored = rep(5);
+        assert_eq!(judge_report(&mut stored, Some(9)), None);
+        assert_eq!(judge_report(&mut stored, Some(5)), None, "gone, not just hidden");
+    }
+
+    #[test]
+    fn an_unreadable_foreground_keeps_the_report_but_does_not_return_it() {
+        let mut stored = rep(5);
+        assert_eq!(judge_report(&mut stored, None), None);
+        assert_eq!(judge_report(&mut stored, Some(5)), rep(5), "back once the group reads again");
     }
 }

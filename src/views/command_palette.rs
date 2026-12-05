@@ -7,7 +7,7 @@ use crate::views::text;
 use iced::{Border, Element, Length, Theme};
 
 use crate::app::Message;
-use crate::palette_results::PaletteState;
+use crate::palette_results::{PaletteNav, PaletteState};
 use crate::scroll::{self, ScrollKey};
 use crate::theme as t;
 
@@ -38,6 +38,7 @@ pub fn view(state: &PaletteState) -> Element<'_, Message> {
                         .size(11)
                         .color(t::text_muted())
                         .width(Length::Fixed(56.0)),
+                    terminal_mark(&r.nav),
                     text(r.primary.as_str()).size(14).color(t::text_primary()),
                     text(r.secondary.as_str()).size(12).color(t::text_secondary()),
                 ]
@@ -96,3 +97,12 @@ pub fn view(state: &PaletteState) -> Element<'_, Message> {
     mouse_area(backdrop).on_press(Message::CloseModal).into()
 }
 
+
+/// A Terminal row's program mark with its state dot; nothing for other rows.
+/// Drawn by the same helper as the sidebar's rows.
+fn terminal_mark(nav: &PaletteNav) -> Element<'_, Message> {
+    match nav {
+        PaletteNav::Terminal { kind, dot, .. } => crate::views::terminal_mark::marked(*kind, *dot),
+        _ => iced::widget::Space::new().width(0).height(0).into(),
+    }
+}

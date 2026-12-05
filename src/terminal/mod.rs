@@ -12,6 +12,8 @@
 // Parts of the API (paste, close, pid, ...) wait for later tickets.
 #![allow(dead_code)]
 
+pub mod activity;
+pub mod age;
 pub mod attention;
 mod chip_drag;
 mod engine;
@@ -22,11 +24,14 @@ mod palette;
 pub mod pane_tree;
 pub mod panel;
 pub mod pointer;
+pub mod program;
+pub mod sampler;
 mod roster;
 mod state;
 mod types;
 
 pub use attention::Need;
+pub use engine::Foreground;
 pub use palette::active_term_theme;
 pub use state::{TerminalMessage, TerminalState};
 pub use types::*;
@@ -309,6 +314,18 @@ impl Terminals {
         self.entries.get(&id).is_some_and(|e| !e.engine.exited() && e.engine.busy())
     }
 
+    /// The Terminal's foreground process group now. `None` when it is gone,
+    /// exited or unreadable.
+    pub fn foreground_pgid(&self, id: TerminalId) -> Option<i32> {
+        self.entries.get(&id).filter(|e| !e.engine.exited()).and_then(|e| e.engine.foreground_pgid())
+    }
+
+    /// The foreground group, busy flag and valid report in one read (a single
+    /// `tcgetpgrp`). `None` when the Terminal is gone or exited.
+    pub fn foreground(&self, id: TerminalId) -> Option<Foreground> {
+        self.entries.get(&id).filter(|e| !e.engine.exited()).map(|e| e.engine.foreground())
+    }
+
     /// Whether any Terminal, on any team and shown or hidden, is busy.
     pub fn any_busy(&self) -> bool {
         self.entries.keys().any(|&id| self.is_busy(id))
@@ -320,6 +337,14 @@ impl Terminals {
             .values()
             .filter(|e| e.team == team && !e.engine.exited())
             .count()
+    }
+
+    /// The program's last OSC 7501 report in this Terminal with the foreground
+    /// pgid it came with. `None` when it sent none, sent `clear`, the foreground
+    /// process group has changed since (the program exited), or the Terminal
+    /// is gone or exited. Memory only.
+    pub fn program_report(&self, id: TerminalId) -> Option<ProgramReport> {
+        self.entries.get(&id).filter(|e| !e.engine.exited()).and_then(|e| e.engine.report())
     }
 
     /// Every Terminal's attention signals since the last call, by Terminal
