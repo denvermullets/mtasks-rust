@@ -9,8 +9,9 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Theme};
 
 use crate::app::Message;
 use crate::terminal::age::compact_age;
-use crate::terminal_list::{Dot, ProgramKind, TerminalList, TerminalRow};
+use crate::terminal_list::{Dot, TerminalList, TerminalRow};
 use crate::theme as t;
+use crate::views::terminal_mark::{dot, dot_color, marked};
 use crate::views::text;
 
 /// Rows shown before the section scrolls inside itself.
@@ -33,25 +34,6 @@ pub fn header_counts(list: &TerminalList) -> Vec<(Dot, usize)> {
     .into_iter()
     .filter(|(_, n)| *n > 0)
     .collect()
-}
-
-pub fn dot_color(dot: Dot) -> Color {
-    match dot {
-        Dot::NeedsYou => t::warning(),
-        Dot::NeedsYouError => t::danger(),
-        Dot::Working => t::accent(),
-        Dot::Idle => t::text_muted(),
-    }
-}
-
-fn dot<'a>(c: Color) -> Element<'a, Message> {
-    container(iced::widget::Space::new().width(7).height(7))
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(c)),
-            border: Border { radius: 4.0.into(), ..Default::default() },
-            ..Default::default()
-        })
-        .into()
 }
 
 fn counted<'a>(n: usize, c: Color) -> Element<'a, Message> {
@@ -107,38 +89,17 @@ fn header<'a>(list: &TerminalList, collapsed: bool) -> Element<'a, Message> {
     .into()
 }
 
-/// The official Claude mark, fetched unmodified from Anthropic's own site:
-/// https://claude.ai/favicon.svg (same file at https://claude.com/favicon.svg).
-/// Never redraw or approximate it; replace the file with a newer official one.
-const CLAUDE_MARK: &[u8] = include_bytes!("../../assets/claude-mark.svg");
-const MARK_SIZE: f32 = 14.0;
-
-fn claude_mark<'a>() -> Element<'a, Message> {
-    static HANDLE: std::sync::OnceLock<iced::widget::svg::Handle> = std::sync::OnceLock::new();
-    let handle = HANDLE.get_or_init(|| iced::widget::svg::Handle::from_memory(CLAUDE_MARK)).clone();
-    iced::widget::svg(handle).width(MARK_SIZE).height(MARK_SIZE).into()
-}
-
-/// The program's mark: the Claude mark for Claude Code, the generic terminal
-/// glyph for everything else.
-fn mark<'a>(kind: ProgramKind) -> Element<'a, Message> {
-    match kind {
-        ProgramKind::Claude => claude_mark(),
-        ProgramKind::Generic => text(">_").size(13).font(crate::fonts::SYMBOL).color(t::text_secondary()).into(),
-    }
-}
-
 /// The second line: the Tab's title, then what the Terminal is on.
 pub fn second_line(r: &TerminalRow) -> String {
-    if r.middle.is_empty() {
-        r.tab_title.clone()
-    } else {
-        format!("{} \u{b7} {}", r.tab_title, r.middle)
-    }
+    [r.tab_title.trim(), r.middle.trim()]
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
 }
 
 fn row_view<'a>(r: &TerminalRow, now: Instant) -> Element<'a, Message> {
-    let icon = row![mark(r.kind), dot(dot_color(r.dot))].spacing(2).align_y(Alignment::End).width(24);
+    let icon = marked(r.kind, r.dot);
     let lines = column![
         row![
             text(r.name.clone()).size(13).color(t::text_primary()).wrapping(text::Wrapping::None),
@@ -232,7 +193,7 @@ mod tests {
             tab_id: Default::default(),
             bucket: crate::terminal_list::Bucket::Idle,
             entered: Instant::now(),
-            kind: ProgramKind::Generic,
+            kind: crate::terminal_list::ProgramKind::Generic,
             dot: Dot::Idle,
             name: "zsh".into(),
             tab_title: tab.into(),
@@ -245,6 +206,8 @@ mod tests {
     fn second_line_is_tab_then_middle() {
         assert_eq!(second_line(&row("JAIT App", "cargo")), "JAIT App \u{b7} cargo");
         assert_eq!(second_line(&row("JAIT App", "")), "JAIT App");
+        assert_eq!(second_line(&row("JAIT App", "  ")), "JAIT App");
+        assert_eq!(second_line(&row("", "cargo")), "cargo");
     }
 
     #[test]

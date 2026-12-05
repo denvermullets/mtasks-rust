@@ -181,7 +181,9 @@ impl SearchableTerminal {
 
     /// `Tab \u{b7} middle \u{b7} 2m`, like the sidebar row's second line.
     fn secondary(&self) -> String {
-        format!("{} \u{b7} {} \u{b7} {}", self.tab_title, self.middle, crate::terminal::age::compact_age(self.age))
+        let age = crate::terminal::age::compact_age(self.age);
+        let parts = [self.tab_title.trim(), self.middle.trim(), age.as_str()];
+        parts.iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" \u{b7} ")
     }
 }
 
@@ -1420,6 +1422,17 @@ mod tests {
             dot,
             age: std::time::Duration::from_secs(125),
         }
+    }
+
+    #[test]
+    fn a_terminal_line_never_has_a_dangling_separator() {
+        let line = |tab: &str, middle: &str| {
+            SearchableTerminal { tab_title: tab.into(), middle: middle.into(), ..term(1, "zsh", Dot::Idle) }.secondary()
+        };
+        assert_eq!(line("Tab", "cargo"), "Tab \u{b7} cargo \u{b7} 2m");
+        assert_eq!(line("Tab", ""), "Tab \u{b7} 2m");
+        assert_eq!(line("Tab", "  "), "Tab \u{b7} 2m");
+        assert_eq!(line("", ""), "2m");
     }
 
     fn terminal_navs(rows: &[PaletteRow]) -> Vec<crate::terminal::TerminalId> {

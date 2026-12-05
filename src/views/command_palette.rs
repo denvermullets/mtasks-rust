@@ -98,23 +98,11 @@ pub fn view(state: &PaletteState) -> Element<'_, Message> {
 }
 
 
-/// A Terminal row's program mark and state dot; nothing for other rows.
+/// A Terminal row's program mark with its state dot; nothing for other rows.
+/// Drawn by the same helper as the sidebar's rows.
 fn terminal_mark(nav: &PaletteNav) -> Element<'_, Message> {
-    use crate::terminal_list::{Dot, ProgramKind};
-    let PaletteNav::Terminal { kind, dot, .. } = nav else {
-        return iced::widget::Space::new().width(0).height(0).into();
-    };
-    let color = match dot {
-        Dot::NeedsYou => t::warning(),
-        Dot::NeedsYouError => t::danger(),
-        Dot::Working => t::accent(),
-        Dot::Idle => t::text_muted(),
-    };
-    let mark = match kind {
-        ProgramKind::Claude => "\u{2733}",
-        ProgramKind::Generic => "\u{276f}",
-    };
-    row![text(mark).size(12).color(t::text_secondary()), text("\u{25cf}").size(12).color(color)]
-        .spacing(4)
-        .into()
+    match nav {
+        PaletteNav::Terminal { kind, dot, .. } => crate::views::terminal_mark::marked(*kind, *dot),
+        _ => iced::widget::Space::new().width(0).height(0).into(),
+    }
 }

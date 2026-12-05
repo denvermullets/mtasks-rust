@@ -45,6 +45,7 @@ pub mod settings;
 pub mod spinner;
 pub mod status_bar;
 pub mod tab_bar;
+pub mod terminal_mark;
 pub mod terminal_panel;
 pub mod team_list;
 pub mod team_members;
