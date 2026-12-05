@@ -355,6 +355,8 @@ pub enum Message {
     // UI
     CloseModal,
     ToggleHelp,
+    /// The Terminals section header was clicked: collapse or expand its rows.
+    ToggleTerminalsSection,
     /// Cmd+B: collapse or expand the left teams sidebar.
     ToggleSidebar,
     /// The sidebar's right edge was pressed: it follows the pointer until release.
@@ -1305,6 +1307,8 @@ pub struct App {
     label_form: Option<labels_view::LabelFormState>,
     csv_import: Option<csv_import::CsvImportState>,
     show_help: bool,
+    /// The sidebar Terminals section is collapsed to its header.
+    terminals_section_collapsed: bool,
     /// The inline Properties card (issue and project pages) shows its "More"
     /// fields. Session-only.
     more_properties: bool,
@@ -4278,6 +4282,7 @@ impl App {
             label_form: None,
             csv_import: None,
             show_help: false,
+            terminals_section_collapsed: false,
             more_properties: false,
             pending_sync_count,
             config,
@@ -7585,6 +7590,10 @@ impl App {
                 return self.palette_go(nav);
             }
 
+            Message::ToggleTerminalsSection => {
+                self.terminals_section_collapsed = !self.terminals_section_collapsed;
+            }
+
             Message::ToggleHelp => {
                 self.show_help = !self.show_help;
             }
@@ -9336,7 +9345,11 @@ impl App {
         });
         let sidebar_column = column![
             crate::views::scrollbar::scrollable(team_sidebar).height(Length::Fill),
-            crate::views::terminals_section::view(self.terminal_list(), std::time::Instant::now()),
+            crate::views::terminals_section::view(
+                self.terminal_list(),
+                self.terminals_section_collapsed,
+                std::time::Instant::now(),
+            ),
             team_list::footer(self.selected_team_id.is_some(), self.updater.view().needs_attention()),
         ];
 

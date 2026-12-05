@@ -4,7 +4,7 @@
 
 use std::time::Instant;
 
-use iced::widget::{column, container, row, Column};
+use iced::widget::{button, column, container, row, Column};
 use iced::{Alignment, Background, Border, Color, Element, Length, Theme};
 
 use crate::app::Message;
@@ -61,18 +61,49 @@ fn counted<'a>(n: usize, c: Color) -> Element<'a, Message> {
         .into()
 }
 
-fn header<'a>(list: &TerminalList) -> Element<'a, Message> {
+/// The chevron: down while the rows show, right while collapsed.
+pub fn chevron(collapsed: bool) -> &'static str {
+    if collapsed {
+        "\u{25B8}"
+    } else {
+        "\u{25BE}"
+    }
+}
+
+fn header_style(_theme: &Theme, status: button::Status) -> button::Style {
+    let c = t::bg_card_focused();
+    button::Style {
+        background: if matches!(status, button::Status::Hovered) {
+            Some(Background::Color(Color { a: c.a * 0.5, ..c }))
+        } else {
+            None
+        },
+        text_color: t::text_primary(),
+        border: Border { radius: 6.0.into(), ..Default::default() },
+        ..Default::default()
+    }
+}
+
+/// The header toggles the rows. Its counts show open or collapsed.
+fn header<'a>(list: &TerminalList, collapsed: bool) -> Element<'a, Message> {
     let mut counts = row![].spacing(8).align_y(Alignment::Center);
     for (d, n) in header_counts(list) {
         counts = counts.push(counted(n, dot_color(d)));
     }
-    container(
-        row![text("Terminals").size(12).color(t::text_muted()), iced::widget::space::horizontal(), counts]
-            .spacing(6)
-            .align_y(Alignment::Center),
+    button(
+        row![
+            text(chevron(collapsed)).size(10).font(crate::fonts::SYMBOL).color(t::text_muted()),
+            text("Terminals").size(12).color(t::text_muted()),
+            iced::widget::space::horizontal(),
+            counts,
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
     )
+    .on_press(Message::ToggleTerminalsSection)
     .padding([10, 14])
     .width(Length::Fill)
+    .style(header_style)
     .into()
 }
 
@@ -136,10 +167,25 @@ fn row_view<'a>(r: &TerminalRow, now: Instant) -> Element<'a, Message> {
 }
 
 /// The section, or `None` when no Terminal is open (it takes no space then).
-pub fn view<'a>(list: &TerminalList, now: Instant) -> Option<Element<'a, Message>> {
+pub fn view<'a>(list: &TerminalList, collapsed: bool, now: Instant) -> Option<Element<'a, Message>> {
     if list.rows.is_empty() {
         return None;
     }
+    let mut col = column![iced::widget::rule::horizontal(1), header(list, collapsed)];
+    if !collapsed {
+        col = col.push(rows_body(list, now));
+    }
+    Some(
+        container(col)
+            .padding([0.0, ROW_INSET])
+            .width(Length::Fill)
+            .style(|_theme: &Theme| container::Style { background: t::repaint(t::bg_menu()), ..Default::default() })
+            .into(),
+    )
+}
+
+/// The rows, scrolling inside a fixed height once there are more than six.
+fn rows_body<'a>(list: &TerminalList, now: Instant) -> Element<'a, Message> {
     let mut body = Column::new().spacing(0);
     let mut prev = None;
     for r in &list.rows {
@@ -149,18 +195,7 @@ pub fn view<'a>(list: &TerminalList, now: Instant) -> Option<Element<'a, Message
         prev = Some(r.bucket);
         body = body.push(row_view(r, now));
     }
-    let col = column![
-        iced::widget::rule::horizontal(1),
-        header(list),
-        crate::views::scrollbar::scrollable(body).height(Length::Fixed(body_height(list.rows.len()) + 14.0)),
-    ];
-    Some(
-        container(col)
-            .padding([0.0, ROW_INSET])
-            .width(Length::Fill)
-            .style(|_theme: &Theme| container::Style { background: t::repaint(t::bg_menu()), ..Default::default() })
-            .into(),
-    )
+    crate::views::scrollbar::scrollable(body).height(Length::Fixed(body_height(list.rows.len()) + 14.0)).into()
 }
 
 #[cfg(test)]
@@ -206,7 +241,13 @@ mod tests {
     }
 
     #[test]
+    fn chevron_points_down_open_and_right_collapsed() {
+        assert_eq!(chevron(false), "\u{25BE}");
+        assert_eq!(chevron(true), "\u{25B8}");
+    }
+
+    #[test]
     fn no_rows_means_no_section() {
-        assert!(view(&list(0, 0, 0), Instant::now()).is_none());
+        assert!(view(&list(0, 0, 0), false, Instant::now()).is_none());
     }
 }
