@@ -474,6 +474,7 @@ mod load;
 mod mouse;
 mod panel_move;
 mod resize;
+mod reveal;
 mod scroll;
 mod select;
 mod theme;
