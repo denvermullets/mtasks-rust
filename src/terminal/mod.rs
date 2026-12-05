@@ -322,6 +322,14 @@ impl Terminals {
             .count()
     }
 
+    /// The program's last OSC 7501 report in this Terminal with the foreground
+    /// pgid it came with. `None` when it sent none, sent `clear`, the foreground
+    /// process group has changed since (the program exited), or the Terminal
+    /// is gone or exited. Memory only.
+    pub fn program_report(&self, id: TerminalId) -> Option<ProgramReport> {
+        self.entries.get(&id).filter(|e| !e.engine.exited()).and_then(|e| e.engine.report())
+    }
+
     /// Every Terminal's attention signals since the last call, by Terminal
     /// in id order, each Terminal's oldest first.
     pub fn take_signals(&self) -> Vec<(TerminalId, Signal)> {

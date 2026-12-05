@@ -56,6 +56,8 @@ struct Shared {
     exited: AtomicBool,
     /// Attention requests (status reports, notifications, bells) the UI hasn't taken.
     signals: Mutex<Vec<Signal>>,
+    /// The program's last status report and the foreground pgid it came with.
+    report: Mutex<Option<ProgramReport>>,
 }
 
 /// Most signals kept for the UI to take; a program ringing the bell in a loop
@@ -65,6 +67,19 @@ const MAX_SIGNALS: usize = 64;
 impl Shared {
     /// Queue a signal and wake the UI, hidden or not: a hidden Terminal is
     /// exactly the one whose program needs to reach the person.
+    /// Keep (or, for `Clear`, forget) a status report, with the PTY's
+    /// foreground pgid right now.
+    fn keep_report(&self, signal: &Signal, pgid: Option<libc::pid_t>) {
+        let Signal::Status { state, app, title, .. } = signal else { return };
+        let mut r = self.report.lock().unwrap_or_else(|p| p.into_inner());
+        *r = match (state, pgid) {
+            (ProgramState::Clear, _) | (_, None) => None,
+            (state, Some(pgid)) => {
+                Some(ProgramReport { state: *state, app: app.clone(), title: title.clone(), pgid })
+            }
+        };
+    }
+
     fn signal(&self, signal: Signal, wake: &Wake) {
         let mut q = self.signals.lock().unwrap_or_else(|p| p.into_inner());
         if q.len() < MAX_SIGNALS {
@@ -289,6 +304,7 @@ impl Engine {
             frame: Mutex::new(Arc::new(Frame::default())),
             exited: AtomicBool::new(false),
             signals: Mutex::new(Vec::new()),
+            report: Mutex::new(None),
         });
         let inflight = Arc::new(AtomicU64::new(0));
         let (tx, rx) = channel::<Cmd>();
@@ -357,6 +373,17 @@ impl Engine {
 
     pub(super) fn exited(&self) -> bool {
         self.shared.exited.load(Acquire)
+    }
+
+    /// The program's last status report, unless the foreground process group
+    /// changed since it arrived (the program ended): then it is dropped.
+    pub(super) fn report(&self) -> Option<ProgramReport> {
+        let mut r = self.shared.report.lock().unwrap_or_else(|p| p.into_inner());
+        let fg = self.master.lock().ok().and_then(|m| m.process_group_leader());
+        if r.as_ref().is_some_and(|rep| Some(rep.pgid) != fg) {
+            *r = None;
+        }
+        r.clone()
     }
 
     /// The attention signals queued since the last call, oldest first.
@@ -780,9 +807,11 @@ fn owner(
         // Attention. Setting the OSC 7501 handler also answers a program's
         // `OSC 7501 ; ?` probe (through `on_pty_write`), which is how Claude
         // Code learns it can report "blocked on a permission prompt".
-        let (sh, wk) = (shared.clone(), wake.clone());
+        let (sh, wk, m) = (shared.clone(), wake.clone(), master.clone());
         term.on_program_status(move |_t, s| {
             if let Some(signal) = program_status(s) {
+                let pgid = m.lock().ok().and_then(|m| m.process_group_leader());
+                sh.keep_report(&signal, pgid);
                 sh.signal(signal, &wk);
             }
         })
