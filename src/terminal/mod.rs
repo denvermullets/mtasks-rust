@@ -12,6 +12,7 @@
 // Parts of the API (paste, close, pid, ...) wait for later tickets.
 #![allow(dead_code)]
 
+pub mod age;
 pub mod attention;
 mod chip_drag;
 mod engine;
