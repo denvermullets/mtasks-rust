@@ -40,6 +40,7 @@ pub fn handle_key_press(
             // Global shortcuts — active on any view.
             "f" | "F" if modifiers.command() => Some(Message::FocusSearch),
             "k" if modifiers.command() => Some(Message::OpenCommandPalette),
+            "p" | "P" if modifiers.command() && !modifiers.shift() => Some(Message::GoToNextNeedsYouTerminal),
             "w" if modifiers.command() => Some(Message::Tab(TabMessage::CloseActive)),
             "t" if modifiers.command() && !modifiers.shift() => Some(Message::Tab(TabMessage::New)),
             "t" | "T" if modifiers.command() && modifiers.shift() => {
@@ -282,6 +283,26 @@ mod tests {
         assert!(matches!(
             handle_key_press(t(), Modifiers::COMMAND, false, false, true),
             Some(Message::Tab(TabMessage::New))
+        ));
+    }
+
+    #[test]
+    fn cmd_p_goes_to_the_next_terminal_that_needs_you() {
+        let p = || Key::Character("p".into());
+        assert!(matches!(
+            handle_key_press(p(), Modifiers::COMMAND, false, false, false),
+            Some(Message::GoToNextNeedsYouTerminal)
+        ));
+        // Not while a modal or the palette is open; plain p and Cmd+Shift+P are other things.
+        assert!(handle_key_press(p(), Modifiers::COMMAND, true, false, true).is_none());
+        assert!(handle_key_press(p(), Modifiers::COMMAND, true, true, true).is_none());
+        assert!(!matches!(
+            handle_key_press(p(), Modifiers::empty(), false, false, true),
+            Some(Message::GoToNextNeedsYouTerminal)
+        ));
+        assert!(!matches!(
+            handle_key_press(Key::Character("P".into()), Modifiers::COMMAND | Modifiers::SHIFT, false, false, true),
+            Some(Message::GoToNextNeedsYouTerminal)
         ));
     }
 
