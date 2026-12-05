@@ -1411,6 +1411,7 @@ impl App {
             PaletteNav::FocusTerminal => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::FocusTerminal))
             }
+            PaletteNav::NextNeedsYouTerminal => return self.update(Message::GoToNextNeedsYouTerminal),
             PaletteNav::HidePanel => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::Hide))
             }
@@ -1479,6 +1480,7 @@ impl App {
             terminal_dock: self.terminals.dock(),
             sidebar_side: self.config.sidebar_side,
             update_ready: self.updater.view().ready.is_some(),
+            terminal_needs_you: self.terminal_list().first_needing_you().is_some(),
             tabs: self
                 .tab_labels()
                 .into_iter()

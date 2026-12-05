@@ -38,6 +38,9 @@ pub enum PaletteNav {
     FocusApp,
     /// Hide the Terminal panel (`TerminalMessage::Hide`).
     HidePanel,
+    /// Reveal the top Terminal that Needs you
+    /// (`Message::GoToNextNeedsYouTerminal`), as Cmd+P does.
+    NextNeedsYouTerminal,
     /// Show or hide the issue or project page's Properties
     /// (`Message::ToggleProperties`).
     ToggleProperties,
@@ -102,6 +105,7 @@ impl PaletteNav {
             | PaletteNav::FocusTerminal
             | PaletteNav::FocusApp
             | PaletteNav::HidePanel
+            | PaletteNav::NextNeedsYouTerminal
             | PaletteNav::ToggleProperties
             | PaletteNav::ToggleProjectCardsStacked
             | PaletteNav::SetTerminalDock(_)
@@ -195,6 +199,8 @@ pub struct PaletteData {
     pub sidebar_side: crate::window_arrangement::SidebarSide,
     /// A Staged update is ready to install (`UpdaterView.ready`).
     pub update_ready: bool,
+    /// Some Terminal Needs you, so "Go to next Terminal that Needs you" is offered.
+    pub terminal_needs_you: bool,
 }
 
 /// Most rows the palette ever shows.
@@ -416,6 +422,13 @@ fn push_commands(needle: &str, data: &PaletteData, rows: &mut Vec<PaletteRow>) {
             });
         }
         _ => {}
+    }
+    if data.terminal_needs_you && name_matches(needle, "Go to next Terminal that Needs you") {
+        rows.push(PaletteRow {
+            primary: "Go to next Terminal that Needs you".to_string(),
+            secondary: "Shortcut: Cmd+P".to_string(),
+            nav: PaletteNav::NextNeedsYouTerminal,
+        });
     }
     if data.terminal_panel_showing && name_matches(needle, "Hide Terminal panel") {
         rows.push(PaletteRow {
@@ -1057,6 +1070,24 @@ mod tests {
         // Unfiltered, the commands are listed too.
         let all = palette_results("", &with(TerminalFocus::App));
         assert!(all.iter().any(|r| r.nav == PaletteNav::FocusTerminal));
+    }
+
+    #[test]
+    fn next_needs_you_command_shows_only_while_a_terminal_needs_you() {
+        let rows = |terminal_needs_you, q: &str| {
+            let d = PaletteData { terminal_needs_you, ..PaletteData::default() };
+            palette_results(q, &d)
+                .into_iter()
+                .filter(|r| r.nav == PaletteNav::NextNeedsYouTerminal)
+                .collect::<Vec<_>>()
+        };
+        for q in ["", "next terminal", "needs you"] {
+            let shown = rows(true, q);
+            assert_eq!(shown.len(), 1, "query {q:?}");
+            assert_eq!(shown[0].primary, "Go to next Terminal that Needs you");
+            assert_eq!(shown[0].secondary, "Shortcut: Cmd+P");
+            assert!(rows(false, q).is_empty(), "query {q:?}");
+        }
     }
 
     #[test]
