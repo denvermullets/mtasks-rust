@@ -1,5 +1,10 @@
-<!-- last-sha: 0110d31f76ab4c81740961902074b92569465479 -->
+<!-- last-sha: 2c58e0aeb9f8925a7486ec88579cf08d22c10042 -->
 # What's new
+
+## 0.23.0 · 2026-12-05
+- **See every terminal at a glance.** A new Terminals section at the bottom of the sidebar lists the open terminals in all your tabs, grouped by what they're doing: Needs you (waiting on a prompt, failed, or finished with something to read) first, then Working, then Idle. Each row shows a colored status dot, what the terminal is on, and how long it's been in that state, and Claude Code sessions get the Claude mark. Click a row to jump to that terminal in its tab. You can collapse the section, and the app remembers that you did.
+- **Jump to what needs you.** Cmd+P goes to the next terminal that Needs you. The command palette has a command for it too, lists terminals that Need you first before you type anything, and finds any open terminal by name when you search.
+- **Projects shared across teams.** Issues in another team's project now show that project as "KEY · Name", and project pages sort issues by team, then number. An issue whose project or assignee belongs to a team you don't sync keeps them, and your own edits to that issue no longer clear them on the server.
 
 ## 0.22.0 · 2026-12-05
 - **Copy images.** Right-click an image in the full-screen viewer, or an image attachment's thumbnail, and choose "Copy image" to put it on your clipboard. Pasted images without a file type now open in Preview instead of TextEdit.
