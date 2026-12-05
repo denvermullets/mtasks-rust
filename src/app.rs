@@ -4947,7 +4947,6 @@ impl App {
 
     /// The Terminals section's ordered rows and per-bucket counts, rebuilt
     /// after every message. The sidebar, Cmd+P and the palette read this.
-    #[allow(dead_code)] // read by the sidebar, Cmd+P and palette tickets
     pub(crate) fn terminal_list(&self) -> &crate::terminal_list::TerminalList {
         self.terminals.list()
     }
@@ -9337,6 +9336,7 @@ impl App {
         });
         let sidebar_column = column![
             crate::views::scrollbar::scrollable(team_sidebar).height(Length::Fill),
+            crate::views::terminals_section::view(self.terminal_list()),
             team_list::footer(self.selected_team_id.is_some(), self.updater.view().needs_attention()),
         ];
 
