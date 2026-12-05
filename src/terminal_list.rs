@@ -11,6 +11,9 @@
 // The sidebar, palette and Cmd+P tickets build on this API.
 #![allow(dead_code)]
 
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
 use crate::tabs::TabId;
 use crate::terminal::{Need, ProgramState, TerminalId};
 
@@ -82,6 +85,86 @@ pub(crate) fn rule(snap: &TerminalSnapshot) -> (Bucket, Basis) {
     }
 }
 
+/// How long a Terminal stays Working under the CPU rule after its last
+/// active sample.
+pub const WORKING_LINGER: Duration = Duration::from_secs(10);
+
+/// What the list remembers about one Terminal between snapshots. Plain data,
+/// in memory only; drop it when the Terminal stops, closes or its Tab closes
+/// (`TerminalListState::build` also drops any Terminal missing from a
+/// snapshot).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalListEntry {
+    /// The bucket in force, which can lag the rules while Working lingers.
+    bucket: Bucket,
+    /// When `bucket` was entered: the row's time in bucket.
+    entered: Instant,
+    /// The last snapshot with an active CPU sample.
+    last_active: Option<Instant>,
+}
+
+/// The state kept between snapshots, per Terminal.
+#[derive(Debug, Default)]
+pub struct TerminalListState {
+    entries: HashMap<TerminalId, TerminalListEntry>,
+}
+
+impl TerminalListState {
+    /// Fold a snapshot taken at `now` into the state and return the rows.
+    pub fn build(&mut self, snaps: &[TerminalSnapshot], now: Instant) -> TerminalList {
+        self.entries.retain(|id, _| snaps.iter().any(|s| s.id == *id));
+        let rows = snaps
+            .iter()
+            .map(|snap| {
+                let entry = self.commit(snap, now);
+                TerminalRow { id: snap.id, bucket: entry.bucket, entered: entry.entered }
+            })
+            .collect();
+        TerminalList { rows }
+    }
+
+    /// Decide the committed bucket for one Terminal: moves take effect at
+    /// once except leaving Working under the CPU rule, which waits for
+    /// `WORKING_LINGER` without an active sample. The clock resets only when
+    /// a move takes effect.
+    fn commit(&mut self, snap: &TerminalSnapshot, now: Instant) -> TerminalListEntry {
+        let (raw, basis) = rule(snap);
+        let active = snap.busy && snap.cpu_active;
+        let entry = self.entries.entry(snap.id).or_insert(TerminalListEntry {
+            bucket: raw,
+            entered: now,
+            last_active: None,
+        });
+        if active {
+            entry.last_active = Some(now);
+        }
+        let lingering = raw == Bucket::Idle
+            && basis == Basis::Cpu
+            && entry.bucket == Bucket::Working
+            && entry.last_active.is_some_and(|t| now.saturating_duration_since(t) < WORKING_LINGER);
+        if raw != entry.bucket && !lingering {
+            entry.bucket = raw;
+            entry.entered = now;
+        }
+        *entry
+    }
+}
+
+/// One row of the Terminals section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalRow {
+    pub id: TerminalId,
+    pub bucket: Bucket,
+    /// When the Terminal entered its bucket; the row shows `now - entered`.
+    pub entered: Instant,
+}
+
+/// The rows, in display order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalList {
+    pub rows: Vec<TerminalRow>,
+}
+
 /// The bucket the rules give a snapshot at this instant, before any
 /// hysteresis.
 pub fn bucket_for(snap: &TerminalSnapshot) -> Bucket {
@@ -139,5 +222,119 @@ mod tests {
         for (name, s, want) in cases {
             assert_eq!(bucket_for(&s), want, "{name}");
         }
+    }
+
+    /// A fake clock: a fixed base plus seconds.
+    struct Clock(Instant);
+    impl Clock {
+        fn at(&self, secs: u64) -> Instant {
+            self.0 + Duration::from_secs(secs)
+        }
+    }
+
+    fn row_of(list: &TerminalList, id: u64) -> TerminalRow {
+        list.rows.iter().find(|r| r.id == TerminalId(id)).cloned().unwrap()
+    }
+
+    fn busy(cpu_active: bool) -> TerminalSnapshot {
+        TerminalSnapshot { busy: true, cpu_active, ..snap() }
+    }
+
+    #[test]
+    fn working_on_first_active_sample_and_lingers_ten_seconds() {
+        let clock = Clock(Instant::now());
+        let mut state = TerminalListState::default();
+        let r = state.build(&[busy(false)], clock.at(0));
+        assert_eq!(row_of(&r, 1).bucket, Bucket::Idle);
+        let r = state.build(&[busy(true)], clock.at(2));
+        assert_eq!((row_of(&r, 1).bucket, row_of(&r, 1).entered), (Bucket::Working, clock.at(2)));
+        let r = state.build(&[busy(false)], clock.at(11));
+        assert_eq!(row_of(&r, 1).bucket, Bucket::Working, "9 s quiet");
+        let r = state.build(&[busy(false)], clock.at(12));
+        assert_eq!((row_of(&r, 1).bucket, row_of(&r, 1).entered), (Bucket::Idle, clock.at(12)), "10 s quiet");
+    }
+
+    #[test]
+    fn flicker_inside_the_window_keeps_the_clock() {
+        let clock = Clock(Instant::now());
+        let mut state = TerminalListState::default();
+        state.build(&[busy(true)], clock.at(0));
+        state.build(&[busy(false)], clock.at(4));
+        let r = state.build(&[busy(true)], clock.at(6));
+        assert_eq!((row_of(&r, 1).bucket, row_of(&r, 1).entered), (Bucket::Working, clock.at(0)));
+        // The window restarts from the latest active sample.
+        let r = state.build(&[busy(false)], clock.at(15));
+        assert_eq!(row_of(&r, 1).bucket, Bucket::Working);
+        let r = state.build(&[busy(false)], clock.at(16));
+        assert_eq!(row_of(&r, 1).bucket, Bucket::Idle);
+    }
+
+    #[test]
+    fn first_snapshot_starts_the_clock() {
+        let clock = Clock(Instant::now());
+        let mut state = TerminalListState::default();
+        let r = state.build(&[busy(true)], clock.at(30));
+        assert_eq!((row_of(&r, 1).bucket, row_of(&r, 1).entered), (Bucket::Working, clock.at(30)));
+        let r = state.build(&[busy(true)], clock.at(60));
+        assert_eq!(row_of(&r, 1).entered, clock.at(30), "staying put keeps the clock");
+    }
+
+    #[test]
+    fn a_report_applies_immediately_both_ways() {
+        let clock = Clock(Instant::now());
+        let mut state = TerminalListState::default();
+        state.build(&[snap()], clock.at(0));
+        let working = TerminalSnapshot { report: report(ProgramState::Working, 100), ..snap() };
+        let r = state.build(&[working.clone()], clock.at(1));
+        assert_eq!((row_of(&r, 1).bucket, row_of(&r, 1).entered), (Bucket::Working, clock.at(1)));
+        // The CPU is still active, but the program says it is idle: no linger.
+        let idle = TerminalSnapshot {
+            busy: true,
+            cpu_active: true,
+            report: report(ProgramState::Idle, 100),
+            ..snap()
+        };
+        let r = state.build(&[idle], clock.at(2));
+        assert_eq!((row_of(&r, 1).bucket, row_of(&r, 1).entered), (Bucket::Idle, clock.at(2)));
+    }
+
+    #[test]
+    fn a_report_that_drops_does_not_linger_without_cpu() {
+        let clock = Clock(Instant::now());
+        let mut state = TerminalListState::default();
+        let working = TerminalSnapshot { report: report(ProgramState::Working, 100), ..snap() };
+        state.build(&[working], clock.at(0));
+        // The program left the foreground: its report is stale, CPU quiet.
+        let gone = TerminalSnapshot { fg_pgid: Some(200), report: report(ProgramState::Working, 100), ..snap() };
+        let r = state.build(&[gone], clock.at(1));
+        assert_eq!((row_of(&r, 1).bucket, row_of(&r, 1).entered), (Bucket::Idle, clock.at(1)));
+    }
+
+    #[test]
+    fn needs_you_moves_are_immediate() {
+        let clock = Clock(Instant::now());
+        let mut state = TerminalListState::default();
+        state.build(&[busy(true)], clock.at(0));
+        let need = TerminalSnapshot { need: Some(Need::Done), ..busy(true) };
+        let r = state.build(&[need], clock.at(1));
+        assert_eq!((row_of(&r, 1).bucket, row_of(&r, 1).entered), (Bucket::NeedsYou, clock.at(1)));
+        // Cleared with no CPU: straight to Idle, not back to lingering Working.
+        let r = state.build(&[busy(false)], clock.at(2));
+        assert_eq!((row_of(&r, 1).bucket, row_of(&r, 1).entered), (Bucket::Idle, clock.at(2)));
+        // Cleared while CPU is active: Working at once.
+        let need = TerminalSnapshot { need: Some(Need::Error), ..busy(true) };
+        state.build(&[need], clock.at(3));
+        let r = state.build(&[busy(true)], clock.at(4));
+        assert_eq!((row_of(&r, 1).bucket, row_of(&r, 1).entered), (Bucket::Working, clock.at(4)));
+    }
+
+    #[test]
+    fn a_stopped_terminal_is_forgotten() {
+        let clock = Clock(Instant::now());
+        let mut state = TerminalListState::default();
+        state.build(&[busy(true)], clock.at(0));
+        state.build(&[], clock.at(1));
+        let r = state.build(&[busy(true)], clock.at(5));
+        assert_eq!(row_of(&r, 1).entered, clock.at(5));
     }
 }
