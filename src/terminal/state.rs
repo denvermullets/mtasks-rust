@@ -1724,6 +1724,11 @@ impl TerminalState {
         }
     }
 
+    /// The program's last status report in `id`, with its foreground pgid.
+    pub fn program_report(&self, id: TerminalId) -> Option<super::ProgramReport> {
+        self.terminals.program_report(id)
+    }
+
     /// The person can see `id` now: it is in a pane of the panel on screen
     /// and the window has focus.
     fn watching(&self, id: TerminalId) -> bool {
@@ -1754,10 +1759,14 @@ impl TerminalState {
         self.roster.get(id).map(|r| r.tab)
     }
 
-    /// Bring `id` to the person: show the panel, focus the pane showing it
-    /// (or put it in the focused pane) and give it the keyboard. A banner
-    /// click calls this once its Tab is open. Nothing happens unless the
-    /// Tab of `scope` has it.
+    /// Bring `id` to the person: show the panel, give it the keyboard and
+    /// clear its Need. A Terminal already in a Pane just takes focus there.
+    /// One in the strip but in no Pane brings back the split it was last
+    /// part of (or shows alone), and the split on screen is put away to come
+    /// back later; it never takes over the focused Pane. Every way of
+    /// picking a Terminal (banner, Terminals section, Cmd+K, Cmd+P) ends
+    /// here once its Tab is open. Nothing happens unless the Tab of `scope`
+    /// has it.
     pub fn reveal(&mut self, id: TerminalId, scope: Option<&Scope>) {
         if !scope.is_some_and(|s| self.owned_by(s).contains(&id)) {
             return;
@@ -2713,6 +2722,75 @@ mod tests {
         assert_ne!(t.panel.tree, before, "the first row's divider moved");
         let _ = t.update(TerminalMessage::ResetSplit(vec![0]), Some(&a()));
         assert_eq!(t.panel.tree, before);
+    }
+
+    fn flag_done(t: &mut TerminalState, id: TerminalId) {
+        t.set_window_focused(false);
+        t.take_signal(id, &status(super::super::ProgramState::Done));
+        assert_eq!(t.attention.get(&id).copied(), Some(Need::Done));
+    }
+
+    #[test]
+    fn revealing_in_a_hidden_panel_shows_it_focuses_the_terminal_and_clears_its_need() {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a"), record("k2", "a")]);
+        let (k1, k2) = (t.roster.id_of_key("k1").unwrap(), t.roster.id_of_key("k2").unwrap());
+        t.restore_panel(&StoredPanel { visible: false, ..panel("columns", [Some("k1"), Some("k2"), None, None]) });
+        flag_done(&mut t, k2);
+        t.reveal(k2, Some(&a()));
+        assert!(t.stored_panel().visible && t.focused);
+        assert_eq!(t.focused_terminal(), Some(k2));
+        assert_eq!(t.panel.slots()[..2], [Some(k1), Some(k2)], "the arrangement is as it was");
+        assert!(t.attention.get(&k2).is_none());
+    }
+
+    #[test]
+    fn revealing_a_terminal_in_a_pane_only_focuses_that_pane() {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a"), record("k2", "a")]);
+        let (k1, k2) = (t.roster.id_of_key("k1").unwrap(), t.roster.id_of_key("k2").unwrap());
+        t.restore_panel(&panel("columns", [Some("k1"), Some("k2"), None, None]));
+        t.panel.focus(0);
+        flag_done(&mut t, k2);
+        let (tree, groups) = (t.panel.tree.clone(), t.panel.groups.len());
+        t.reveal(k2, Some(&a()));
+        assert_eq!(t.focused_terminal(), Some(k2));
+        assert_eq!(t.panel.slots()[..2], [Some(k1), Some(k2)]);
+        assert_eq!((t.panel.tree.clone(), t.panel.groups.len()), (tree, groups), "nothing rearranged");
+        assert!(t.attention.get(&k2).is_none());
+    }
+
+    #[test]
+    fn revealing_a_strip_only_terminal_brings_back_its_own_split_without_taking_the_focused_pane() {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a"), record("k2", "a"), record("k3", "a")]);
+        let ids: Vec<_> = ["k1", "k2", "k3"].iter().map(|k| t.roster.id_of_key(k).unwrap()).collect();
+        t.restore_panel(&panel("columns", [Some("k1"), Some("k2"), None, None]));
+        // k3 shows alone; the k1 | k2 split is put away.
+        t.reveal(ids[2], Some(&a()));
+        assert_eq!(t.panel.slots(), [Some(ids[2]), None, None, None]);
+        flag_done(&mut t, ids[1]);
+        t.reveal(ids[1], Some(&a()));
+        assert_eq!(t.panel.slots()[..2], [Some(ids[0]), Some(ids[1])], "its split is back");
+        assert_eq!(t.focused_terminal(), Some(ids[1]));
+        assert_eq!(t.shown[..2], [Some(ids[0]), Some(ids[1])], "the panes redraw with the split");
+        assert!(!t.shown.contains(&Some(ids[2])), "k3 was put away, not overwritten");
+        assert!(t.attention.get(&ids[1]).is_none());
+        // k3 still has its own arrangement to come back to.
+        t.reveal(ids[2], Some(&a()));
+        assert_eq!(t.panel.slots(), [Some(ids[2]), None, None, None]);
+    }
+
+    #[test]
+    fn revealing_clears_the_need_even_when_no_pane_could_draw_it() {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a")]);
+        let id = t.roster.id_of_key("k1").unwrap();
+        // No window size, no sync: nothing is laid out or drawn.
+        flag_done(&mut t, id);
+        t.reveal(id, Some(&a()));
+        assert!(t.attention.get(&id).is_none());
+        assert!(t.tab_need(Scope::tab_n(1)).is_none());
     }
 
     #[test]
