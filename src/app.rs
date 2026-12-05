@@ -1420,6 +1420,7 @@ impl App {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::FocusApp))
             }
             PaletteNav::Tab(i) => return self.update(Message::Tab(TabMessage::Focus(i))),
+            PaletteNav::Terminal { id, .. } => return self.reveal_terminal(id),
             PaletteNav::Settings => return self.update(Message::OpenSettings),
             PaletteNav::WhatsNew => return self.update(Message::OpenWhatsNew),
             PaletteNav::RestartToUpdate => return self.update(Message::RestartNowClicked),
@@ -1477,6 +1478,7 @@ impl App {
             terminal_panel_showing: self.terminals.panel_showing(self.panel_scope().as_ref()),
             terminal_pane_count: self.terminals.palette_pane_count(self.panel_scope().as_ref()),
             other_terminals: self.terminals.palette_terminals(self.panel_scope().as_ref()),
+            terminals: self.palette_open_terminals(),
             project_cards_stacked: self.config.project_cards_stacked,
             terminal_dock: self.terminals.dock(),
             sidebar_side: self.config.sidebar_side,
@@ -1487,6 +1489,25 @@ impl App {
                 .map(|(label, active)| crate::palette_results::SearchableTab { label, active })
                 .collect(),
         }
+    }
+
+    /// Every Open Terminal but the focused one, in sidebar order, for the palette.
+    fn palette_open_terminals(&self) -> Vec<crate::palette_results::SearchableTerminal> {
+        let now = std::time::Instant::now();
+        self.terminal_list()
+            .rows
+            .iter()
+            .filter(|r| !r.current)
+            .map(|r| crate::palette_results::SearchableTerminal {
+                id: r.id,
+                name: r.name.clone(),
+                tab_title: r.tab_title.clone(),
+                middle: r.middle.clone(),
+                kind: r.kind,
+                dot: r.dot,
+                age: now.saturating_duration_since(r.entered),
+            })
+            .collect()
     }
 
     /// Saved views of unarchived teams, for the palette.
