@@ -76,14 +76,25 @@ fn header<'a>(list: &TerminalList) -> Element<'a, Message> {
     .into()
 }
 
-/// The program's mark. Claude Code gets its own; everything else the generic
-/// terminal glyph.
+/// The official Claude mark, fetched unmodified from Anthropic's own site:
+/// https://claude.ai/favicon.svg (same file at https://claude.com/favicon.svg).
+/// Never redraw or approximate it; replace the file with a newer official one.
+const CLAUDE_MARK: &[u8] = include_bytes!("../../assets/claude-mark.svg");
+const MARK_SIZE: f32 = 14.0;
+
+fn claude_mark<'a>() -> Element<'a, Message> {
+    static HANDLE: std::sync::OnceLock<iced::widget::svg::Handle> = std::sync::OnceLock::new();
+    let handle = HANDLE.get_or_init(|| iced::widget::svg::Handle::from_memory(CLAUDE_MARK)).clone();
+    iced::widget::svg(handle).width(MARK_SIZE).height(MARK_SIZE).into()
+}
+
+/// The program's mark: the Claude mark for Claude Code, the generic terminal
+/// glyph for everything else.
 fn mark<'a>(kind: ProgramKind) -> Element<'a, Message> {
-    let (glyph, color) = match kind {
-        ProgramKind::Claude => ("\u{273B}", Color::from_rgb(0.85, 0.47, 0.34)),
-        ProgramKind::Generic => (">_", t::text_secondary()),
-    };
-    text(glyph).size(13).font(crate::fonts::SYMBOL).color(color).into()
+    match kind {
+        ProgramKind::Claude => claude_mark(),
+        ProgramKind::Generic => text(">_").size(13).font(crate::fonts::SYMBOL).color(t::text_secondary()).into(),
+    }
 }
 
 /// The second line: the Tab's title, then what the Terminal is on.
