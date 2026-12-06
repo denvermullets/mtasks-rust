@@ -1,89 +1,19 @@
-//! Usage: the plan's 5h and weekly windows, read from Claude Code's status
-//! line (ADR 0006). A small shell script, installed only by "Set up Usage",
-//! keeps `rate_limits` from the status-line JSON in the Usage file; the
-//! watcher reads that file. This module owns the file's path and shape (the
-//! single source for the writer and every reader), the script text, and Set up
-//! / Remove of the script in Claude's settings.
+//! The Usage script, and Set up / Remove of it in Claude's settings.
 //!
 //! Nothing here reads Claude Code's login token, the Keychain or any `*.key`
 //! file, calls Anthropic, or runs `claude`.
-
-// The watcher and the Usage bar (other tickets) are the readers; until they
-// land, the reading side is only exercised by tests.
-#![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
-/// The Usage file, in the app data folder. The script rewrites it only when
-/// its content changed, so its mtime is "when these numbers last changed".
-pub const USAGE_FILE_NAME: &str = "claude-usage.json";
-/// The status-line command Claude Code runs.
-pub const SCRIPT_FILE_NAME: &str = "claude-usage-statusline.sh";
+use super::{script_path, SCRIPT_FILE_NAME};
+
 /// The user's previous status-line command, one line, for the script to chain.
 /// Absent or empty: the script prints nothing.
 const PREVIOUS_COMMAND_FILE_NAME: &str = "claude-usage-previous-command";
 /// What Set up recorded so Remove can restore it exactly.
 const SETUP_RECORD_FILE_NAME: &str = "claude-usage-setup.json";
-
-/// Where the script writes the Usage file, and the watcher reads it.
-pub fn usage_file_path(app_data_dir: &Path) -> PathBuf {
-    app_data_dir.join(USAGE_FILE_NAME)
-}
-
-/// Where the Usage script lives.
-pub fn script_path(app_data_dir: &Path) -> PathBuf {
-    app_data_dir.join(SCRIPT_FILE_NAME)
-}
-
-/// One rate-limit window as Claude Code reports it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct UsageWindow {
-    pub used_percentage: f64,
-    /// Unix seconds when the window resets.
-    pub resets_at: Option<i64>,
-}
-
-/// The Usage file's content. The file is one JSON object:
-/// `{"rate_limits": {"five_hour": {"used_percentage": 12.5, "resets_at": 1765000000},
-/// "seven_day": {...}} | null, "context_window_size": 200000 | null}`.
-/// `rate_limits: null` means "no plan usage" (API key, Console, Bedrock,
-/// Vertex or logged out).
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct UsageReading {
-    /// False when the file says there is no plan usage.
-    pub has_plan_usage: bool,
-    pub five_hour: Option<UsageWindow>,
-    pub seven_day: Option<UsageWindow>,
-    pub context_window_size: Option<u64>,
-}
-
-/// Parse the Usage file's text. Tolerant: unknown fields are ignored, and
-/// text that isn't a JSON object gives `None`.
-pub fn parse_usage_file(text: &str) -> Option<UsageReading> {
-    let v: Value = serde_json::from_str(text).ok()?;
-    let obj = v.as_object()?;
-    let window = |rl: &Value, key: &str| -> Option<UsageWindow> {
-        let w = rl.get(key)?;
-        Some(UsageWindow {
-            used_percentage: w.get("used_percentage")?.as_f64()?,
-            resets_at: w.get("resets_at").and_then(|r| r.as_f64()).map(|r| r as i64),
-        })
-    };
-    let rl = obj.get("rate_limits").filter(|r| r.is_object());
-    Some(UsageReading {
-        has_plan_usage: rl.is_some(),
-        five_hour: rl.and_then(|r| window(r, "five_hour")),
-        seven_day: rl.and_then(|r| window(r, "seven_day")),
-        context_window_size: obj.get("context_window_size").and_then(|c| c.as_u64()),
-    })
-}
-
-/// Read the Usage file; `None` when it doesn't exist (yet) or isn't readable.
-pub fn read_usage_file(app_data_dir: &Path) -> Option<UsageReading> {
-    parse_usage_file(&std::fs::read_to_string(usage_file_path(app_data_dir)).ok()?)
-}
 
 /// The Usage script. It finds its own folder from `$0`, so no paths are baked
 /// in. Per call it costs a `cat`, one or two `plutil` runs and a compare; it
@@ -276,6 +206,8 @@ pub fn remove(claude_settings: &Path, app_data_dir: &Path) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::claude::usage::reading::{parse_usage_file, FileContent, Window};
+    use crate::claude::usage::{usage_file_path, USAGE_FILE_NAME};
     use std::io::Write;
     use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -290,6 +222,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn read_file(dir: &Path) -> Option<FileContent> {
+        parse_usage_file(&std::fs::read_to_string(usage_file_path(dir)).ok()?)
+    }
+
+    fn plan_windows(dir: &Path) -> (Option<Window>, Option<Window>) {
+        match read_file(dir) {
+            Some(FileContent::Windows { five_hour, seven_day, .. }) => (five_hour, seven_day),
+            other => panic!("expected windows, got {other:?}"),
+        }
     }
 
     /// Run the script with `input` on stdin; returns its stdout.
@@ -315,11 +258,13 @@ mod tests {
         let dir = scratch();
         write_script(&dir).unwrap();
         run_script(&dir, STATUS);
-        let r = read_usage_file(&dir).unwrap();
-        assert!(r.has_plan_usage);
-        assert_eq!(r.five_hour, Some(UsageWindow { used_percentage: 12.5, resets_at: Some(1765000000) }));
-        assert_eq!(r.seven_day, Some(UsageWindow { used_percentage: 3.0, resets_at: Some(1765500000) }));
-        assert_eq!(r.context_window_size, Some(200000));
+        let (five, seven) = plan_windows(&dir);
+        assert_eq!(five, Some(Window { used_percentage: 12.5, resets_at: Some(1765000000) }));
+        assert_eq!(seven, Some(Window { used_percentage: 3.0, resets_at: Some(1765500000) }));
+        assert!(matches!(
+            read_file(&dir),
+            Some(FileContent::Windows { context_window_size: Some(200000), .. })
+        ));
         // Nothing but the script and the Usage file appear.
         let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
         names.sort();
@@ -332,7 +277,7 @@ mod tests {
         assert_eq!(std::fs::metadata(usage_file_path(&dir)).unwrap().modified().unwrap(), before);
 
         run_script(&dir, &STATUS.replace("12.5", "40"));
-        assert_eq!(read_usage_file(&dir).unwrap().five_hour.unwrap().used_percentage, 40.0);
+        assert_eq!(plan_windows(&dir).0.unwrap().used_percentage, 40.0);
     }
 
     #[test]
@@ -340,10 +285,7 @@ mod tests {
         let dir = scratch();
         write_script(&dir).unwrap();
         run_script(&dir, r#"{"model":{"id":"x"}}"#);
-        let r = read_usage_file(&dir).unwrap();
-        assert!(!r.has_plan_usage);
-        assert_eq!(r.five_hour, None);
-        assert_eq!(r.context_window_size, None);
+        assert_eq!(read_file(&dir), Some(FileContent::NoPlan { context_window_size: None }));
     }
 
     #[test]
@@ -375,7 +317,7 @@ mod tests {
         let dir = scratch().join("Application Support");
         write_script(&dir).unwrap();
         run_script(&dir, STATUS);
-        assert!(read_usage_file(&dir).unwrap().has_plan_usage);
+        plan_windows(&dir);
     }
 
     #[test]
@@ -383,16 +325,6 @@ mod tests {
         for banned in ["security", "Keychain", ".key", "curl", "anthropic", "claude "] {
             assert!(!SCRIPT.contains(banned), "script mentions {banned}");
         }
-    }
-
-    #[test]
-    fn parse_is_tolerant() {
-        assert_eq!(parse_usage_file("nope"), None);
-        assert_eq!(parse_usage_file("[]"), None);
-        let r = parse_usage_file(r#"{"rate_limits":{"five_hour":{"used_percentage":1},"extra":1}}"#).unwrap();
-        assert!(r.has_plan_usage);
-        assert_eq!(r.five_hour.unwrap().resets_at, None);
-        assert_eq!(r.seven_day, None);
     }
 
     // ---- Set up / Remove ----
