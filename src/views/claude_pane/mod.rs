@@ -13,6 +13,8 @@ use crate::terminal::TerminalMessage;
 use crate::theme as t;
 use crate::views::text;
 
+pub mod transcript;
+
 /// Everything one Claude pane draws.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClaudePaneView {
@@ -46,6 +48,8 @@ pub struct SessionHeader {
     /// A following pane whose focused Terminal runs no Claude (or whose
     /// session ended): the Terminal the session was last seen in.
     pub last_from: Option<String>,
+    /// The session's Transcript (rows held while a pane shows them).
+    pub transcript: transcript::TranscriptView,
 }
 
 impl ClaudePaneView {
@@ -223,8 +227,8 @@ fn header<'a>(h: &SessionHeader, slot: usize, pinned: bool, chip: Element<'a, Me
     .into()
 }
 
-/// Where the Transcript goes (JRST-713 fills this): everything under the
-/// header, gauge strip included. For now it is empty space.
-pub fn transcript_slot<'a>(_session: &SessionHeader) -> Element<'a, Message> {
-    Space::new().width(Length::Fill).height(Length::Fill).into()
+/// Under the header: the gauge strip (JRST-725 puts it first), then the
+/// session's Transcript.
+pub fn transcript_slot<'a>(session: &SessionHeader) -> Element<'a, Message> {
+    transcript::view(&session.transcript)
 }

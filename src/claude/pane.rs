@@ -24,6 +24,9 @@ pub struct Card {
     /// When we saw the session end (epoch ms); `None` while it is live.
     /// An ended card is frozen: the gauge strip reads `is_frozen`.
     pub ended_at_ms: Option<i64>,
+    /// The session's first prompt, once its Transcript has been read (only
+    /// for sessions a pane shows). Names the session while it has no name.
+    pub first_prompt: Option<String>,
 }
 
 impl Card {
@@ -35,6 +38,7 @@ impl Card {
             status: s.status.clone(),
             status_updated_at: s.status_updated_at,
             ended_at_ms: None,
+            first_prompt: None,
         }
     }
 
@@ -47,12 +51,15 @@ impl Card {
         !self.is_live()
     }
 
-    /// The session's name; failing that its folder (shortened with `~`),
-    /// failing that the start of its id. (The first prompt joins the chain
-    /// once transcripts are read.)
+    /// The session's name; failing that its first prompt (when known),
+    /// failing that its folder (shortened with `~`), failing that the start
+    /// of its id.
     pub fn title(&self, home: Option<&str>) -> String {
         if let Some(name) = self.name.as_deref().filter(|n| !n.trim().is_empty()) {
             return name.to_string();
+        }
+        if let Some(prompt) = self.first_prompt.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            return prompt.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
         }
         if let Some(cwd) = self.cwd.as_deref().filter(|c| !c.is_empty()) {
             return shorten_home(cwd, home);
@@ -172,7 +179,9 @@ impl ClaudePanes {
     pub fn sync(&mut self, terminals: &[TerminalFg], live: &[LiveSession], now_ms: i64) -> bool {
         let before = (self.cards.clone(), self.follow.clone());
         for s in live {
-            self.cards.insert(s.session_id.clone(), Card::from_live(s));
+            let mut card = Card::from_live(s);
+            card.first_prompt = self.cards.get(&s.session_id).and_then(|c| c.first_prompt.clone());
+            self.cards.insert(s.session_id.clone(), card);
         }
         for card in self.cards.values_mut() {
             if card.ended_at_ms.is_none() && !live.iter().any(|s| s.session_id == card.session_id) {
@@ -233,6 +242,18 @@ impl ClaudePanes {
         let Some(card) = self.cards.get(&f.session_id).cloned() else { return FollowingView::NoSession };
         let last_from = (!f.focused_runs_it || !card.is_live()).then_some(f.from);
         FollowingView::Session { card, last_from }
+    }
+
+    /// Records a session's first prompt (read from its Transcript) so its
+    /// card can use it as a name. True if the card changed.
+    pub fn set_first_prompt(&mut self, session_id: &str, prompt: &str) -> bool {
+        let Some(card) = self.cards.get_mut(session_id) else { return false };
+        if card.first_prompt.as_deref() == Some(prompt) {
+            return false;
+        }
+        card.first_prompt = Some(prompt.to_string());
+        self.generation += 1;
+        true
     }
 
     /// The last-known card of a session, live or ended.
@@ -312,6 +333,8 @@ pub struct Feed<'a> {
     pub panes: &'a ClaudePanes,
     pub now_ms: i64,
     pub home: Option<&'a str>,
+    /// Transcript rows held for the sessions panes show.
+    pub transcripts: &'a super::held::Transcripts,
 }
 
 #[cfg(test)]

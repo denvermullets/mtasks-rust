@@ -9,6 +9,7 @@ use iced::Task;
 
 use super::App;
 use crate::claude::watcher::{Command, Event, Output};
+use crate::views::claude_pane::transcript;
 
 impl App {
     /// Tells the running watcher something; dropped until it has started.
@@ -33,8 +34,37 @@ impl App {
                 self.claude_sync();
             }
             Output::Event(Event::UsageChanged(state)) => self.claude_usage = state,
-            // Transcript rows and gauges: consumed by the Claude pane (JRST-702 chain).
+            Output::Event(Event::TranscriptRows(rows)) => return self.claude_rows(&rows),
+            // Gauges and Subagent changes: consumed by later Claude pane tickets.
             Output::Event(_) => {}
+        }
+        Task::none()
+    }
+
+    /// Takes in new Transcript rows. A session's first prompt names its
+    /// card; a view that was at the end stays there.
+    fn claude_rows(&mut self, rows: &crate::claude::watcher::TranscriptRows) -> Task<super::Message> {
+        let Some((key, keep_end)) = self.claude_transcripts.apply(rows) else { return Task::none() };
+        if key.agent_id.is_none() {
+            if let Some(prompt) = self.claude_transcripts.first_prompt(&key.session_id).map(str::to_string) {
+                self.claude_panes.set_first_prompt(&key.session_id, &prompt);
+            }
+        }
+        if keep_end {
+            return iced::widget::operation::snap_to_end(transcript::scroll_id(&key.session_id));
+        }
+        Task::none()
+    }
+
+    /// The reader acted on a Transcript.
+    pub(super) fn claude_transcript_msg(&mut self, msg: transcript::Msg) -> Task<super::Message> {
+        match msg {
+            transcript::Msg::ShowEarlier(session_id) => self.claude_transcripts.show_earlier(&session_id),
+            transcript::Msg::Scrolled { session_id, offset, at_bottom } => {
+                let scroll = self.claude_transcripts.ui_mut(&session_id).current_mut();
+                scroll.offset = offset;
+                scroll.at_bottom = at_bottom;
+            }
         }
         Task::none()
     }
@@ -46,6 +76,7 @@ impl App {
             panes: &self.claude_panes,
             now_ms: chrono::Utc::now().timestamp_millis(),
             home: self.claude_home.as_deref(),
+            transcripts: &self.claude_transcripts,
         }
     }
 
@@ -84,6 +115,8 @@ impl App {
         }
         sessions.sort();
         sessions.dedup();
+        // Rows are held only for sessions a pane shows.
+        self.claude_transcripts.retain(&sessions);
         let screen = (sessions, any);
         if self.claude_sent_screen.as_ref() != Some(&screen) {
             self.claude_sent_screen = Some(screen.clone());

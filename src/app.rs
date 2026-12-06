@@ -599,6 +599,8 @@ pub enum Message {
     UpdaterWoke,
     /// The Claude watcher's channel: its command sender, then its events.
     Claude(crate::claude::watcher::Output),
+    /// The reader acted on a Claude pane's Transcript.
+    ClaudeTranscript(crate::views::claude_pane::transcript::Msg),
     /// Any updater input: a task result or a UI action, fed to the machine by
     /// `App::apply_updater_event`.
     Updater(crate::updater::machine::Event),
@@ -1413,6 +1415,8 @@ pub struct App {
     claude_home: Option<String>,
     /// Which session each Claude pane shows (see `claude::pane`).
     claude_panes: crate::claude::pane::ClaudePanes,
+    /// Transcript rows held for the sessions Claude panes show.
+    claude_transcripts: crate::claude::held::Transcripts,
     /// The Terminal state last sent to the watcher; sent again only on change.
     claude_sent_terminals: Vec<crate::claude::watcher::TerminalFg>,
     /// The screen state last sent to the watcher.
@@ -4595,6 +4599,7 @@ impl App {
             claude_usage: crate::claude::watcher::UsageState::NotSetUp,
             claude_home: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()),
             claude_panes: Default::default(),
+            claude_transcripts: Default::default(),
             claude_sent_terminals: Vec::new(),
             claude_sent_screen: None,
             install,
@@ -8669,6 +8674,7 @@ impl App {
             Message::UpdateAutoCheckToggled(on) => return self.update_auto_check_toggled(on),
             Message::UpdaterTick => return self.updater_background(updater_wiring::Trigger::Tick),
             Message::Claude(output) => return self.claude_output(output),
+            Message::ClaudeTranscript(msg) => return self.claude_transcript_msg(msg),
             Message::UpdaterWoke => return self.updater_background(updater_wiring::Trigger::Woke),
             Message::UpdateDmgClicked => return self.update_dmg_clicked(),
             Message::Updater(event) => return self.apply_updater_event(event),
