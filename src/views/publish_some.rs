@@ -5,8 +5,6 @@
 //! (built with `Message = Option<M>`) in [`publish_some`]: `Some` messages
 //! reach the app, `None` ones are dropped here, before `update`.
 
-use std::cell::RefCell;
-
 use iced::advanced::layout;
 use iced::advanced::mouse;
 use iced::advanced::overlay;
@@ -75,19 +73,21 @@ impl<'a, Message: 'a> Widget<Message, Theme, iced::Renderer> for PublishSome<'a,
             &mut inner,
             viewport,
         );
-        // Drain the inner messages into `kept`, leaving only the shell's
-        // flags (redraw, layout, capture) in `flags`.
-        let kept = RefCell::new(Vec::new());
-        let mut sink: Vec<()> = Vec::new();
-        let mut flags = Shell::new(&mut sink);
-        flags.merge(inner, |message| {
-            if let Some(message) = message {
-                kept.borrow_mut().push(message);
-            }
-        });
-        // `flags` holds no messages, so the mapping is never called.
-        shell.merge(flags, |()| unreachable!("the flags shell holds no messages"));
-        for message in kept.into_inner() {
+        // Carry the inner shell's flags over by hand: `Shell::merge` maps
+        // every message, so it can't drop the `None` ones.
+        if inner.is_event_captured() {
+            shell.capture_event();
+        }
+        if inner.is_layout_invalid() {
+            shell.invalidate_layout();
+        }
+        if inner.are_widgets_invalid() {
+            shell.invalidate_widgets();
+        }
+        shell.request_redraw_at(inner.redraw_request());
+        shell.request_input_method(inner.input_method());
+        drop(inner);
+        for message in buffer.into_iter().flatten() {
             shell.publish(message);
         }
     }
