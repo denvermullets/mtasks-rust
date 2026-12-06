@@ -309,6 +309,31 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_with_no_claude_terminal_has_no_session() {
+        let a = tab(1);
+        let mut p = ClaudePanes::default();
+        p.sync(&[fg(a, 1, None, true)], &[], 0);
+        assert_eq!(p.following(a), FollowingView::NoSession);
+    }
+
+    #[test]
+    fn focusing_a_non_claude_terminal_keeps_the_last_session_and_says_where_from() {
+        let a = tab(1);
+        let live = [session("s1", 10, Some((a, 1)))];
+        let mut p = ClaudePanes::default();
+        p.sync(&[fg(a, 1, Some(10), true), fg(a, 2, None, false)], &live, 0);
+        assert!(matches!(p.following(a), FollowingView::Session { last_from: None, .. }));
+        p.sync(&[fg(a, 1, Some(10), false), fg(a, 2, None, true)], &live, 0);
+        match p.following(a) {
+            FollowingView::Session { card, last_from } => {
+                assert_eq!(card.session_id, "s1");
+                assert_eq!(last_from, Some(1));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
     fn sync_reports_no_change_when_nothing_changed() {
         let a = tab(1);
         let live = [session("s1", 10, Some((a, 1)))];

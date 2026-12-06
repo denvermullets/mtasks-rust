@@ -39,6 +39,9 @@ pub struct SessionHeader {
     /// The session ended: the pane keeps it, its gauges and Transcript
     /// frozen. The gauge strip (JRST-725) reads this.
     pub frozen: bool,
+    /// A following pane whose focused Terminal runs no Claude (or whose
+    /// session ended): the Terminal the session was last seen in.
+    pub last_from: Option<String>,
 }
 
 impl ClaudePaneView {
@@ -54,13 +57,26 @@ impl ClaudePaneView {
 /// What a Claude pane draws inside its panel.
 pub fn body<'a>(pane: ClaudePaneView) -> Element<'a, Message> {
     match pane.subject {
-        Subject::NoSession => centred("No Claude session yet"),
+        Subject::NoSession => centred(EMPTY_TEXT),
         Subject::Session(h) => {
             let head = header(&h);
             let rule = iced::widget::rule::horizontal(1);
-            column![head, rule, transcript_slot(&h)].spacing(6).height(Length::Fill).into()
+            let mut col = column![head, rule].spacing(6).height(Length::Fill);
+            if let Some(line) = following_line(&h) {
+                col = col.push(text(line).size(11).color(t::text_muted()));
+            }
+            col.push(transcript_slot(&h)).into()
         }
     }
+}
+
+/// What a following pane with no session says.
+pub const EMPTY_TEXT: &str = "No Claude session yet \u{2014} run `claude` in a Terminal, or pin one";
+
+/// "Following \u{b7} last from <Terminal>" when the session shown isn't in the
+/// focused Terminal.
+pub fn following_line(h: &SessionHeader) -> Option<String> {
+    h.last_from.as_ref().map(|t| format!("Following \u{b7} last from {t}"))
 }
 
 fn centred<'a>(label: &'static str) -> Element<'a, Message> {

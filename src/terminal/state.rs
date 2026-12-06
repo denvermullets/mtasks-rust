@@ -1444,11 +1444,22 @@ impl TerminalState {
             title: card.title(feed.home),
             status: card.status_text(feed.now_ms),
             frozen: card.is_frozen(),
+            last_from: None,
         };
         let (pinned, subject) = match pane {
             ClaudePane::Following => match feed.panes.following(scope.tab.uuid()) {
                 FollowingView::NoSession => (false, Subject::NoSession),
-                FollowingView::Session { card, .. } => (false, Subject::Session(header(&card))),
+                FollowingView::Session { card, last_from } => {
+                    let mut h = header(&card);
+                    h.last_from = last_from.map(|t| {
+                        self.roster
+                            .records()
+                            .iter()
+                            .find(|r| r.id.0 == t)
+                            .map_or_else(|| "a closed Terminal".to_string(), |r| r.name.clone())
+                    });
+                    (false, Subject::Session(h))
+                }
             },
             ClaudePane::Pinned(id) => match feed.panes.card(id) {
                 Some(card) => (true, Subject::Session(header(card))),
