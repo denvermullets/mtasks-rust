@@ -9,6 +9,31 @@
 //! - `usage`: Usage script, Usage file reading, Set up / Remove of the status line.
 //! - `archive`: Session archive import (buckets, cursors, flushes).
 
+use std::path::PathBuf;
+
+/// Where Claude Code keeps its files. The one source of truth: production
+/// builds it once (`~/.claude`, `~/.claude.json`) and hands it to everything
+/// that reads there; tests build their own pointing at temp folders.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ClaudePaths {
+    /// Claude Code's home folder (production: `~/.claude`).
+    pub home: PathBuf,
+    /// Claude Code's `~/.claude.json`; only the plan fields are read.
+    pub claude_json: PathBuf,
+}
+
+impl ClaudePaths {
+    pub fn production() -> Self {
+        let user = dirs::home_dir().unwrap_or_default();
+        ClaudePaths { home: user.join(".claude"), claude_json: user.join(".claude.json") }
+    }
+
+    /// Claude Code's global settings file.
+    pub fn settings(&self) -> PathBuf {
+        self.home.join("settings.json")
+    }
+}
+
 pub mod archive;
 pub mod figures;
 pub mod held;

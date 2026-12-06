@@ -128,8 +128,8 @@ pub struct SessionArchiveState {
     error: Option<String>,
     /// Bumped per request; a result for an older one is ignored.
     generation: u64,
-    /// Claude's home folder; `None` is `~/.claude`. Tests point it at a temp dir.
-    claude_home: Option<std::path::PathBuf>,
+    /// Claude's home folder, injected by the app (`ClaudePaths`).
+    claude_home: std::path::PathBuf,
 }
 
 #[derive(Debug, Clone)]
@@ -180,6 +180,10 @@ pub fn load_overview(conn: &rusqlite::Connection, query: &ArchiveQuery, with_dai
 }
 
 impl SessionArchiveState {
+    pub fn with_claude_home(claude_home: std::path::PathBuf) -> Self {
+        SessionArchiveState { claude_home, ..Self::default() }
+    }
+
     /// The query for the current inputs.
     pub fn query(&self) -> ArchiveQuery {
         let offset = chrono::Local::now().offset().local_minus_utc();
@@ -238,7 +242,7 @@ impl SessionArchiveState {
     /// Looks for the transcript file off the UI thread: one `stat`/directory
     /// scan per opened detail, never per frame.
     fn check_kept(&self, session_id: String, cwd: Option<String>) -> Task<Message> {
-        let home = self.claude_home.clone().unwrap_or_else(kept::default_claude_home);
+        let home = self.claude_home.clone();
         Task::perform(
             async move {
                 let id = session_id.clone();

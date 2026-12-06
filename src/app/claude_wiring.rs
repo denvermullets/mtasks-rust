@@ -119,7 +119,7 @@ impl App {
             live: &self.claude_live,
             panes: &self.claude_panes,
             now_ms: chrono::Utc::now().timestamp_millis(),
-            home: self.claude_home.as_deref(),
+            home: self.user_home.as_deref(),
             transcripts: &self.claude_transcripts,
             gauges: &self.claude_gauges,
         }
@@ -163,7 +163,7 @@ impl App {
             .cloned()
             .collect();
         let checks = ended.into_iter().map(|id| {
-            let home = crate::claude::kept::default_claude_home();
+            let home = self.claude_paths.home.clone();
             Task::perform(
                 async move {
                     let found = {

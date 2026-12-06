@@ -58,9 +58,10 @@ pub struct WatcherConfig {
 impl WatcherConfig {
     /// `~/.claude`, the app's data folder, and the real process probe.
     pub fn production() -> Self {
+        let paths = crate::claude::ClaudePaths::production();
         WatcherConfig {
-            claude_home: dirs::home_dir().unwrap_or_default().join(".claude"),
-            claude_json: dirs::home_dir().unwrap_or_default().join(".claude.json"),
+            claude_home: paths.home,
+            claude_json: paths.claude_json,
             app_data: dirs::data_local_dir()
                 .unwrap_or_else(|| PathBuf::from("."))
                 .join(crate::config::APP_DIR),

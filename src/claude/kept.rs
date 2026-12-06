@@ -22,11 +22,6 @@ pub enum Kept {
     Gone,
 }
 
-/// `~/.claude`, as the watcher resolves it.
-pub fn default_claude_home() -> PathBuf {
-    dirs::home_dir().unwrap_or_default().join(".claude")
-}
-
 /// `cleanupPeriodDays` from `<claude_home>/settings.json`, or the default
 /// when the file, the key or a positive whole number is missing.
 pub fn cleanup_period_days(claude_home: &Path) -> u32 {

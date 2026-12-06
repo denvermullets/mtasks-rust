@@ -1433,7 +1433,11 @@ pub struct App {
     /// Set at Clean quit: the watcher marks it when the Session archive is written.
     claude_flush_ack: Option<crate::claude::watcher::FlushAck>,
     /// The user's home folder, for writing paths with `~` in Claude panes.
-    claude_home: Option<String>,
+    /// The user's home folder, for showing paths as `~/...` (not Claude's home).
+    user_home: Option<String>,
+    /// Where Claude Code's files are; the one injected source for the watcher,
+    /// the Session archive and Settings → Usage.
+    claude_paths: crate::claude::ClaudePaths,
     /// Which session each Claude pane shows (see `claude::pane`).
     claude_panes: crate::claude::pane::ClaudePanes,
     /// Transcript rows held for the sessions Claude panes show.
@@ -1589,7 +1593,7 @@ impl App {
             claude_sessions: self.terminals.palette_claude_sessions(
                 self.panel_scope().as_ref(),
                 &self.claude_live,
-                self.claude_home.as_deref(),
+                self.user_home.as_deref(),
             ),
             other_terminals: self.terminals.palette_terminals(self.panel_scope().as_ref()),
             terminals: self.palette_open_terminals(),
@@ -1647,8 +1651,8 @@ impl App {
 
     /// Claude Code's global settings file. Only Settings → Usage's Set up and
     /// Remove ever write it.
-    fn claude_settings_path() -> Option<std::path::PathBuf> {
-        dirs::home_dir().map(|h| h.join(".claude").join("settings.json"))
+    fn claude_settings_path(&self) -> std::path::PathBuf {
+        self.claude_paths.settings()
     }
 
     /// The app's data folder (where the Usage script and Usage file live).
@@ -1658,8 +1662,7 @@ impl App {
 
     /// Re-read whether the Usage script is installed, for the Settings page.
     fn refresh_usage_state(&mut self) {
-        let set_up = Self::claude_settings_path()
-            .is_some_and(|p| crate::claude::usage::is_set_up(&p, &Self::app_data_dir()));
+        let set_up = crate::claude::usage::is_set_up(&self.claude_settings_path(), &Self::app_data_dir());
         if let Some(f) = self.settings_form.as_mut() {
             f.usage_set_up = set_up;
         }
@@ -4482,6 +4485,7 @@ impl App {
         // Expand the boot-selected team so its sub-rows are visible on first paint.
         let expanded_teams = selected_team_id.iter().cloned().collect();
 
+        let claude_paths = crate::claude::ClaudePaths::production();
         let mut app = Self {
             teams,
             selected_team_id,
@@ -4547,7 +4551,7 @@ impl App {
             search_view: View::Board,
             project_form: None,
             settings_form: None,
-            session_archive: Default::default(),
+            session_archive: crate::views::session_archive::SessionArchiveState::with_claude_home(claude_paths.home.clone()),
             label_form: None,
             csv_import: None,
             more_properties: false,
@@ -4626,7 +4630,8 @@ impl App {
             claude_gauges: Default::default(),
             claude_backfill: None,
             claude_flush_ack: None,
-            claude_home: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()),
+            user_home: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()),
+            claude_paths: claude_paths.clone(),
             claude_panes: Default::default(),
             claude_transcripts: Default::default(),
             claude_sent_terminals: Vec::new(),
@@ -8070,10 +8075,7 @@ impl App {
             }
 
             Message::SettingsUsageSetUp => {
-                let outcome = match Self::claude_settings_path() {
-                    Some(p) => crate::claude::usage::set_up(&p, &Self::app_data_dir()),
-                    None => Err("Couldn't find your home folder".to_string()),
-                };
+                let outcome = crate::claude::usage::set_up(&self.claude_settings_path(), &Self::app_data_dir());
                 self.refresh_usage_state();
                 // The bar moves on at once; the watcher confirms on its next look.
                 if outcome.is_ok() && matches!(self.claude_usage, crate::claude::watcher::UsageState::NotSetUp) {
@@ -8090,10 +8092,7 @@ impl App {
 
 
             Message::SettingsUsageRemove => {
-                let outcome = match Self::claude_settings_path() {
-                    Some(p) => crate::claude::usage::remove(&p, &Self::app_data_dir()),
-                    None => Err("Couldn't find your home folder".to_string()),
-                };
+                let outcome = crate::claude::usage::remove(&self.claude_settings_path(), &Self::app_data_dir());
                 self.refresh_usage_state();
                 if outcome.is_ok() {
                     self.claude_usage = crate::claude::watcher::UsageState::NotSetUp;
