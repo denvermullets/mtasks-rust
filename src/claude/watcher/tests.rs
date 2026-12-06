@@ -3,6 +3,7 @@ use super::test_support::{FakeProcesses, TempDir};
 use super::*;
 use std::time::Duration;
 
+mod subagent;
 mod tail;
 mod usage;
 

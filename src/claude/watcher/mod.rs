@@ -26,7 +26,7 @@ mod tests;
 pub use probe::{ProcessProbe, SystemProbe};
 pub use runner::{stream, CommandSender, Output};
 pub use crate::claude::usage::reading::UsageState;
-pub use open::TranscriptRows;
+pub use open::{SubagentChange, SubagentInfo, SubagentRef, SubagentsChanged, TranscriptRows};
 pub use session::Status;
 pub use tail::NewLines;
 pub use terminals::{SessionClass, TabRef, TerminalFg, TerminalPlace, TerminalRef};
@@ -122,6 +122,8 @@ pub enum Event {
     /// New Transcript rows for a session on screen (or one of its
     /// Subagents). Only sent while the session is in `SetScreen`.
     TranscriptRows(TranscriptRows),
+    /// A Subagent of a session on screen started or finished.
+    SubagentsChanged(SubagentsChanged),
 }
 
 /// What the app tells the watcher.
@@ -137,6 +139,11 @@ pub enum Command {
     /// tab or focus changes. A changed attribution is reported by the very
     /// next `tick`.
     SetTerminals(Vec<TerminalFg>),
+    /// The Subagents whose own Transcript is on screen (replaces the list).
+    /// Their rows are sent as `TranscriptRows` with an `agent_id`; a
+    /// Subagent not listed is still followed for its status and totals while
+    /// its session is on screen, but its rows are not built.
+    SetSubagentsOnScreen(Vec<SubagentRef>),
 }
 
 pub struct Watcher {
@@ -149,6 +156,7 @@ pub struct Watcher {
     /// Sessions on screen, with their parsed Transcripts. Dropped when the
     /// session leaves the screen.
     open: BTreeMap<String, open::OpenSession>,
+    shown_subs: std::collections::BTreeSet<SubagentRef>,
     /// The app's Terminals and their foreground pids, as last sent.
     terminals: Vec<TerminalFg>,
     usage: usage_feed::UsageFeed,
@@ -163,6 +171,7 @@ impl Watcher {
         Watcher { config, live: BTreeMap::new(), transcripts: HashMap::new(),
             screen: cadence::Screen::default(),
             open: BTreeMap::new(),
+            shown_subs: Default::default(),
             terminals: Vec::new(),
             usage: usage_feed::UsageFeed::new(),
             last_scan: Duration::ZERO,
@@ -186,6 +195,16 @@ impl Watcher {
                     // Reported by the next tick, not 2-60 seconds from now.
                     self.next_due = now;
                 }
+                return;
+            }
+            Command::SetSubagentsOnScreen(subs) => {
+                let subs: std::collections::BTreeSet<_> = subs.into_iter().collect();
+                for changed in subs.symmetric_difference(&self.shown_subs) {
+                    if let Some(session) = self.open.get_mut(&changed.session_id) {
+                        session.next_read = now;
+                    }
+                }
+                self.shown_subs = subs;
                 return;
             }
             Command::SetWindowFocus(focused) => self.screen.window_focused = focused,
@@ -261,10 +280,13 @@ impl Watcher {
             // Out of the map while it reads, so the tap may borrow `self`.
             let Some(mut session) = self.open.remove(&id) else { continue };
             let path = self.transcript_for(&id);
-            let (more, mut got) = {
-                let (got, more) = session.poll(path, &mut |lines| self.on_new_lines(lines));
-                (more, got)
-            };
+            let shown: std::collections::BTreeSet<String> = self
+                .shown_subs
+                .iter()
+                .filter(|r| r.session_id == id)
+                .map(|r| r.agent_id.clone())
+                .collect();
+            let (mut got, more) = session.poll(path, &shown, &mut |lines| self.on_new_lines(lines));
             session.next_read = if more { now } else { now + self.screen.transcript_interval(&id) };
             events.append(&mut got);
             self.open.insert(id, session);
