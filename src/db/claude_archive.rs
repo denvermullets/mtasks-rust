@@ -137,6 +137,131 @@ pub fn list_subagents(conn: &Connection, session_id: &str) -> Result<Vec<ClaudeS
     rows.collect()
 }
 
+/// Token counts for one (session, agent, model, hour) key. `agent_id` is
+/// `None` for the session's own main thread. Used both as a delta to add and
+/// as a stored row. Cost is never stored.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TokenBucket {
+    pub session_id: String,
+    pub agent_id: Option<String>,
+    pub model: String,
+    /// The hour's start, ISO `YYYY-MM-DDTHH:00:00Z`.
+    pub hour: String,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_write_5m_tokens: i64,
+    pub cache_write_1h_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub requests: i64,
+}
+
+/// How far one source file has been imported.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportCursor {
+    pub path: String,
+    pub byte_offset: i64,
+    pub size: i64,
+    /// Hash of the file's first 4 KB; a change means the file was rewritten.
+    pub prefix_hash: String,
+}
+
+/// Write a batch of bucket deltas (added onto any existing bucket with the
+/// same key) and the cursors of the files they came from, in one transaction:
+/// all of it commits or none of it does.
+pub fn write_batch(conn: &mut Connection, deltas: &[TokenBucket], cursors: &[ImportCursor]) -> Result<()> {
+    let tx = conn.transaction()?;
+    {
+        let mut add = tx.prepare_cached(
+            "INSERT INTO claude_token_buckets
+                (session_id, agent_id, model, hour, input_tokens, output_tokens,
+                 cache_write_5m_tokens, cache_write_1h_tokens, cache_read_tokens, requests)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(session_id, agent_id, model, hour) DO UPDATE SET
+                input_tokens = input_tokens + excluded.input_tokens,
+                output_tokens = output_tokens + excluded.output_tokens,
+                cache_write_5m_tokens = cache_write_5m_tokens + excluded.cache_write_5m_tokens,
+                cache_write_1h_tokens = cache_write_1h_tokens + excluded.cache_write_1h_tokens,
+                cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
+                requests = requests + excluded.requests",
+        )?;
+        for d in deltas {
+            add.execute(params![
+                d.session_id,
+                d.agent_id.as_deref().unwrap_or(""),
+                d.model,
+                d.hour,
+                d.input_tokens,
+                d.output_tokens,
+                d.cache_write_5m_tokens,
+                d.cache_write_1h_tokens,
+                d.cache_read_tokens,
+                d.requests
+            ])?;
+        }
+        let mut cur = tx.prepare_cached(
+            "INSERT INTO claude_import_cursors (path, byte_offset, size, prefix_hash)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(path) DO UPDATE SET
+                byte_offset = excluded.byte_offset, size = excluded.size, prefix_hash = excluded.prefix_hash",
+        )?;
+        for c in cursors {
+            cur.execute(params![c.path, c.byte_offset, c.size, c.prefix_hash])?;
+        }
+    }
+    tx.commit()
+}
+
+/// Every bucket of a session (main thread and Subagents), oldest hour first.
+pub fn list_buckets(conn: &Connection, session_id: &str) -> Result<Vec<TokenBucket>> {
+    let mut stmt = conn.prepare(
+        "SELECT session_id, agent_id, model, hour, input_tokens, output_tokens,
+                cache_write_5m_tokens, cache_write_1h_tokens, cache_read_tokens, requests
+         FROM claude_token_buckets WHERE session_id = ?1
+         ORDER BY hour, agent_id, model",
+    )?;
+    let rows = stmt.query_map(params![session_id], |r| {
+        let agent: String = r.get(1)?;
+        Ok(TokenBucket {
+            session_id: r.get(0)?,
+            agent_id: if agent.is_empty() { None } else { Some(agent) },
+            model: r.get(2)?,
+            hour: r.get(3)?,
+            input_tokens: r.get(4)?,
+            output_tokens: r.get(5)?,
+            cache_write_5m_tokens: r.get(6)?,
+            cache_write_1h_tokens: r.get(7)?,
+            cache_read_tokens: r.get(8)?,
+            requests: r.get(9)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Drop every bucket of one session thread (`agent_id` `None` is the main
+/// thread) so its file can be re-imported from the start without double
+/// counting.
+pub fn delete_buckets(conn: &Connection, session_id: &str, agent_id: Option<&str>) -> Result<usize> {
+    conn.execute(
+        "DELETE FROM claude_token_buckets WHERE session_id = ?1 AND agent_id = ?2",
+        params![session_id, agent_id.unwrap_or("")],
+    )
+}
+
+pub fn get_cursor(conn: &Connection, path: &str) -> Result<Option<ImportCursor>> {
+    conn.query_row(
+        "SELECT path, byte_offset, size, prefix_hash FROM claude_import_cursors WHERE path = ?1",
+        params![path],
+        |r| Ok(ImportCursor { path: r.get(0)?, byte_offset: r.get(1)?, size: r.get(2)?, prefix_hash: r.get(3)? }),
+    )
+    .optional()
+}
+
+/// Forget a file's cursor (it will be imported from the start next time).
+pub fn delete_cursor(conn: &Connection, path: &str) -> Result<()> {
+    conn.execute("DELETE FROM claude_import_cursors WHERE path = ?1", params![path])?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,6 +370,114 @@ mod tests {
         assert_eq!(n, 0);
     }
 
+    fn bucket(session: &str, agent: Option<&str>, model: &str, hour: &str, input: i64) -> TokenBucket {
+        TokenBucket {
+            session_id: session.into(),
+            agent_id: agent.map(String::from),
+            model: model.into(),
+            hour: hour.into(),
+            input_tokens: input,
+            output_tokens: 2,
+            cache_write_5m_tokens: 3,
+            cache_write_1h_tokens: 4,
+            cache_read_tokens: 5,
+            requests: 1,
+        }
+    }
+
+    fn cursor(path: &str, offset: i64) -> ImportCursor {
+        ImportCursor { path: path.into(), byte_offset: offset, size: offset, prefix_hash: "h".into() }
+    }
+
+    #[test]
+    fn writing_the_same_bucket_key_twice_adds_the_counts() {
+        let mut c = mem();
+        let b = bucket("s1", None, "m", "2026-12-01T10:00:00Z", 100);
+        write_batch(&mut c, &[b.clone()], &[]).unwrap();
+        write_batch(&mut c, &[b.clone(), b], &[]).unwrap();
+        let got = list_buckets(&c, "s1").unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].input_tokens, 300);
+        assert_eq!(got[0].output_tokens, 6);
+        assert_eq!(got[0].cache_write_5m_tokens, 9);
+        assert_eq!(got[0].cache_write_1h_tokens, 12);
+        assert_eq!(got[0].cache_read_tokens, 15);
+        assert_eq!(got[0].requests, 3);
+        assert_eq!(got[0].agent_id, None);
+    }
+
+    #[test]
+    fn main_thread_and_subagent_buckets_are_separate_keys() {
+        let mut c = mem();
+        write_batch(
+            &mut c,
+            &[
+                bucket("s1", None, "m", "2026-12-01T10:00:00Z", 1),
+                bucket("s1", Some("a1"), "m", "2026-12-01T10:00:00Z", 2),
+                bucket("s1", Some("a1"), "m2", "2026-12-01T10:00:00Z", 3),
+            ],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(list_buckets(&c, "s1").unwrap().len(), 3);
+    }
+
+    #[test]
+    fn buckets_and_cursors_commit_together_or_not_at_all() {
+        let mut c = mem();
+        write_batch(&mut c, &[bucket("s1", None, "m", "2026-12-01T10:00:00Z", 1)], &[cursor("/a", 10)]).unwrap();
+        assert_eq!(get_cursor(&c, "/a").unwrap().unwrap().byte_offset, 10);
+
+        c.execute_batch(
+            "CREATE TRIGGER fail_cursor BEFORE INSERT ON claude_import_cursors
+             WHEN NEW.path = '/bad' BEGIN SELECT RAISE(ABORT, 'forced'); END;",
+        )
+        .unwrap();
+        let res = write_batch(
+            &mut c,
+            &[bucket("s1", None, "m", "2026-12-01T10:00:00Z", 50), bucket("s2", None, "m", "2026-12-01T10:00:00Z", 7)],
+            &[cursor("/a", 99), cursor("/bad", 5)],
+        );
+        assert!(res.is_err());
+        assert_eq!(list_buckets(&c, "s1").unwrap()[0].input_tokens, 1);
+        assert!(list_buckets(&c, "s2").unwrap().is_empty());
+        assert_eq!(get_cursor(&c, "/a").unwrap().unwrap().byte_offset, 10);
+        assert_eq!(get_cursor(&c, "/bad").unwrap(), None);
+    }
+
+    #[test]
+    fn deleting_a_threads_buckets_leaves_the_others_for_reimport() {
+        let mut c = mem();
+        write_batch(
+            &mut c,
+            &[
+                bucket("s1", None, "m", "2026-12-01T10:00:00Z", 1),
+                bucket("s1", None, "m", "2026-12-01T11:00:00Z", 1),
+                bucket("s1", Some("a1"), "m", "2026-12-01T10:00:00Z", 2),
+                bucket("s2", None, "m", "2026-12-01T10:00:00Z", 3),
+            ],
+            &[cursor("/s1.jsonl", 40)],
+        )
+        .unwrap();
+        assert_eq!(delete_buckets(&c, "s1", None).unwrap(), 2);
+        delete_cursor(&c, "/s1.jsonl").unwrap();
+        let left = list_buckets(&c, "s1").unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].agent_id.as_deref(), Some("a1"));
+        assert_eq!(list_buckets(&c, "s2").unwrap().len(), 1);
+        assert_eq!(get_cursor(&c, "/s1.jsonl").unwrap(), None);
+        write_batch(&mut c, &[bucket("s1", None, "m", "2026-12-01T10:00:00Z", 9)], &[]).unwrap();
+        assert_eq!(list_buckets(&c, "s1").unwrap()[0].input_tokens, 9);
+    }
+
+    #[test]
+    fn bucket_and_cursor_writes_never_reach_the_sync_queue() {
+        let mut c = mem();
+        write_batch(&mut c, &[bucket("s1", None, "m", "2026-12-01T10:00:00Z", 1)], &[cursor("/a", 1)]).unwrap();
+        let n: i64 = c.query_row("SELECT COUNT(*) FROM sync_queue", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+    }
+
     #[test]
     fn the_tables_appear_when_upgrading_a_v51_database() {
         let conn = Connection::open_in_memory().unwrap();
@@ -252,6 +485,7 @@ mod tests {
         // Forget everything from 52 on: what is left is a v51-shaped database.
         conn.execute_batch(
             "DROP TABLE claude_sessions; DROP TABLE claude_subagents;
+             DROP TABLE claude_token_buckets; DROP TABLE claude_import_cursors;
              DELETE FROM schema_migrations WHERE version >= 52;",
         )
         .unwrap();
