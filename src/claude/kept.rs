@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use super::watcher::transcript_path;
+use super::transcript_path;
 
 /// Claude Code's default sweep period.
 pub const DEFAULT_CLEANUP_DAYS: u32 = 30;

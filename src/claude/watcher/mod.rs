@@ -17,7 +17,7 @@ mod runner;
 mod terminals;
 mod session;
 mod tail;
-pub mod transcript_path;
+use crate::claude::transcript_path;
 mod usage_feed;
 #[cfg(test)]
 pub(crate) mod test_support;

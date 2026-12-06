@@ -1,14 +1,11 @@
 //! Which file belongs to which thread of which session, from its path under
-//! `projects/`, and the small file helpers the importer needs.
-//!
-//! - `projects/<dir>/<session>.jsonl` is a session's main thread.
-//! - `projects/<dir>/<session>/subagents/agent-<id>.jsonl` is a Subagent.
-//! - A name carrying `.superseded-*` or `.orphaned-*` after the base name
-//!   (`<session>.jsonl.superseded-1`, `<session>.superseded-1.jsonl`) is an
-//!   older copy of the same thread and folds into it.
+//! `projects/` (the layout itself lives in `claude::transcript_path`), and the
+//! small file helpers the importer needs.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+
+use crate::claude::transcript_path::{base_of, thread_of};
 
 /// How many leading bytes of a file are hashed to notice a rewrite.
 pub const HASH_BYTES: u64 = 4096;
@@ -39,32 +36,10 @@ impl Source {
 /// (session id, agent id): the unit buckets are kept for.
 pub type ThreadKey = (String, Option<String>);
 
-/// The thread base of a transcript file name, or `None` when it is not one.
-fn base_of(name: &str) -> Option<&str> {
-    let cut = [".superseded-", ".orphaned-"].iter().filter_map(|m| name.find(m)).min();
-    if cut.is_none() && !name.ends_with(".jsonl") {
-        return None;
-    }
-    let head = cut.map_or(name, |i| &name[..i]);
-    let head = head.strip_suffix(".jsonl").unwrap_or(head);
-    (!head.is_empty()).then_some(head)
-}
-
 /// What `path` (somewhere under `projects`) is, or `None` for any other file.
 pub fn classify(projects: &Path, path: &Path) -> Option<Source> {
-    let rel: Vec<&str> = path.strip_prefix(projects).ok()?.iter().map(|c| c.to_str()).collect::<Option<_>>()?;
-    let dir = path.parent()?.to_path_buf();
-    let base = base_of(rel.last()?)?;
-    match rel.as_slice() {
-        [_, _] => Some(Source { session_id: base.to_string(), agent_id: None, base: base.to_string(), dir }),
-        [_, session, "subagents", _] => Some(Source {
-            session_id: (*session).to_string(),
-            agent_id: Some(base.strip_prefix("agent-").unwrap_or(base).to_string()),
-            base: base.to_string(),
-            dir,
-        }),
-        _ => None,
-    }
+    let id = thread_of(projects, path)?;
+    Some(Source { session_id: id.session_id, agent_id: id.agent_id, base: id.base, dir: path.parent()?.to_path_buf() })
 }
 
 /// Every file of the same thread as `src` that is on disk (the live file and
