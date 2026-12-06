@@ -556,6 +556,12 @@ pub enum Message {
     OpenSessionArchive,
     /// Click on a Claude pane gauge: toggle its detail (session id).
     ClaudeGaugeToggle(String, crate::claude::gauge_store::GaugeKind),
+    /// A Session archive Tab event (query results, picker changes).
+    Archive(crate::views::session_archive::ArchiveMsg),
+    /// Open this session's detail in the Session archive Tab (focusing or
+    /// opening the Tab). The entry point for links into a session from
+    /// elsewhere in the app.
+    OpenSessionInArchive(String),
     /// Open the "What's new" modal (the bundled changelog).
     OpenWhatsNew,
     SettingsBaseUrlChanged(String),
@@ -8005,8 +8011,17 @@ impl App {
             }
 
             Message::OpenSettings => return self.open_settings_tab(),
-            Message::OpenSessionArchive => return self.open_session_archive_tab(),
             Message::ClaudeGaugeToggle(session, kind) => self.claude_gauges.toggle(&session, kind),
+            Message::OpenSessionArchive => {
+                let open = self.open_session_archive_tab();
+                return Task::batch([open, self.session_archive.reload()]);
+            }
+            Message::Archive(msg) => return self.session_archive.update(msg),
+            Message::OpenSessionInArchive(id) => {
+                let open = self.open_session_archive_tab();
+                let load = self.session_archive.reload();
+                return Task::batch([open, load, self.session_archive.open_session(id)]);
+            }
 
             Message::SettingsSectionSelected(section) => {
                 if let Some(ref mut form) = self.settings_form {
