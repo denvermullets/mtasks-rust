@@ -30,18 +30,26 @@ pub enum Output {
 }
 
 /// The production watcher (`~/.claude`, the app's data folder).
+/// It records every session in the Session archive (the app's database).
 pub fn stream() -> impl Stream<Item = Output> {
-    run(WatcherConfig::production())
+    run_with(|| {
+        Watcher::new(WatcherConfig::production()).with_archive(std::sync::Arc::new(crate::db::connection::open))
+    })
 }
 
 /// A watcher for `config` as a stream. Never ends.
+#[allow(dead_code)]
 pub fn run(config: WatcherConfig) -> impl Stream<Item = Output> {
+    run_with(move || Watcher::new(config.clone()))
+}
+
+fn run_with(make: impl FnOnce() -> Watcher + Send + 'static) -> impl Stream<Item = Output> {
     iced::stream::channel(16, move |mut out: mpsc::Sender<Output>| async move {
         let (tx, mut commands) = mpsc::unbounded();
         if out.send(Output::Ready(CommandSender(tx))).await.is_err() {
             return;
         }
-        let mut watcher = Some(Watcher::new(config));
+        let mut watcher = Some(make());
         let start = Instant::now();
         loop {
             let Some(w) = watcher.as_mut() else { return };

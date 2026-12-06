@@ -335,6 +335,7 @@ pub struct Feed<'a> {
     pub home: Option<&'a str>,
     /// Transcript rows held for the sessions panes show.
     pub transcripts: &'a super::held::Transcripts,
+    pub gauges: &'a crate::claude::gauge_store::GaugeStore,
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@ use crate::theme as t;
 use crate::views::text;
 
 pub mod transcript;
+mod gauges;
 
 /// Everything one Claude pane draws.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +51,8 @@ pub struct SessionHeader {
     pub last_from: Option<String>,
     /// The session's Transcript (rows held while a pane shows them).
     pub transcript: transcript::TranscriptView,
+    /// The gauge strip's figures and open detail (JRST-725).
+    pub gauges: crate::claude::gauge_store::GaugePanel,
 }
 
 impl ClaudePaneView {
@@ -227,8 +230,7 @@ fn header<'a>(h: &SessionHeader, slot: usize, pinned: bool, chip: Element<'a, Me
     .into()
 }
 
-/// Under the header: the gauge strip (JRST-725 puts it first), then the
-/// session's Transcript.
+/// Under the header: the gauge strip (JRST-725), then the session's Transcript.
 pub fn transcript_slot<'a>(session: &SessionHeader) -> Element<'a, Message> {
-    transcript::view(&session.transcript)
+    column![gauges::view(session), transcript::view(&session.transcript)].spacing(6).height(Length::Fill).into()
 }

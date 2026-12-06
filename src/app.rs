@@ -554,6 +554,14 @@ pub enum Message {
     OpenSettings,
     /// Open or focus the Session archive Tab.
     OpenSessionArchive,
+    /// Click on a Claude pane gauge: toggle its detail (session id).
+    ClaudeGaugeToggle(String, crate::claude::gauge_store::GaugeKind),
+    /// A Session archive Tab event (query results, picker changes).
+    Archive(crate::views::session_archive::ArchiveMsg),
+    /// Open this session's detail in the Session archive Tab (focusing or
+    /// opening the Tab). The entry point for links into a session from
+    /// elsewhere in the app.
+    OpenSessionInArchive(String),
     /// Open the "What's new" modal (the bundled changelog).
     OpenWhatsNew,
     SettingsBaseUrlChanged(String),
@@ -1411,6 +1419,12 @@ pub struct App {
     claude_live: Vec<crate::claude::watcher::LiveSession>,
     /// The account's Usage as the watcher last read it.
     claude_usage: crate::claude::watcher::UsageState,
+    /// The Claude pane gauges: last figures per session, open detail.
+    claude_gauges: crate::claude::gauge_store::GaugeStore,
+    /// The Session archive's first backfill while it runs (files done / total).
+    claude_backfill: Option<crate::claude::watcher::BackfillProgress>,
+    /// Set at Clean quit: the watcher marks it when the Session archive is written.
+    claude_flush_ack: Option<crate::claude::watcher::FlushAck>,
     /// The user's home folder, for writing paths with `~` in Claude panes.
     claude_home: Option<String>,
     /// Which session each Claude pane shows (see `claude::pane`).
@@ -4599,6 +4613,9 @@ impl App {
             claude_watcher: None,
             claude_live: Vec::new(),
             claude_usage: crate::claude::watcher::UsageState::NotSetUp,
+            claude_gauges: Default::default(),
+            claude_backfill: None,
+            claude_flush_ack: None,
             claude_home: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()),
             claude_panes: Default::default(),
             claude_transcripts: Default::default(),
@@ -4691,6 +4708,12 @@ impl App {
     /// drops an in-flight download. Keep it quick; the Terminal wait that
     /// follows can take up to `QUIT_WAIT`.
     fn on_quit_confirmed(&mut self) -> Task<Message> {
+        // Write the Session archive's pending buckets; `QuitReady` waits for it.
+        if self.claude_watcher.is_some() && self.claude_flush_ack.is_none() {
+            let ack = crate::claude::watcher::FlushAck::new();
+            self.claude_send(crate::claude::watcher::Command::FlushNow(ack.clone()));
+            self.claude_flush_ack = Some(ack);
+        }
         self.install_on_quit()
     }
 
@@ -8008,7 +8031,17 @@ impl App {
             }
 
             Message::OpenSettings => return self.open_settings_tab(),
-            Message::OpenSessionArchive => return self.open_session_archive_tab(),
+            Message::ClaudeGaugeToggle(session, kind) => self.claude_gauges.toggle(&session, kind),
+            Message::OpenSessionArchive => {
+                let open = self.open_session_archive_tab();
+                return Task::batch([open, self.session_archive.reload()]);
+            }
+            Message::Archive(msg) => return self.session_archive.update(msg),
+            Message::OpenSessionInArchive(id) => {
+                let open = self.open_session_archive_tab();
+                let load = self.session_archive.reload();
+                return Task::batch([open, load, self.session_archive.open_session(id)]);
+            }
 
             Message::SettingsSectionSelected(section) => {
                 if let Some(ref mut form) = self.settings_form {
@@ -8719,6 +8752,10 @@ impl App {
             Message::QuitRequested => return self.quit(),
             Message::QuitConfirmed => return self.quit_with(true),
             Message::QuitReady => {
+                if let Some(ack) = self.claude_flush_ack.take() {
+                    // A flush is one short transaction; never hold the quit longer than this.
+                    ack.wait(std::time::Duration::from_secs(3));
+                }
                 // Lets a pending system terminate go ahead (a no-op for the close button).
                 crate::quit::reply_to_terminate(true);
                 return iced::exit();

@@ -37,7 +37,10 @@ impl App {
             Output::Event(Event::UsageChanged(state)) => self.claude_usage = state,
             Output::Event(Event::TranscriptRows(rows)) => return self.claude_rows(&rows),
             Output::Event(Event::SubagentGauges(g)) => self.claude_transcripts.apply_stats(&g),
-            // Gauges and Subagent changes: consumed by later Claude pane tickets.
+            Output::Event(Event::GaugesChanged(gauges)) => self.claude_gauges.set(gauges),
+            Output::Event(Event::BackfillProgress(p)) => {
+                self.claude_backfill = (p.done < p.total).then_some(p);
+            }
             Output::Event(_) => {}
         }
         Task::none()
@@ -99,6 +102,7 @@ impl App {
             now_ms: chrono::Utc::now().timestamp_millis(),
             home: self.claude_home.as_deref(),
             transcripts: &self.claude_transcripts,
+            gauges: &self.claude_gauges,
         }
     }
 

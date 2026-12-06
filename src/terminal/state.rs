@@ -1530,6 +1530,7 @@ impl TerminalState {
             frozen: card.is_frozen(),
             last_from: None,
             transcript: crate::views::claude_pane::transcript::TranscriptView::new(feed.transcripts, &card.session_id),
+            gauges: feed.gauges.panel(&card.session_id),
         };
         let (pinned, subject) = match pane {
             ClaudePane::Following => match feed.panes.following(scope.tab.uuid()) {
@@ -1559,6 +1560,7 @@ impl TerminalState {
                         frozen: true,
                         last_from: None,
                         transcript: crate::views::claude_pane::transcript::TranscriptView::new(feed.transcripts, id),
+                        gauges: feed.gauges.panel(id),
                     }),
                 ),
             },
@@ -2732,7 +2734,7 @@ mod tests {
         t.restore_panel(&panel("single", [Some("k1"), None, None, None]));
         t.sync(None);
         assert!(!t.panel_showing(None));
-        assert!(t.panel_view(None, &[], crate::claude::pane::Feed { live: &[], panes: &Default::default(), now_ms: 0, home: None, transcripts: &Default::default() }).is_none());
+        assert!(t.panel_view(None, &[], crate::claude::pane::Feed { live: &[], panes: &Default::default(), now_ms: 0, home: None, gauges: &Default::default(), transcripts: &Default::default() }).is_none());
         assert!(!t.takes_keys(false));
     }
 

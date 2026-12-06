@@ -173,8 +173,48 @@ pub struct ImportCursor {
 /// same key) and the cursors of the files they came from, in one transaction:
 /// all of it commits or none of it does.
 pub fn write_batch(conn: &mut Connection, deltas: &[TokenBucket], cursors: &[ImportCursor]) -> Result<()> {
+    write_flush(conn, &Flush { buckets: deltas.to_vec(), cursors: cursors.to_vec(), ..Flush::default() })
+}
+
+/// Everything one importer flush writes. `resets` run first, so a re-imported
+/// thread's old buckets are gone before its fresh ones are added.
+#[derive(Debug, Clone, Default)]
+pub struct Flush {
+    pub resets: Vec<Reset>,
+    pub sessions: Vec<ClaudeSession>,
+    pub subagents: Vec<ClaudeSubagent>,
+    pub buckets: Vec<TokenBucket>,
+    pub cursors: Vec<ImportCursor>,
+}
+
+/// One thread (`agent_id` `None` is the main thread) to re-import from the
+/// start: its buckets and its files' cursors are dropped.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reset {
+    pub session_id: String,
+    pub agent_id: Option<String>,
+    pub cursor_paths: Vec<String>,
+}
+
+/// Write a whole flush (resets, session and Subagent rows, bucket deltas and
+/// cursors) in one transaction, so a crash leaves cursors and counts agreeing.
+pub fn write_flush(conn: &mut Connection, flush: &Flush) -> Result<()> {
     let tx = conn.transaction()?;
+    for r in &flush.resets {
+        delete_buckets(&tx, &r.session_id, r.agent_id.as_deref())?;
+        for p in &r.cursor_paths {
+            delete_cursor(&tx, p)?;
+        }
+    }
+    for s in &flush.sessions {
+        upsert_session(&tx, s)?;
+    }
+    for a in &flush.subagents {
+        upsert_subagent(&tx, a)?;
+    }
     {
+        let deltas = &flush.buckets;
+        let cursors = &flush.cursors;
         let mut add = tx.prepare_cached(
             "INSERT INTO claude_token_buckets
                 (session_id, agent_id, model, hour, input_tokens, output_tokens,
@@ -258,6 +298,15 @@ pub fn get_cursor(conn: &Connection, path: &str) -> Result<Option<ImportCursor>>
         |r| Ok(ImportCursor { path: r.get(0)?, byte_offset: r.get(1)?, size: r.get(2)?, prefix_hash: r.get(3)? }),
     )
     .optional()
+}
+
+/// Every saved cursor.
+pub fn all_cursors(conn: &Connection) -> Result<Vec<ImportCursor>> {
+    let mut stmt = conn.prepare("SELECT path, byte_offset, size, prefix_hash FROM claude_import_cursors")?;
+    let rows = stmt.query_map([], |r| {
+        Ok(ImportCursor { path: r.get(0)?, byte_offset: r.get(1)?, size: r.get(2)?, prefix_hash: r.get(3)? })
+    })?;
+    rows.collect()
 }
 
 /// Forget a file's cursor (it will be imported from the start next time).

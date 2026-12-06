@@ -17,7 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Timelike, Utc};
 use rusqlite::{params_from_iter, types::Value, Connection, Result};
 
 use crate::claude::price::cost::{message_cost, Cost, CostTotal, UsageRecord};
@@ -183,6 +183,36 @@ impl Row {
     }
 }
 
+fn map_row(r: &rusqlite::Row) -> Result<Row> {
+    let hour: String = r.get(3)?;
+    Ok(Row {
+        session_id: r.get(0)?,
+        agent_id: r.get(1)?,
+        model: r.get(2)?,
+        hour: NaiveDateTime::parse_from_str(&hour, TS).unwrap_or_default(),
+        input: r.get(4)?,
+        output: r.get(5)?,
+        cache_write_5m: r.get(6)?,
+        cache_write_1h: r.get(7)?,
+        cache_read: r.get(8)?,
+        requests: r.get(9)?,
+        folder: r.get(10)?,
+    })
+}
+
+/// Every bucket of one session, ignoring range and filters.
+fn load_session(conn: &Connection, session_id: &str) -> Result<Vec<Row>> {
+    let mut stmt = conn.prepare(
+        "SELECT b.session_id, b.agent_id, b.model, b.hour, b.input_tokens, b.output_tokens,
+                b.cache_write_5m_tokens, b.cache_write_1h_tokens, b.cache_read_tokens, b.requests,
+                COALESCE(s.cwd, '')
+         FROM claude_token_buckets b LEFT JOIN claude_sessions s ON s.session_id = b.session_id
+         WHERE b.session_id = ?1 ORDER BY b.hour",
+    )?;
+    let rows = stmt.query_map([session_id], map_row)?;
+    rows.collect()
+}
+
 /// Load every bucket matching the range (and period), folder and model.
 fn load(conn: &Connection, q: &ArchiveQuery, with_period: bool) -> Result<Vec<Row>> {
     let mut sql = String::from(
@@ -211,22 +241,7 @@ fn load(conn: &Connection, q: &ArchiveQuery, with_period: bool) -> Result<Vec<Ro
         args.push(m.clone().into());
     }
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params_from_iter(args), |r| {
-        let hour: String = r.get(3)?;
-        Ok(Row {
-            session_id: r.get(0)?,
-            agent_id: r.get(1)?,
-            model: r.get(2)?,
-            hour: NaiveDateTime::parse_from_str(&hour, TS).unwrap_or_default(),
-            input: r.get(4)?,
-            output: r.get(5)?,
-            cache_write_5m: r.get(6)?,
-            cache_write_1h: r.get(7)?,
-            cache_read: r.get(8)?,
-            requests: r.get(9)?,
-            folder: r.get(10)?,
-        })
-    })?;
+    let rows = stmt.query_map(params_from_iter(args), map_row)?;
     rows.collect()
 }
 
@@ -341,7 +356,16 @@ pub fn series(conn: &Connection, q: &ArchiveQuery) -> Result<Series> {
 }
 
 pub fn series_with(conn: &Connection, q: &ArchiveQuery, price: Pricer) -> Result<Series> {
-    let weekly = q.range.is_weekly();
+    series_bucketed(conn, q, price, q.range.is_weekly())
+}
+
+/// The series with one bucket per local day whatever the range (the
+/// calendar heatmap draws days even for 90d and All).
+pub fn daily_series(conn: &Connection, q: &ArchiveQuery) -> Result<Series> {
+    series_bucketed(conn, q, &message_cost, false)
+}
+
+fn series_bucketed(conn: &Connection, q: &ArchiveQuery, price: Pricer, weekly: bool) -> Result<Series> {
     let rows = load(conn, q, false)?;
     let slot = |d: NaiveDate| if weekly { monday_of(d) } else { d };
 
@@ -554,6 +578,162 @@ fn optional<T>(r: Result<T>) -> Result<Option<T>> {
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// One model's tokens by type, over a whole session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelUsage {
+    pub model: String,
+    pub usage: Usage,
+}
+
+/// A session's detail: its stored meta and its tokens by model and type
+/// (all threads together), priced at read time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionDetail {
+    pub session: crate::db::claude_archive::ClaudeSession,
+    /// Biggest first.
+    pub by_model: Vec<ModelUsage>,
+    pub total: Usage,
+    /// Subagent tokens by model, biggest first.
+    pub subagent_by_model: Vec<ModelUsage>,
+    /// One line per Subagent, oldest first.
+    pub subagents: Vec<SubagentLine>,
+    /// Tokens per hour from the session's start to its end, oldest first.
+    pub hourly: Vec<HourPoint>,
+}
+
+/// One Subagent of a session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubagentLine {
+    pub agent_id: String,
+    pub agent_type: Option<String>,
+    pub description: Option<String>,
+    /// The stored model, else the one with most of its tokens.
+    pub model: Option<String>,
+    pub duration_secs: Option<i64>,
+    pub usage: Usage,
+}
+
+/// One hour of a session's tokens (UTC hour start).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HourPoint {
+    pub hour: NaiveDateTime,
+    /// The main thread's tokens.
+    pub session: u64,
+    /// All Subagents' tokens.
+    pub subagent: u64,
+}
+
+/// Longest hour range zero-filled; a longer session lists only busy hours.
+const MAX_FILLED_HOURS: i64 = 400;
+
+fn parse_utc(s: &Option<String>) -> Option<NaiveDateTime> {
+    s.as_deref().and_then(|s| DateTime::parse_from_rfc3339(s).ok()).map(|d| d.with_timezone(&Utc).naive_utc())
+}
+
+fn floor_hour(t: NaiveDateTime) -> NaiveDateTime {
+    t.date().and_hms_opt(t.time().hour(), 0, 0).unwrap_or(t)
+}
+
+/// The detail of one session, or `None` when it is neither in
+/// `claude_sessions` nor has any buckets.
+pub fn session_detail(conn: &Connection, session_id: &str) -> Result<Option<SessionDetail>> {
+    session_detail_with(conn, session_id, &message_cost)
+}
+
+pub fn session_detail_with(conn: &Connection, session_id: &str, price: Pricer) -> Result<Option<SessionDetail>> {
+    let rows = load_session(conn, session_id)?;
+    let stored = crate::db::claude_archive::get_session(conn, session_id)?;
+    if stored.is_none() && rows.is_empty() {
+        return Ok(None);
+    }
+    let session = stored.unwrap_or_else(|| crate::db::claude_archive::ClaudeSession { session_id: session_id.to_string(), ..Default::default() });
+    let mut total = Usage::default();
+    let mut models: BTreeMap<String, Usage> = BTreeMap::new();
+    for r in &rows {
+        total.add(r, price);
+        models.entry(r.model.clone()).or_default().add(r, price);
+    }
+    let ranked = |m: BTreeMap<String, Usage>| {
+        let mut v: Vec<ModelUsage> = m.into_iter().map(|(model, usage)| ModelUsage { model, usage }).collect();
+        v.sort_by(|a, b| b.usage.total_tokens().cmp(&a.usage.total_tokens()).then_with(|| a.model.cmp(&b.model)));
+        v
+    };
+
+    // Subagents: stored ones (even with no tokens) plus any seen only in buckets.
+    let stored = crate::db::claude_archive::list_subagents(conn, session_id)?;
+    let mut sub_models: BTreeMap<String, Usage> = BTreeMap::new();
+    let mut lines: BTreeMap<String, SubagentLine> = BTreeMap::new();
+    let mut line_models: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
+    for a in &stored {
+        let duration_secs = match (parse_utc(&a.started_at), parse_utc(&a.ended_at)) {
+            (Some(s), Some(e)) => Some((e - s).num_seconds().max(0)),
+            _ => None,
+        };
+        lines.insert(
+            a.agent_id.clone(),
+            SubagentLine {
+                agent_id: a.agent_id.clone(),
+                agent_type: a.agent_type.clone(),
+                description: a.description.clone(),
+                model: a.model.clone(),
+                duration_secs,
+                usage: Usage::default(),
+            },
+        );
+    }
+    for r in rows.iter().filter(|r| r.is_subagent()) {
+        sub_models.entry(r.model.clone()).or_default().add(r, price);
+        let line = lines.entry(r.agent_id.clone()).or_insert_with(|| SubagentLine {
+            agent_id: r.agent_id.clone(),
+            agent_type: None,
+            description: None,
+            model: None,
+            duration_secs: None,
+            usage: Usage::default(),
+        });
+        line.usage.add(r, price);
+        *line_models.entry(r.agent_id.clone()).or_default().entry(r.model.clone()).or_default() += r.tokens();
+    }
+    for (id, line) in lines.iter_mut() {
+        if line.model.is_none() {
+            line.model = line_models.get(id).and_then(|m| m.iter().max_by(|x, y| x.1.cmp(y.1).then_with(|| y.0.cmp(x.0))).map(|(m, _)| m.clone()));
+        }
+    }
+    let order: BTreeMap<&str, Option<&str>> = stored.iter().map(|a| (a.agent_id.as_str(), a.started_at.as_deref())).collect();
+    let mut subagents: Vec<SubagentLine> = lines.values().cloned().collect();
+    subagents.sort_by(|a, b| {
+        let key = |l: &SubagentLine| order.get(l.agent_id.as_str()).copied().flatten().map(str::to_string);
+        key(a).cmp(&key(b)).then_with(|| a.agent_id.cmp(&b.agent_id))
+    });
+
+    // Tokens per hour across the session's span.
+    let mut per_hour: BTreeMap<NaiveDateTime, (u64, u64)> = BTreeMap::new();
+    for r in &rows {
+        let e = per_hour.entry(r.hour).or_default();
+        if r.is_subagent() {
+            e.1 += r.tokens();
+        } else {
+            e.0 += r.tokens();
+        }
+    }
+    let mut hourly = Vec::new();
+    if let (Some(&first_b), Some(&last_b)) = (per_hour.keys().next(), per_hour.keys().next_back()) {
+        let lo = parse_utc(&session.started_at).map_or(first_b, floor_hour).min(first_b);
+        let hi = parse_utc(&session.ended_at).map_or(last_b, floor_hour).max(last_b);
+        if (hi - lo).num_hours() <= MAX_FILLED_HOURS {
+            let mut h = lo;
+            while h <= hi {
+                let (a, b) = per_hour.get(&h).copied().unwrap_or_default();
+                hourly.push(HourPoint { hour: h, session: a, subagent: b });
+                h += Duration::hours(1);
+            }
+        } else {
+            hourly = per_hour.iter().map(|(h, (a, b))| HourPoint { hour: *h, session: *a, subagent: *b }).collect();
+        }
+    }
+    Ok(Some(SessionDetail { session, by_model: ranked(models), total, subagent_by_model: ranked(sub_models), subagents, hourly }))
 }
 
 #[cfg(test)]
@@ -792,6 +972,17 @@ mod tests {
         let last = s.buckets.last().unwrap();
         assert_eq!((last.parts[0].total_tokens(), last.parts[1].total_tokens()), (5, 7));
         assert_eq!(last.total.total_tokens(), 12);
+    }
+
+    #[test]
+    fn daily_series_stays_daily_for_weekly_ranges() {
+        let mut c = mem();
+        put(&mut c, vec![bucket("a", None, OPUS, "2026-12-09T10:00:00Z", 5, 0)]);
+        let mut qq = q();
+        qq.range = Range::All;
+        let s = daily_series(&c, &qq).unwrap();
+        assert!(!s.weekly);
+        assert_eq!(s.buckets.last().unwrap().total.total_tokens(), 5);
     }
 
     const HAIKU: &str = "claude-haiku-4-5";
@@ -1049,5 +1240,73 @@ mod tests {
         assert_eq!(ids(&qq), ["new"]);
         let row = &session_list(&c, &qq).unwrap()[0];
         assert_eq!(row.usage.total_tokens(), 10_500); // Opus tokens filtered out
+    }
+
+    #[test]
+    fn session_detail_prices_tokens_by_model_and_ignores_the_window() {
+        let mut c = mem();
+        session(&c, "a", "/work/api");
+        put(
+            &mut c,
+            vec![
+                bucket("a", None, OPUS, "2020-01-01T10:00:00Z", 5, 1),
+                bucket("a", Some("x"), HAIKU, "2020-01-01T11:00:00Z", 7, 0),
+                bucket("a", None, "mystery", "2020-01-01T11:00:00Z", 2, 0),
+                bucket("b", None, OPUS, "2020-01-01T10:00:00Z", 100, 0),
+            ],
+        );
+        let d = session_detail(&c, "a").unwrap().unwrap();
+        assert_eq!(d.session.cwd.as_deref(), Some("/work/api"));
+        assert_eq!(d.total.total_tokens(), 15);
+        assert_eq!(d.by_model.iter().map(|m| m.model.as_str()).collect::<Vec<_>>(), [HAIKU, OPUS, "mystery"]);
+        assert!(d.by_model[2].usage.has_unpriced() && d.total.has_unpriced());
+        assert!(session_detail(&c, "nope").unwrap().is_none());
+    }
+
+    #[test]
+    fn session_detail_has_subagent_lines_and_a_zero_filled_hourly_span() {
+        use crate::db::claude_archive::{upsert_session, upsert_subagent, ClaudeSession, ClaudeSubagent};
+        let mut c = mem();
+        upsert_session(
+            &c,
+            &ClaudeSession {
+                session_id: "a".into(),
+                started_at: Some("2026-12-06T10:20:00Z".into()),
+                ended_at: Some("2026-12-06T13:05:00Z".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        upsert_subagent(
+            &c,
+            &ClaudeSubagent {
+                session_id: "a".into(),
+                agent_id: "x".into(),
+                agent_type: Some("Explore".into()),
+                description: Some("look around".into()),
+                started_at: Some("2026-12-06T11:00:00Z".into()),
+                ended_at: Some("2026-12-06T11:02:00Z".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        put(
+            &mut c,
+            vec![
+                bucket("a", None, OPUS, "2026-12-06T10:00:00Z", 5, 0),
+                bucket("a", Some("x"), HAIKU, "2026-12-06T11:00:00Z", 7, 0),
+                bucket("a", Some("y"), HAIKU, "2026-12-06T11:00:00Z", 1, 0),
+            ],
+        );
+        let d = session_detail(&c, "a").unwrap().unwrap();
+        // 10:00 .. 13:00 inclusive, empty hours kept.
+        assert_eq!(d.hourly.len(), 4);
+        assert_eq!((d.hourly[0].session, d.hourly[1].subagent, d.hourly[3].session), (5, 8, 0));
+        assert_eq!(d.subagent_by_model.len(), 1);
+        assert_eq!(d.subagent_by_model[0].usage.total_tokens(), 8);
+        assert_eq!(d.subagents.len(), 2);
+        let x = d.subagents.iter().find(|l| l.agent_id == "x").unwrap();
+        assert_eq!((x.agent_type.as_deref(), x.duration_secs, x.usage.total_tokens()), (Some("Explore"), Some(120), 7));
+        assert_eq!(x.model.as_deref(), Some(HAIKU));
     }
 }
