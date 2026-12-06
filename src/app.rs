@@ -554,7 +554,7 @@ pub enum Message {
     OpenSettings,
     /// Open or focus the Session archive Tab.
     OpenSessionArchive,
-    /// Click on a Claude pane gauge: toggle its detail (session id).
+    /// Click on a Claude panel gauge: toggle its detail (session id).
     ClaudeGaugeToggle(String, crate::claude::gauge_store::GaugeKind),
     /// A Session archive Tab event (query results, picker changes).
     Archive(crate::views::session_archive::ArchiveMsg),
@@ -607,14 +607,14 @@ pub enum Message {
     UpdaterWoke,
     /// The Claude watcher's channel: its command sender, then its events.
     Claude(crate::claude::watcher::Output),
-    /// A pinned Claude pane's session row from the Session archive.
+    /// A pinned Claude panel's session row from the Session archive.
     ClaudeArchived(String, Option<Box<crate::db::claude_archive::ClaudeSession>>),
     /// Whether Claude Code still keeps an ended session's transcript file
     /// (true = gone), for a pinned pane.
     ClaudeFileGone(String, bool),
     /// The Usage bar's one-shot wakeup (generation it was scheduled under).
     ClaudeUsageWake(u64),
-    /// The reader acted on a Claude pane's Transcript.
+    /// The reader acted on a Claude panel's Transcript.
     ClaudeTranscript(crate::views::claude_pane::transcript::Msg),
     /// Any updater input: a task result or a UI action, fed to the machine by
     /// `App::apply_updater_event`.
@@ -1426,21 +1426,21 @@ pub struct App {
     claude_live: Vec<crate::claude::watcher::LiveSession>,
     /// The account's Usage as the watcher last read it.
     claude_usage: crate::claude::watcher::UsageState,
-    /// The Claude pane gauges: last figures per session, open detail.
+    /// The Claude panel gauges: last figures per session, open detail.
     claude_gauges: crate::claude::gauge_store::GaugeStore,
     /// The Session archive's first backfill while it runs (files done / total).
     claude_backfill: Option<crate::claude::watcher::BackfillProgress>,
     /// Set at Clean quit: the watcher marks it when the Session archive is written.
     claude_flush_ack: Option<crate::claude::watcher::FlushAck>,
-    /// The user's home folder, for writing paths with `~` in Claude panes.
+    /// The user's home folder, for writing paths with `~` in the Claude panel.
     /// The user's home folder, for showing paths as `~/...` (not Claude's home).
     user_home: Option<String>,
     /// Where Claude Code's files are; the one injected source for the watcher,
     /// the Session archive and Settings → Usage.
     claude_paths: crate::claude::ClaudePaths,
-    /// Which session each Claude pane shows (see `claude::pane`).
+    /// Which session each Claude panel shows (see `claude::pane`).
     claude_panes: crate::claude::pane::ClaudePanes,
-    /// Transcript rows held for the sessions Claude panes show.
+    /// Transcript rows held for the sessions the Claude panel shows.
     claude_transcripts: crate::claude::held::Transcripts,
     /// The Terminal state last sent to the watcher; sent again only on change.
     claude_sent_terminals: Vec<crate::claude::watcher::TerminalFg>,
@@ -1502,16 +1502,12 @@ impl App {
             PaletteNav::SplitTerminal => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::Split))
             }
-            PaletteNav::ShowClaudePane { enabled } => {
-                if enabled {
-                    return self.update(Message::Terminal(crate::terminal::TerminalMessage::ShowClaudePane));
-                }
+            PaletteNav::ShowClaudePanel => {
+                return self.update(Message::Terminal(crate::terminal::TerminalMessage::ShowClaudePanel));
             }
-            PaletteNav::ClaudeSession { session_id, enabled } => {
-                if enabled {
-                    return self
-                        .update(Message::Terminal(crate::terminal::TerminalMessage::OpenPinnedClaudePane(session_id)));
-                }
+            PaletteNav::ClaudeSession { session_id } => {
+                return self
+                    .update(Message::Terminal(crate::terminal::TerminalMessage::OpenPinnedClaudePanel(session_id)));
             }
             PaletteNav::UnsplitTerminal => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::Unsplit))
@@ -1589,7 +1585,7 @@ impl App {
             terminal_focus: self.terminals.palette_focus(self.panel_scope().as_ref()),
             terminal_panel_showing: self.terminals.panel_showing(self.panel_scope().as_ref()),
             terminal_pane_count: self.terminals.palette_pane_count(self.panel_scope().as_ref()),
-            claude_pane: self.terminals.palette_claude_pane(self.panel_scope().as_ref()),
+            claude_panel: self.terminals.palette_claude_panel(self.panel_scope().as_ref()),
             claude_sessions: self.terminals.palette_claude_sessions(
                 self.panel_scope().as_ref(),
                 &self.claude_live,

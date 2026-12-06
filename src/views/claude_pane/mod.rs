@@ -1,4 +1,4 @@
-//! The Claude pane's view (project 348): a header (Claude mark, session
+//! The Claude panel's view (project 348): a header (Claude mark, session
 //! name, status, Following/Pinned chip), the empty and ended states, and a
 //! body slot for the Transcript (`transcript_slot`, filled by JRST-713). The
 //! strings are prepared by `TerminalState::panel_view` from `claude::pane`,
@@ -16,11 +16,9 @@ use crate::views::text;
 pub mod transcript;
 mod gauges;
 
-/// Everything one Claude pane draws.
+/// Everything the Claude panel draws.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClaudePaneView {
-    /// The pane's position in tree order.
-    pub slot: usize,
     pub pinned: bool,
     pub subject: Subject,
     /// The pin picker's sessions, when it is open (always in the empty state).
@@ -65,13 +63,13 @@ impl ClaudePaneView {
     }
 }
 
-/// What a Claude pane draws inside its panel.
+/// What the Claude panel draws.
 pub fn body<'a>(pane: ClaudePaneView) -> Element<'a, Message> {
-    let (slot, pinned) = (pane.slot, pane.pinned);
-    let picker = pane.picker.map(|g| picker_list(slot, g));
+    let pinned = pane.pinned;
+    let picker = pane.picker.map(picker_list);
     match pane.subject {
         Subject::NoSession => {
-            let head = row![Space::new().width(Length::Fill), chip(slot, pinned, None)].align_y(Alignment::Center);
+            let head = row![Space::new().width(Length::Fill), chip(pinned, None)].align_y(Alignment::Center);
             let mut col = column![head, centred(EMPTY_TEXT)].spacing(6).height(Length::Fill);
             if let Some(list) = picker {
                 col = col.push(list);
@@ -79,7 +77,7 @@ pub fn body<'a>(pane: ClaudePaneView) -> Element<'a, Message> {
             col.into()
         }
         Subject::Session(h) => {
-            let head = header(&h, slot, pinned, chip(slot, pinned, Some(&h.session_id)));
+            let head = header(&h, chip(pinned, Some(&h.session_id)));
             let rule = iced::widget::rule::horizontal(1);
             let mut col = column![head, rule].spacing(6).height(Length::Fill);
             if let Some(line) = following_line(&h) {
@@ -94,7 +92,7 @@ pub fn body<'a>(pane: ClaudePaneView) -> Element<'a, Message> {
 }
 
 /// The pin picker: live sessions in three groups. A row pins the pane.
-fn picker_list<'a>(slot: usize, groups: PickGroups) -> Element<'a, Message> {
+fn picker_list<'a>(groups: PickGroups) -> Element<'a, Message> {
     if groups.is_empty() {
         return text("No live Claude sessions").size(11).color(t::text_muted()).into();
     }
@@ -109,13 +107,13 @@ fn picker_list<'a>(slot: usize, groups: PickGroups) -> Element<'a, Message> {
         }
         col = col.push(text(label).size(10).color(t::text_muted()));
         for r in rows {
-            col = col.push(picker_row(slot, r));
+            col = col.push(picker_row(r));
         }
     }
     crate::views::scrollbar::scrollable(col).height(Length::Shrink).into()
 }
 
-fn picker_row<'a>(slot: usize, r: PickRow) -> Element<'a, Message> {
+fn picker_row<'a>(r: PickRow) -> Element<'a, Message> {
     let folder = r.folder.unwrap_or_default();
     let line = row![
         container(text(r.title).size(12).wrapping(iced::widget::text::Wrapping::None)).clip(true).width(Length::FillPortion(3)),
@@ -130,7 +128,7 @@ fn picker_row<'a>(slot: usize, r: PickRow) -> Element<'a, Message> {
     button(line)
         .padding([2, 6])
         .width(Length::Fill)
-        .on_press(Message::Terminal(TerminalMessage::PinClaudePane(slot, r.session_id)))
+        .on_press(Message::Terminal(TerminalMessage::PinClaudePanel(r.session_id)))
         .style(chip_style)
         .into()
 }
@@ -152,11 +150,10 @@ fn centred<'a>(label: &'static str) -> Element<'a, Message> {
 }
 
 /// The Following/Pinned chip: "Following" with an accent dot, or "Pinned"
-/// with a pin. Clicking a following pane's chip pins its session; clicking a
-/// pinned pane's chip follows again (refused when the tab already has a
-/// following pane). `session` is the session a following pane would pin;
-/// without one the chip does nothing.
-fn chip<'a>(slot: usize, pinned: bool, session: Option<&str>) -> Element<'a, Message> {
+/// with a pin. Clicking a following panel's chip pins its session; clicking a
+/// pinned panel's chip follows again. `session` is the session a following
+/// panel would pin; without one the chip does nothing.
+fn chip<'a>(pinned: bool, session: Option<&str>) -> Element<'a, Message> {
     let content: Element<'a, Message> = if pinned {
         row![
             crate::views::terminal_panel::strip_icon_sized(
@@ -173,18 +170,18 @@ fn chip<'a>(slot: usize, pinned: bool, session: Option<&str>) -> Element<'a, Mes
         row![dot(), text("Following").size(11)].spacing(4).align_y(Alignment::Center).into()
     };
     let message = if pinned {
-        Some(Message::Terminal(TerminalMessage::FollowClaudePane(slot)))
+        Some(Message::Terminal(TerminalMessage::FollowClaudePanel))
     } else {
-        session.map(|id| Message::Terminal(TerminalMessage::PinClaudePane(slot, id.to_string())))
+        session.map(|id| Message::Terminal(TerminalMessage::PinClaudePanel(id.to_string())))
     };
     button(content).padding([1, 6]).on_press_maybe(message).style(chip_style).into()
 }
 
 /// Opens the pin picker (a pinned pane can be re-pinned to another session).
-fn pick_button<'a>(slot: usize, _pinned: bool) -> Element<'a, Message> {
+fn pick_button<'a>() -> Element<'a, Message> {
     button(text("Pick\u{2026}").size(11))
         .padding([1, 6])
-        .on_press(Message::Terminal(TerminalMessage::ToggleClaudePicker(slot)))
+        .on_press(Message::Terminal(TerminalMessage::ToggleClaudePicker))
         .style(chip_style)
         .into()
 }
@@ -209,7 +206,7 @@ fn chip_style(_theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-fn header<'a>(h: &SessionHeader, slot: usize, pinned: bool, chip: Element<'a, Message>) -> Element<'a, Message> {
+fn header<'a>(h: &SessionHeader, chip: Element<'a, Message>) -> Element<'a, Message> {
     let status_color = if h.frozen { t::text_muted() } else { t::text_secondary() };
     row![
         crate::views::terminal_mark::mark(crate::terminal_list::ProgramKind::Claude),
@@ -222,7 +219,7 @@ fn header<'a>(h: &SessionHeader, slot: usize, pinned: bool, chip: Element<'a, Me
         .clip(true)
         .width(Length::Fill),
         text(h.status.clone()).size(11).color(status_color),
-        pick_button(slot, pinned),
+        pick_button(),
         chip,
     ]
     .spacing(8)

@@ -553,12 +553,13 @@ mod tests {
     fn the_tables_appear_when_upgrading_a_v51_database() {
         let conn = Connection::open_in_memory().unwrap();
         migrations::run(&conn).unwrap();
-        // Forget everything from 52 on: what is left is a v51-shaped database.
+        // Forget the Claude archive migrations (52-54): what is left is a v51-shaped
+        // database as far as they are concerned. Later ones that add columns stay.
         conn.execute_batch(
             "DROP TABLE claude_sessions; DROP TABLE claude_subagents;
              DROP TABLE claude_token_buckets; DROP TABLE claude_import_cursors;
              DROP TABLE claude_archive_meta;
-             DELETE FROM schema_migrations WHERE version >= 52;",
+             DELETE FROM schema_migrations WHERE version BETWEEN 52 AND 54;",
         )
         .unwrap();
         migrations::run(&conn).unwrap();

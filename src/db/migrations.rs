@@ -1210,6 +1210,16 @@ const MIGRATIONS: &[Migration] = &[
             );
         ",
     },
+    Migration {
+        version: 55,
+        name: "panel_states_claude",
+        up: "
+            -- JRST-747: the Tab's Claude panel (open, mode, width) is saved
+            -- beside its Pane tree, as JSON. NULL: never saved, so closed.
+            -- Claude panes still in a stored tree are folded into it on read.
+            ALTER TABLE panel_states ADD COLUMN claude TEXT;
+        ",
+    },
 ];
 
 /// Migrations that rebuild a table other tables reference. They must run with
@@ -1960,7 +1970,7 @@ mod tests {
             .unwrap()
             .collect::<Result<_>>()
             .unwrap();
-        assert_eq!(cols, ["tab_id", "visible", "height", "focused_pane", "groups", "tree"]);
+        assert_eq!(cols, ["tab_id", "visible", "height", "focused_pane", "groups", "tree", "claude"]);
         type Row = (i64, Option<f64>, i64, Option<String>, Option<String>);
         let row = |id: &str| -> Row {
             conn.query_row(

@@ -28,6 +28,21 @@ pub struct StoredPanel {
     /// `None` is a row saved before the Pane tree that was never converted:
     /// it loads as one empty Pane.
     pub tree: Option<String>,
+    /// The Tab's Claude panel (not part of the Pane tree). `None`: never
+    /// saved, which loads as a closed panel.
+    pub claude: Option<StoredClaude>,
+}
+
+/// The Tab's Claude panel as stored, in the `claude` column as
+/// `{"open": bool, "mode": null | "<session id>", "width": n}`: `mode` null
+/// follows, a string pins that session; no `width` is the default.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct StoredClaude {
+    pub open: bool,
+    pub mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
 }
 
 /// A split group parked while another shows: its Pane tree and focus,
@@ -51,10 +66,11 @@ pub fn save(conn: &Connection, rows: &[(Option<TabId>, StoredPanel)]) -> Result<
     for (tab, p) in rows {
         let tab_id = tab.map(|id| id.to_string()).unwrap_or_default();
         let groups = serde_json::to_string(&p.groups).unwrap_or_else(|_| "[]".into());
+        let claude = p.claude.as_ref().and_then(|c| serde_json::to_string(c).ok());
         tx.execute(
-            "INSERT OR IGNORE INTO panel_states (tab_id, visible, height, focused_pane, groups, tree)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![tab_id, p.visible as i64, p.height.map(f64::from), p.focused_pane as i64, groups, p.tree],
+            "INSERT OR IGNORE INTO panel_states (tab_id, visible, height, focused_pane, groups, tree, claude)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![tab_id, p.visible as i64, p.height.map(f64::from), p.focused_pane as i64, groups, p.tree, claude],
         )?;
     }
     tx.commit()
@@ -64,7 +80,7 @@ pub fn save(conn: &Connection, rows: &[(Option<TabId>, StoredPanel)]) -> Result<
 /// and damaged groups read as none.
 pub fn load(conn: &Connection) -> Result<Vec<(Option<TabId>, StoredPanel)>> {
     let mut stmt =
-        conn.prepare("SELECT tab_id, visible, height, focused_pane, groups, tree FROM panel_states")?;
+        conn.prepare("SELECT tab_id, visible, height, focused_pane, groups, tree, claude FROM panel_states")?;
     let rows = stmt.query_map([], |r| {
         let tab_id: String = r.get(0)?;
         let groups = r
@@ -79,6 +95,9 @@ pub fn load(conn: &Connection) -> Result<Vec<(Option<TabId>, StoredPanel)>> {
                 focused_pane: r.get::<_, i64>(3)?.max(0) as usize,
                 groups,
                 tree: r.get::<_, Option<String>>(5)?,
+                claude: r
+                    .get::<_, Option<String>>(6)?
+                    .and_then(|s| serde_json::from_str::<StoredClaude>(&s).ok()),
             },
         ))
     })?;
@@ -106,7 +125,20 @@ mod tests {
     }
 
     fn panel(tree: &str) -> StoredPanel {
-        StoredPanel { visible: true, height: Some(310.5), focused_pane: 1, groups: Vec::new(), tree: Some(tree.into()) }
+        StoredPanel { visible: true, height: Some(310.5), focused_pane: 1, groups: Vec::new(), tree: Some(tree.into()), claude: None }
+    }
+
+    #[test]
+    fn a_claude_panel_round_trips_and_a_damaged_one_reads_as_none() {
+        let conn = mem();
+        let claude = StoredClaude { open: true, mode: Some("sess".into()), width: Some(444.0) };
+        let p = StoredPanel { claude: Some(claude), ..panel(r#"{"pane":"k1"}"#) };
+        save(&conn, &[(None, p.clone())]).unwrap();
+        assert_eq!(load(&conn).unwrap(), vec![(None, p)]);
+        let raw: String = conn.query_row("SELECT claude FROM panel_states", [], |r| r.get(0)).unwrap();
+        assert_eq!(raw, r#"{"open":true,"mode":"sess","width":444.0}"#);
+        conn.execute("UPDATE panel_states SET claude = 'not json'", []).unwrap();
+        assert_eq!(load(&conn).unwrap()[0].1.claude, None);
     }
 
     const COLUMNS: &str =

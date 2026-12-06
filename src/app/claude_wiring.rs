@@ -113,7 +113,7 @@ impl App {
         Task::none()
     }
 
-    /// What `panel_view` needs to draw Claude panes.
+    /// What `panel_view` needs to draw the Claude panel.
     pub(super) fn claude_feed(&self) -> crate::claude::pane::Feed<'_> {
         crate::claude::pane::Feed {
             live: &self.claude_live,
@@ -142,18 +142,15 @@ impl App {
         self.claude_load_archived()
     }
 
-    /// A pinned pane whose session this run never saw (it ended while the
+    /// A pinned panel whose session this run never saw (it ended while the
     /// app was closed) loads its card from the Session archive: one read per
     /// id, on a worker thread, never on the UI thread.
     fn claude_load_archived(&mut self) -> Task<super::Message> {
-        let (panes, _) = self.terminals.claude_screen();
-        let pinned: Vec<String> = panes
-            .into_iter()
-            .filter_map(|p| match p {
-                crate::terminal::pane_tree::ClaudePane::Pinned(id) => Some(id),
-                _ => None,
-            })
-            .collect();
+        let (shown, _) = self.terminals.claude_screen();
+        let pinned: Vec<String> = match shown {
+            Some(crate::terminal::claude_panel::ClaudeMode::Pinned(id)) => vec![id],
+            _ => Vec::new(),
+        };
         // An ended pinned session whose file Claude Code swept shows "no
         // longer kept" instead of an empty Transcript: one look per session.
         let ended: Vec<String> = pinned
@@ -212,26 +209,26 @@ impl App {
         }
     }
 
-    /// `SetScreen`: the sessions the visible Claude panes show, and whether
-    /// any Claude pane is showing.
+    /// `SetScreen`: the session the Claude panel shows, and whether the panel
+    /// is showing. Told only while the panel is open and its Terminal panel
+    /// is visible (`claude_screen`).
     pub(super) fn claude_sync_screen(&mut self) {
-        let (panes, any) = self.terminals.claude_screen();
+        use crate::terminal::claude_panel::ClaudeMode;
+        let (shown, any) = self.terminals.claude_screen();
         let mut sessions: Vec<String> = Vec::new();
-        for pane in panes {
-            let id = match pane {
-                crate::terminal::pane_tree::ClaudePane::Pinned(id) => Some(id),
-                crate::terminal::pane_tree::ClaudePane::Following => {
-                    self.active_tab_id().and_then(|tab| match self.claude_panes.following(tab.uuid()) {
-                        crate::claude::pane::FollowingView::Session { card, .. } => Some(card.session_id),
-                        _ => None,
-                    })
-                }
-            };
-            sessions.extend(id);
-        }
+        sessions.extend(match shown {
+            Some(ClaudeMode::Pinned(id)) => Some(id),
+            Some(ClaudeMode::Following) => {
+                self.active_tab_id().and_then(|tab| match self.claude_panes.following(tab.uuid()) {
+                    crate::claude::pane::FollowingView::Session { card, .. } => Some(card.session_id),
+                    _ => None,
+                })
+            }
+            None => None,
+        });
         sessions.sort();
         sessions.dedup();
-        // Rows are held only for sessions a pane shows, and the one the
+        // Rows are held only for the session the panel shows, and the one the
         // Session archive's open Transcript shows.
         let archive_open = self.session_archive.transcript_open().map(str::to_string);
         self.claude_transcripts.retain(&sessions, archive_open.as_deref());
