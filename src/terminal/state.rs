@@ -140,6 +140,9 @@ pub enum TerminalMessage {
     /// "Show Claude panel" (palette, strip menu): open the Tab's Claude
     /// panel (it keeps its mode and width).
     ShowClaudePanel,
+    /// Cmd+Shift+L and the "Hide Claude panel" rows: close the panel when
+    /// it is on screen, else show it (Following the first time).
+    ToggleClaudePanel,
     /// Focus the pane at this position.
     FocusPane(usize),
     /// A click inside the Claude panel: keyboard focus is the panel's, so
@@ -903,6 +906,12 @@ impl TerminalState {
                 self.focused = true;
                 self.claude_focused = false;
             }
+            TerminalMessage::ToggleClaudePanel => {
+                if self.claude_visible() {
+                    return self.update(TerminalMessage::CloseClaudePanel, scope);
+                }
+                return self.update(TerminalMessage::ShowClaudePanel, scope);
+            }
             TerminalMessage::FocusClaudePanel => {
                 if self.claude_visible() {
                     // The keyboard leaves the shell; Cmd+W reaches the app.
@@ -1300,11 +1309,17 @@ impl TerminalState {
         out
     }
 
-    /// Whether "Show Claude panel" is offered: while the Terminal panel is
-    /// showing (the Claude panel draws inside it for now).
+    /// Which Claude panel command is offered: Show or Hide by whether the
+    /// panel is on screen; none without a page to scope it to.
     pub fn palette_claude_panel(&self, scope: Option<&Scope>) -> crate::palette_results::ClaudePanelCommand {
         use crate::palette_results::ClaudePanelCommand as C;
-        if self.panel_showing(scope) { C::Available } else { C::Hidden }
+        if scope.is_none() {
+            C::Hidden
+        } else if self.claude_visible() {
+            C::Hide
+        } else {
+            C::Show
+        }
     }
 
     /// The panel is on screen for this page.
@@ -3141,6 +3156,26 @@ mod tests {
     }
 
     #[test]
+    fn toggle_claude_panel_closes_then_restores_mode_and_shows_a_hidden_panel() {
+        use crate::terminal::claude_panel::ClaudeMode;
+        let mut t = single_k1();
+        let _ = t.update(TerminalMessage::ToggleClaudePanel, Some(&a()));
+        assert_eq!((t.panel.claude.open, t.panel.claude.mode.clone()), (true, ClaudeMode::Following));
+        let _ = t.update(TerminalMessage::OpenPinnedClaudePanel("s1".into()), Some(&a()));
+        let _ = t.update(TerminalMessage::ToggleClaudePanel, Some(&a()));
+        assert!(!t.panel.claude.open);
+        assert_eq!(
+            t.palette_claude_panel(Some(&a())),
+            crate::palette_results::ClaudePanelCommand::Show
+        );
+        // Hide the Terminal panel: toggling shows both, in the same mode.
+        t.panel.visible = false;
+        let _ = t.update(TerminalMessage::ToggleClaudePanel, Some(&a()));
+        assert!(t.panel.claude.open && t.panel.visible);
+        assert_eq!(t.panel.claude.mode, ClaudeMode::Pinned("s1".into()));
+    }
+
+    #[test]
     fn show_claude_panel_at_four_panes_still_opens() {
         let mut t = grid_of_four();
         let before = t.panel.tree.clone();
@@ -3149,7 +3184,7 @@ mod tests {
         assert!(t.panel.claude.open);
         assert_eq!(
             t.palette_claude_panel(Some(&a())),
-            crate::palette_results::ClaudePanelCommand::Available
+            crate::palette_results::ClaudePanelCommand::Hide
         );
     }
 

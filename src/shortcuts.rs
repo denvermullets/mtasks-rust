@@ -96,6 +96,7 @@ pub const GROUPS: &[Group] = &[
             s("\u{2318}\u{21e7}J", "Hide the Terminal panel"),
             s("\u{2318}P", "Go to the next Terminal that Needs you"),
             s("\u{2318}\u{21e7}U", "Open the Session archive"),
+            s("\u{2318}\u{21e7}L", "Show or hide the Claude panel"),
         ],
     },
 ];
@@ -113,6 +114,7 @@ mod tests {
         assert!(has("\u{2318}P", "next Terminal that Needs you"));
         assert!(has("/", "properties"));
         assert!(has("\u{2318}\u{21e7}U", "Session archive"));
+        assert!(has("\u{2318}\u{21e7}L", "Claude panel"));
     }
 
     #[test]

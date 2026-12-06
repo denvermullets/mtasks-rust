@@ -1502,8 +1502,8 @@ impl App {
             PaletteNav::SplitTerminal => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::Split))
             }
-            PaletteNav::ShowClaudePanel => {
-                return self.update(Message::Terminal(crate::terminal::TerminalMessage::ShowClaudePanel));
+            PaletteNav::ToggleClaudePanel => {
+                return self.update(Message::Terminal(crate::terminal::TerminalMessage::ToggleClaudePanel));
             }
             PaletteNav::ClaudeSession { session_id } => {
                 return self

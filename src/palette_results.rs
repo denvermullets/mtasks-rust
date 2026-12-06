@@ -55,8 +55,8 @@ pub enum PaletteNav {
     /// "Unsplit" does.
     UnsplitTerminal,
     /// Open the Tab's Claude panel, following
-    /// (`TerminalMessage::ShowClaudePanel`).
-    ShowClaudePanel,
+    /// (`TerminalMessage::ToggleClaudePanel`).
+    ToggleClaudePanel,
     /// Open the Claude panel pinned to this live session
     /// (`TerminalMessage::OpenPinnedClaudePanel`).
     ClaudeSession { session_id: String },
@@ -133,7 +133,7 @@ impl PaletteNav {
             | PaletteNav::SetTerminalDock(_)
             | PaletteNav::SplitTerminal
             | PaletteNav::UnsplitTerminal
-            | PaletteNav::ShowClaudePanel
+            | PaletteNav::ToggleClaudePanel
             | PaletteNav::ClaudeSession { .. }
             | PaletteNav::ShowTerminalHere(_)
             | PaletteNav::Settings
@@ -223,13 +223,27 @@ pub enum TerminalFocus {
 /// Local data the palette searches, owned so `PaletteState` can keep it and
 /// recompute rows on every keystroke. Issues and projects of archived teams,
 /// and those teams themselves, are already left out when this is loaded.
-/// Whether the "Show Claude panel" command is offered.
+/// Which Claude panel command is offered.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ClaudePanelCommand {
-    /// No Terminal panel on screen: not offered.
+    /// No page to scope it to: not offered.
     #[default]
     Hidden,
-    Available,
+    /// "Show Claude panel" (also brings back a hidden Terminal panel).
+    Show,
+    /// "Hide Claude panel": it is on screen.
+    Hide,
+}
+
+impl ClaudePanelCommand {
+    /// The command's label, if offered.
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            Self::Hidden => None,
+            Self::Show => Some("Show Claude panel"),
+            Self::Hide => Some("Hide Claude panel"),
+        }
+    }
 }
 
 /// A live Claude session as the palette searches it.
@@ -541,11 +555,13 @@ fn push_commands(needle: &str, data: &PaletteData, rows: &mut Vec<PaletteRow>) {
             nav: PaletteNav::SplitTerminal,
         });
     }
-    if data.claude_panel != ClaudePanelCommand::Hidden && name_matches(needle, "Show Claude panel") {
+    if let Some(label) = data.claude_panel.label().filter(|l| name_matches(needle, l)) {
+        let hide = data.claude_panel == ClaudePanelCommand::Hide;
         rows.push(PaletteRow {
-            primary: "Show Claude panel".to_string(),
-            secondary: "Open the Claude panel for this tab".to_string(),
-            nav: PaletteNav::ShowClaudePanel,
+            primary: label.to_string(),
+            secondary: if hide { "Close the Claude panel for this tab" } else { "Open the Claude panel for this tab" }
+                .to_string(),
+            nav: PaletteNav::ToggleClaudePanel,
         });
     }
     if data.terminal_panel_showing && data.terminal_pane_count > 1 && name_matches(needle, "Unsplit") {
@@ -1285,15 +1301,19 @@ mod tests {
     }
 
     #[test]
-    fn show_claude_panel_is_listed_while_the_panel_shows() {
-        let row = |claude_panel| {
+    fn the_claude_panel_row_reads_show_or_hide() {
+        let rows = |claude_panel| {
             let d = PaletteData { claude_panel, ..PaletteData::default() };
-            palette_results("claude panel", &d).into_iter().find(|r| r.primary == "Show Claude panel")
+            palette_results("claude panel", &d).into_iter().filter(|r| r.nav == PaletteNav::ToggleClaudePanel).collect::<Vec<_>>()
         };
-        assert!(row(ClaudePanelCommand::Hidden).is_none());
-        let on = row(ClaudePanelCommand::Available).expect("offered");
-        assert_eq!(on.nav, PaletteNav::ShowClaudePanel);
-        assert!(!on.nav.is_disabled());
+        assert!(rows(ClaudePanelCommand::Hidden).is_empty());
+        let show = rows(ClaudePanelCommand::Show);
+        assert_eq!(show.len(), 1);
+        assert_eq!(show[0].primary, "Show Claude panel");
+        assert!(!show[0].nav.is_disabled());
+        let hide = rows(ClaudePanelCommand::Hide);
+        assert_eq!(hide.len(), 1);
+        assert_eq!(hide[0].primary, "Hide Claude panel");
     }
 
     #[test]
