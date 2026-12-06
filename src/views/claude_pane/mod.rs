@@ -53,16 +53,6 @@ pub struct SessionHeader {
     pub gauges: crate::claude::gauge_store::GaugePanel,
 }
 
-impl ClaudePaneView {
-    /// The session's name for the strip button, once the pane has one.
-    pub fn session_title(&self) -> Option<String> {
-        match &self.subject {
-            Subject::Session(h) => Some(h.title.clone()),
-            Subject::NoSession => None,
-        }
-    }
-}
-
 /// What the Claude panel draws.
 pub fn body<'a>(pane: ClaudePaneView) -> Element<'a, Message> {
     let pinned = pane.pinned;

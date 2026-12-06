@@ -477,6 +477,25 @@ pub fn pane_pixels(a: &Arrangement) -> (f32, f32) {
     a.panel_body.map_or((0.0, 0.0), |b| (b.w, b.h))
 }
 
+/// Narrowest the Panes area keeps beside the Claude column.
+pub const MIN_PANES_WIDTH: f32 = 200.0;
+
+/// Width of the Claude column in a panel `panel_width` wide: the saved width
+/// (or the default), at least `claude_panel::MIN_WIDTH`, but never so wide
+/// that the Panes drop below `MIN_PANES_WIDTH`. On a window too narrow for
+/// both, the Panes keep their minimum and the column gets what is left (0 at
+/// worst), so the column can go under its own minimum.
+pub fn claude_column_width(requested: Option<f32>, panel_width: f32) -> f32 {
+    use super::claude_panel::{DEFAULT_WIDTH, MIN_WIDTH};
+    let want = requested.filter(|w| w.is_finite()).unwrap_or(DEFAULT_WIDTH).max(MIN_WIDTH);
+    want.min((panel_width - MIN_PANES_WIDTH).max(0.0))
+}
+
+/// The Panes' pixels once a Claude column of `claude_width` sits beside them.
+pub fn panes_beside_claude((w, h): (f32, f32), claude_width: f32) -> (f32, f32) {
+    ((w - claude_width).max(0.0), h)
+}
+
 /// Pixels available to the first pane of a fixture `shape` docked at the
 /// bottom, even weights.
 #[cfg(test)]
@@ -717,6 +736,28 @@ mod tests {
         let a = arrange(&i);
         assert_eq!(a.page.w, MAIN_MIN);
         assert_eq!(a.panel.unwrap().w, 380.0);
+    }
+
+    #[test]
+    fn the_claude_column_defaults_and_clamps_to_its_minimum() {
+        use crate::terminal::claude_panel::{DEFAULT_WIDTH, MIN_WIDTH};
+        assert_eq!(claude_column_width(None, 1200.0), DEFAULT_WIDTH);
+        assert_eq!(claude_column_width(Some(500.0), 1200.0), 500.0);
+        assert_eq!(claude_column_width(Some(10.0), 1200.0), MIN_WIDTH);
+        assert_eq!(claude_column_width(Some(f32::NAN), 1200.0), DEFAULT_WIDTH);
+    }
+
+    #[test]
+    fn a_narrow_window_leaves_the_panes_their_minimum() {
+        assert_eq!(claude_column_width(Some(900.0), 800.0), 800.0 - MIN_PANES_WIDTH);
+        assert_eq!(claude_column_width(None, 500.0), 300.0);
+        assert_eq!(claude_column_width(None, 100.0), 0.0);
+    }
+
+    #[test]
+    fn the_panes_shrink_by_the_claude_column() {
+        assert_eq!(panes_beside_claude((800.0, 300.0), 420.0), (380.0, 300.0));
+        assert_eq!(panes_beside_claude((300.0, 300.0), 420.0), (0.0, 300.0));
     }
 
     #[test]

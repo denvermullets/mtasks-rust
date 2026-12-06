@@ -555,13 +555,13 @@ pub struct PanelView<'a> {
     pub items: Vec<StripItem>,
     /// Whether the menu's "Show Claude panel" row is offered.
     pub claude_panel: crate::palette_results::ClaudePanelCommand,
-    /// The Claude panel's strip button, after the Terminals, while it is open.
-    pub claude_strip: Option<ClaudeStripItem>,
     /// The Claude panel's content, while it is open. For now it draws over
     /// the panes' right edge; the full-height column is JRST-748.
     pub claude_view: Option<crate::views::claude_pane::ClaudePaneView>,
     /// The Claude panel's width.
     pub claude_width: f32,
+    /// The Tab has no Terminal in its strip.
+    pub items_empty: bool,
     /// A line for the strip, such as an exited notice or a spawn error.
     pub note: Option<String>,
     /// The strip's starting folder and whose it is ("Project folder: api"),
@@ -680,14 +680,6 @@ pub struct StripItem {
     pub editing: Option<String>,
 }
 
-/// The Claude panel in the strip. It is not a Terminal: no dot, no rename, no
-/// drag.
-pub struct ClaudeStripItem {
-    pub pinned: bool,
-    /// The session's name, once the panel has one to show.
-    pub session: Option<String>,
-}
-
 /// An ask-first dialog for closing a busy Terminal or quitting with one.
 pub fn confirm_modal<'a>(
     title: &'a str,
@@ -749,32 +741,6 @@ pub fn rename_input_id() -> iced::widget::Id {
 
 /// A pin, drawn at the strip button's end when the pane is pinned.
 pub(crate) const ICON_PIN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5l4 4-2 .5-2.5 2.5.5 2.5-1 1-2.5-2.5-3.5 3.5M6.5 4.5l-1 1 5 5"/></svg>"##;
-
-/// The Claude panel's strip button: the Claude mark, "Claude" and the session
-/// name, with a pin glyph when pinned.
-fn claude_strip_button<'a>(item: ClaudeStripItem) -> Element<'a, Message> {
-    let color = t::text_primary();
-    let mut content = row![
-        crate::views::terminal_mark::mark(crate::terminal_list::ProgramKind::Claude),
-        text("Claude").size(12).color(color),
-    ]
-    .spacing(6)
-    .align_y(iced::Alignment::Center);
-    if let Some(name) = item.session {
-        content = content.push(text(name).size(12).color(t::text_muted()));
-    }
-    if item.pinned {
-        content = content.push(strip_icon_sized(ICON_PIN, t::text_muted(), 12.0));
-    }
-    container(content)
-        .padding([2, 8])
-        .style(|_theme: &Theme| container::Style {
-            background: Some(iced::Background::Color(t::bg_card_focused())),
-            border: iced::Border { radius: 4.0.into(), ..Default::default() },
-            ..Default::default()
-        })
-        .into()
-}
 
 fn strip_button<'a>(item: StripItem) -> Element<'a, Message> {
     if let Some(draft) = item.editing {
@@ -1271,17 +1237,6 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
             );
         }
     }
-    if let Some(item) = p.claude_strip {
-        names = names.push(claude_strip_button(item));
-        // Closes only the panel: the Claude session isn't touched and nothing
-        // is asked.
-        names = names.push(
-            button(text("\u{00d7}").size(13))
-                .padding([0, 4])
-                .on_press(Message::Terminal(TerminalMessage::CloseClaudePanel))
-                .style(button::text),
-        );
-    }
     if let Some(note) = p.note {
         names = names.push(text(note).size(12).color(t::text_muted()));
     }
@@ -1367,12 +1322,24 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
     // The Claude panel draws over the panes' right edge for now, so the
     // Terminals' sizes (and their PTYs) are untouched. JRST-748 gives it a
     // column of its own.
-    let grid: Element<'a, Message> = match p.claude_view {
-        Some(view) => iced::widget::stack![grid, claude_overlay(view, p.claude_width)].into(),
-        None => grid.into(),
+    // The Claude panel is a full-height column right of the strip and Panes.
+    // With no Terminal in the Tab it is all the panel shows, under the strip.
+    let claude_width = p.claude_width;
+    let claude = p.claude_view.map(|view| claude_column(view, claude_width));
+    let no_terminals = p.items_empty;
+    let (grid, claude): (Element<'a, Message>, Option<Element<'a, Message>>) = match claude {
+        Some(c) if no_terminals => (c, None),
+        other => (grid.into(), other),
     };
     match p.dock {
-        Dock::Bottom => column![strip, grid].width(Length::Fill).height(Length::Fixed(p.height)).into(),
+        Dock::Bottom => {
+            let content = column![strip, grid].width(Length::Fill).height(Length::Fill);
+            let sides: Element<'a, Message> = match claude {
+                Some(c) => row![content, c].into(),
+                None => content.into(),
+            };
+            container(sides).width(Length::Fill).height(Length::Fixed(p.height)).into()
+        }
         Dock::Left | Dock::Right => {
             // Pane sizes come from the body as laid out: its height depends on
             // the bars above it, which the Terminal state doesn't know.
@@ -1387,6 +1354,10 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
                 None,
             );
             let content = column![strip, body].width(Length::Fill).height(Length::Fill);
+            let content: Element<'a, Message> = match claude {
+                Some(c) => row![content, c].into(),
+                None => content.into(),
+            };
             let sides: Element<'a, Message> = if p.dock == Dock::Left { row![content, handle].into() } else { row![handle, content].into() };
             container(sides)
                 .width(Length::Fixed(p.width))
@@ -1396,8 +1367,9 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
     }
 }
 
-/// The Claude panel as a rounded panel of its own, against the body's right edge.
-fn claude_overlay<'a>(view: crate::views::claude_pane::ClaudePaneView, width: f32) -> Element<'a, Message> {
+/// The Claude panel as a rounded panel of its own: a full-height column of
+/// `width` right of the strip and Panes.
+fn claude_column<'a>(view: crate::views::claude_pane::ClaudePaneView, width: f32) -> Element<'a, Message> {
     let inner = container(crate::views::claude_pane::body(view))
         .padding(crate::terminal::panel::PANE_PADDING)
         .width(Length::Fill)
@@ -1406,8 +1378,7 @@ fn claude_overlay<'a>(view: crate::views::claude_pane::ClaudePaneView, width: f3
             background: Some(iced::Background::Color(t::base(t::bg_primary()))),
             ..Default::default()
         });
-    let card = crate::views::panel_card::card(inner, Length::Fixed(width), Length::Fill);
-    container(card).width(Length::Fill).height(Length::Fill).align_right(Length::Fill).into()
+    crate::views::panel_card::card(inner, Length::Fixed(width), Length::Fill)
 }
 
 /// The strip's grip, the only handle that moves the panel. Its press is its

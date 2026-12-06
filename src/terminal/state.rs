@@ -1424,10 +1424,6 @@ impl TerminalState {
             })
             .collect();
         let claude_view = self.panel.claude.open.then(|| self.claude_panel_view(&self.panel.claude.mode, scope, claude));
-        let claude_strip = claude_view.as_ref().map(|v| terminal_panel::ClaudeStripItem {
-            pinned: v.pinned,
-            session: v.session_title(),
-        });
         let note = self
             .error
             .clone()
@@ -1441,9 +1437,9 @@ impl TerminalState {
             slots,
             items,
             claude_panel: self.palette_claude_panel(Some(scope)),
-            claude_strip,
             claude_view,
-            claude_width: self.panel.claude.width.unwrap_or(crate::terminal::claude_panel::DEFAULT_WIDTH),
+            items_empty: owned.is_empty(),
+            claude_width: self.claude_column(),
             dir_label: self.dir_for(scope).zip(self.dir_is_own(scope)).map(|(d, own)| {
                 let name =
                     d.file_name().map_or_else(|| d.display().to_string(), |n| n.to_string_lossy().into_owned());
@@ -1655,15 +1651,6 @@ impl TerminalState {
     /// Whether a left press at window point (`x`, `y`) is outside the panel.
     fn press_leaves(&self, x: f32, y: f32) -> bool {
         panel::press_leaves_panel(&self.shown_arrangement(), x, y)
-    }
-
-    /// Docked right: the panel body (w, h), measured once laid out. Before
-    /// that, what the arrangement gives the panel less its strip.
-    fn body_size(&self) -> (f32, f32) {
-        match self.body {
-            Some(b) => (b.width, b.height),
-            None => panel::pane_pixels(&self.shown_arrangement()),
-        }
     }
 
     pub fn dock(&self) -> Dock {
@@ -2172,8 +2159,21 @@ impl TerminalState {
     /// The panel body (every pane, strip excluded) in pixels.
     fn body(&self) -> (f32, f32) {
         match self.dock {
-            Dock::Bottom => panel::pane_pixels(&self.shown_arrangement()),
-            Dock::Left | Dock::Right => self.body_size(),
+            Dock::Bottom => panel::panes_beside_claude(panel::pane_pixels(&self.shown_arrangement()), self.claude_column()),
+            // Measured with the Claude column already beside it.
+            Dock::Left | Dock::Right => match self.body {
+                Some(b) => (b.width, b.height),
+                None => panel::panes_beside_claude(panel::pane_pixels(&self.shown_arrangement()), self.claude_column()),
+            },
+        }
+    }
+
+    /// Width of the Claude column beside the Panes; 0 while the panel is closed.
+    fn claude_column(&self) -> f32 {
+        if self.panel.claude.open {
+            panel::claude_column_width(self.panel.claude.width, self.panel_width())
+        } else {
+            0.0
         }
     }
 
