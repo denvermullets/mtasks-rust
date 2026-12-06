@@ -6,6 +6,7 @@
 //! search); never per frame. A generation counter drops results of a query
 //! that a newer one has superseded.
 
+mod breakdown;
 mod calendar;
 mod chart;
 pub mod fmt;
@@ -16,7 +17,7 @@ use iced::widget::{column, container, row, text_input};
 use iced::{Alignment, Element, Length, Task};
 
 use crate::app::Message;
-use crate::db::claude_archive_queries::{self as q, ArchiveQuery, Range, Series, Split, Totals};
+use crate::db::claude_archive_queries::{self as q, ArchiveQuery, BreakdownBy, BreakdownRow, Range, Series, Split, Totals};
 use crate::theme as t;
 use crate::views::text;
 
@@ -70,6 +71,8 @@ pub struct Overview {
     /// Folders and models with tokens in the range, for the filter menus.
     pub folders: Vec<String>,
     pub models: Vec<String>,
+    pub by_model: Vec<BreakdownRow>,
+    pub by_folder: Vec<BreakdownRow>,
 }
 
 /// What the Session archive Tab keeps while it is open.
@@ -106,7 +109,15 @@ pub enum ArchiveMsg {
 pub fn load_overview(conn: &rusqlite::Connection, query: &ArchiveQuery, with_daily: bool) -> rusqlite::Result<Overview> {
     let daily = if with_daily { Some(q::daily_series(conn, query)?) } else { None };
     let (folders, models) = q::filter_options(conn, query)?;
-    Ok(Overview { totals: q::totals(conn, query)?, series: q::series(conn, query)?, daily, folders, models })
+    Ok(Overview {
+        totals: q::totals(conn, query)?,
+        series: q::series(conn, query)?,
+        daily,
+        folders,
+        models,
+        by_model: q::breakdown(conn, query, BreakdownBy::Model)?,
+        by_folder: q::breakdown(conn, query, BreakdownBy::Folder)?,
+    })
 }
 
 impl SessionArchiveState {
@@ -329,7 +340,7 @@ pub fn view<'a>(state: &'a SessionArchiveState) -> Element<'a, Message> {
     let body: Element<'a, Message> = match (&state.overview, &state.error) {
         (_, Some(e)) => text(format!("Couldn't read the archive: {e}")).size(12).color(t::text_muted()).into(),
         (None, _) => text("Loading\u{2026}").size(12).color(t::text_muted()).into(),
-        (Some(o), _) => column![filters_view(state, o), totals_view(&o.totals), chart_card(o, state.metric, state.split, state.mode)].spacing(14).into(),
+        (Some(o), _) => column![filters_view(state, o), totals_view(&o.totals), chart_card(o, state.metric, state.split, state.mode), breakdown::view(&o.by_model, &o.by_folder, state.metric)].spacing(14).into(),
     };
     let content = column![row![text("Session archive").size(18).color(t::text_strong()), iced::widget::Space::new().width(Length::Fill), range_chips(state.range)].align_y(Alignment::Center), body].spacing(12);
     container(crate::views::scrollbar::scrollable(container(content).padding(16)).height(Length::Fill))
@@ -355,9 +366,9 @@ mod tests {
     fn a_stale_generation_is_ignored() {
         let mut s = SessionArchiveState::default();
         s.generation = 2;
-        let _ = s.update(ArchiveMsg::Loaded(1, Ok(Box::new(Overview { totals: Totals::default(), series: Series { weekly: false, keys: vec![], buckets: vec![] }, daily: None, folders: vec![], models: vec![] }))));
+        let _ = s.update(ArchiveMsg::Loaded(1, Ok(Box::new(Overview { totals: Totals::default(), series: Series { weekly: false, keys: vec![], buckets: vec![] }, daily: None, folders: vec![], models: vec![], by_model: vec![], by_folder: vec![] }))));
         assert!(s.overview.is_none());
-        let _ = s.update(ArchiveMsg::Loaded(2, Ok(Box::new(Overview { totals: Totals::default(), series: Series { weekly: false, keys: vec![], buckets: vec![] }, daily: None, folders: vec![], models: vec![] }))));
+        let _ = s.update(ArchiveMsg::Loaded(2, Ok(Box::new(Overview { totals: Totals::default(), series: Series { weekly: false, keys: vec![], buckets: vec![] }, daily: None, folders: vec![], models: vec![], by_model: vec![], by_folder: vec![] }))));
         assert!(s.overview.is_some());
     }
 
@@ -424,5 +435,7 @@ mod tests {
         let o = load_overview(&c, &query, false).unwrap();
         assert_eq!(o.totals.sessions, 1);
         assert!(o.totals.usage.has_unpriced());
+        let sum: u64 = o.by_model.iter().map(|r| r.usage.total_tokens()).sum();
+        assert_eq!(sum, o.totals.usage.total_tokens());
     }
 }
