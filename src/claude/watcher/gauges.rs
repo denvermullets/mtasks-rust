@@ -70,6 +70,8 @@ impl ModelCost {
 
 #[derive(Default)]
 pub(super) struct GaugeState {
+    /// Counts sidechain records (a Subagent's file) instead of the main thread's.
+    sidechain: bool,
     cache: CacheFigures,
     cost: CostTotal,
     /// Model and context total of the last main-thread response.
@@ -84,12 +86,17 @@ pub(super) struct GaugeState {
 }
 
 impl GaugeState {
+    /// For a Subagent's own file: its figures, never the session's.
+    pub fn for_subagent() -> Self {
+        GaugeState { sidechain: true, ..Self::default() }
+    }
+
     /// Folds in the main transcript's new usage records. True if any counted.
     pub fn ingest(&mut self, fed: &Fed) -> bool {
         let mut any = false;
         self.chars.observe(&fed.lines);
         self.meta.apply(&fed.lines);
-        for u in fed.usage.iter().filter(|u| !u.sidechain) {
+        for u in fed.usage.iter().filter(|u| u.sidechain == self.sidechain) {
             any = true;
             self.cache.add(u);
             let record = CostRecord::from(u);

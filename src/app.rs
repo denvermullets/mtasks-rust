@@ -609,6 +609,8 @@ pub enum Message {
     Claude(crate::claude::watcher::Output),
     /// A pinned Claude pane's session row from the Session archive.
     ClaudeArchived(String, Option<Box<crate::db::claude_archive::ClaudeSession>>),
+    /// The reader acted on a Claude pane's Transcript.
+    ClaudeTranscript(crate::views::claude_pane::transcript::Msg),
     /// Any updater input: a task result or a UI action, fed to the machine by
     /// `App::apply_updater_event`.
     Updater(crate::updater::machine::Event),
@@ -1429,10 +1431,14 @@ pub struct App {
     claude_home: Option<String>,
     /// Which session each Claude pane shows (see `claude::pane`).
     claude_panes: crate::claude::pane::ClaudePanes,
+    /// Transcript rows held for the sessions Claude panes show.
+    claude_transcripts: crate::claude::held::Transcripts,
     /// The Terminal state last sent to the watcher; sent again only on change.
     claude_sent_terminals: Vec<crate::claude::watcher::TerminalFg>,
     /// The screen state last sent to the watcher.
     claude_sent_screen: Option<(Vec<String>, bool)>,
+    /// The drilled-in Subagents last sent as `SetSubagentsOnScreen`.
+    claude_sent_subs: Vec<crate::claude::watcher::SubagentRef>,
     /// Where the app runs from; `Disabled` in dev builds (no `.app`).
     install: crate::updater::install::InstallContext,
     /// The updater's I/O. Tasks hold a clone of the Arc.
@@ -4614,8 +4620,10 @@ impl App {
             claude_flush_ack: None,
             claude_home: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()),
             claude_panes: Default::default(),
+            claude_transcripts: Default::default(),
             claude_sent_terminals: Vec::new(),
             claude_sent_screen: None,
+            claude_sent_subs: Vec::new(),
             install,
             update_edge: std::sync::Arc::new(crate::updater::edge::HttpEdge::from_env()),
             restart_exiting: false,
@@ -8703,6 +8711,7 @@ impl App {
             Message::UpdaterTick => return self.updater_background(updater_wiring::Trigger::Tick),
             Message::Claude(output) => return self.claude_output(output),
             Message::ClaudeArchived(id, row) => return self.claude_archived(id, row),
+            Message::ClaudeTranscript(msg) => return self.claude_transcript_msg(msg),
             Message::UpdaterWoke => return self.updater_background(updater_wiring::Trigger::Woke),
             Message::UpdateDmgClicked => return self.update_dmg_clicked(),
             Message::Updater(event) => return self.apply_updater_event(event),

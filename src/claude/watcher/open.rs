@@ -27,6 +27,14 @@ pub struct TranscriptRows {
     pub updated: Vec<Row>,
 }
 
+/// Context, Cache and estimated cost of a Subagent whose own Transcript is
+/// on screen (figures over its own file only, never the session's).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubagentGauges {
+    pub agent_id: String,
+    pub gauges: super::gauges::Gauges,
+}
+
 /// What `subagents/agent-<id>.meta.json` says about a Subagent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubagentInfo {
@@ -88,6 +96,7 @@ struct SubView {
     tail: FileTail,
     builder: RowBuilder,
     sent_first: bool,
+    gauges: GaugeState,
 }
 
 pub(super) struct OpenSession {
@@ -190,7 +199,7 @@ impl OpenSession {
                 events.push(Event::GaugesChanged(g));
             }
         }
-        more |= self.poll_views(shown_subs, &mut events);
+        more |= self.poll_views(shown_subs, window_size, &mut events);
         (events, more)
     }
 
@@ -273,7 +282,7 @@ impl OpenSession {
 
     /// Opens and drops Subagent Transcripts to match the screen; one rows
     /// event per Subagent that has something new.
-    fn poll_views(&mut self, shown: &BTreeSet<String>, events: &mut Vec<Event>) -> bool {
+    fn poll_views(&mut self, shown: &BTreeSet<String>, window_size: Option<u64>, events: &mut Vec<Event>) -> bool {
         self.views.retain(|id, _| shown.contains(id));
         let mut more = false;
         for id in shown {
@@ -282,14 +291,22 @@ impl OpenSession {
                 tail: FileTail::new(sub.path.clone()),
                 builder: RowBuilder::for_subagent(),
                 sent_first: false,
+                gauges: GaugeState::for_subagent(),
             });
             let Some(polled) = view.tail.poll() else { continue };
             more |= polled.more;
             if polled.restarted {
                 view.builder = RowBuilder::for_subagent();
                 view.sent_first = false;
+                view.gauges = GaugeState::for_subagent();
             }
+            let usage_seen = view.gauges.ingest(&polled.fed);
             let delta = view.builder.feed(&polled.fed.lines);
+            if usage_seen {
+                if let Some(g) = view.gauges.changed(&self.session_id, window_size) {
+                    events.push(Event::SubagentGauges(SubagentGauges { agent_id: id.clone(), gauges: g }));
+                }
+            }
             if delta.appended.is_empty() && delta.updated.is_empty() && !polled.restarted {
                 continue;
             }

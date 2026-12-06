@@ -28,7 +28,7 @@ pub use probe::{ProcessProbe, SystemProbe};
 pub use runner::{stream, CommandSender, Output};
 pub use crate::claude::usage::reading::UsageState;
 pub use gauges::{GaugeDetail, Gauges, ModelCost};
-pub use open::{SubagentChange, SubagentInfo, SubagentRef, SubagentsChanged, TranscriptRows};
+pub use open::{SubagentChange, SubagentGauges, SubagentInfo, SubagentRef, SubagentsChanged, TranscriptRows};
 pub use session::Status;
 pub use tail::NewLines;
 pub use terminals::{SessionClass, TabRef, TerminalFg, TerminalPlace, TerminalRef};
@@ -134,6 +134,9 @@ pub enum Event {
     /// Context, Cache hit and estimated cost of a session on screen changed.
     /// Only sent when a figure differs from the last one sent.
     GaugesChanged(Gauges),
+    /// Figures of a Subagent whose own Transcript is on screen
+    /// (`SetSubagentsOnScreen`). Only sent when a figure changed.
+    SubagentGauges(SubagentGauges),
 }
 
 /// What the app tells the watcher.
