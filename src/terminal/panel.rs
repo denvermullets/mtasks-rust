@@ -192,6 +192,7 @@ impl PanelState {
         if let Some(mode) = n.claude {
             state.claude.open = true;
             state.claude.mode = mode;
+            state.visible = true;
         }
         state.tidy_groups(|_| true);
         state
@@ -1198,6 +1199,13 @@ mod tests {
         let p = load(&StoredPanel { visible: true, tree: Some(tree), ..StoredPanel::default() });
         assert_eq!((p.pane_count(), p.slots()), (1, [None; MAX_PANES]));
         assert_eq!((p.claude.open, p.claude.mode), (true, ClaudeMode::Pinned("s".into())));
+    }
+
+    #[test]
+    fn migrating_claude_panes_shows_a_hidden_panel() {
+        let tree = serde_json::json!({"claude": "s"}).to_string();
+        let p = load(&StoredPanel { visible: false, tree: Some(tree), ..StoredPanel::default() });
+        assert!(p.claude.open && p.visible);
     }
 
     #[test]

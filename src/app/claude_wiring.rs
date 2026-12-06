@@ -146,10 +146,9 @@ impl App {
     /// app was closed) loads its card from the Session archive: one read per
     /// id, on a worker thread, never on the UI thread.
     fn claude_load_archived(&mut self) -> Task<super::Message> {
-        let (shown, _) = self.terminals.claude_screen();
-        let pinned: Vec<String> = match shown {
-            Some(crate::terminal::claude_panel::ClaudeMode::Pinned(id)) => vec![id],
-            _ => Vec::new(),
+        let pinned: Option<String> = match self.terminals.claude_screen() {
+            Some(crate::terminal::claude_panel::ClaudeMode::Pinned(id)) => Some(id),
+            _ => None,
         };
         // An ended pinned session whose file Claude Code swept shows "no
         // longer kept" instead of an empty Transcript: one look per session.
@@ -174,7 +173,7 @@ impl App {
                 |(id, gone)| super::Message::ClaudeFileGone(id, gone),
             )
         });
-        let wanted = self.claude_panes.archive_wanted(pinned.iter().map(String::as_str));
+        let wanted = self.claude_panes.archive_wanted(pinned.as_deref());
         Task::batch(checks.chain(wanted.into_iter().map(|id| {
             Task::perform(
                 async move {
@@ -214,9 +213,9 @@ impl App {
     /// is visible (`claude_screen`).
     pub(super) fn claude_sync_screen(&mut self) {
         use crate::terminal::claude_panel::ClaudeMode;
-        let (shown, any) = self.terminals.claude_screen();
-        let mut sessions: Vec<String> = Vec::new();
-        sessions.extend(match shown {
+        let shown = self.terminals.claude_screen();
+        let any = shown.is_some();
+        let session: Option<String> = match shown {
             Some(ClaudeMode::Pinned(id)) => Some(id),
             Some(ClaudeMode::Following) => {
                 self.active_tab_id().and_then(|tab| match self.claude_panes.following(tab.uuid()) {
@@ -225,9 +224,8 @@ impl App {
                 })
             }
             None => None,
-        });
-        sessions.sort();
-        sessions.dedup();
+        };
+        let mut sessions: Vec<String> = session.into_iter().collect();
         // Rows are held only for the session the panel shows, and the one the
         // Session archive's open Transcript shows.
         let archive_open = self.session_archive.transcript_open().map(str::to_string);
