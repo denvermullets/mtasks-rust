@@ -379,7 +379,8 @@ pub enum Message {
 
     // UI
     CloseModal,
-    ToggleHelp,
+    /// `?`: open or focus the Shortcuts Tab.
+    OpenShortcuts,
     /// A Terminals section row was clicked: go to that Terminal.
     PickTerminal(crate::terminal::TerminalId),
     /// The Terminals section header was clicked: collapse or expand its rows.
@@ -550,6 +551,8 @@ pub enum Message {
 
     // Settings
     OpenSettings,
+    /// Open or focus the Session archive Tab.
+    OpenSessionArchive,
     /// Open the "What's new" modal (the bundled changelog).
     OpenWhatsNew,
     SettingsBaseUrlChanged(String),
@@ -968,6 +971,10 @@ pub enum View {
     Dashboard(String),
     /// The Settings page: its own Tab (`TabKey::Settings`), not team-scoped.
     Settings,
+    /// The Session archive: its own Tab (`TabKey::SessionArchive`), not team-scoped.
+    SessionArchive,
+    /// The Shortcuts page: its own Tab (`TabKey::Shortcuts`), not team-scoped.
+    Shortcuts,
     /// One issue's dependency map (JRST-442): the Dependencies or Hierarchy
     /// tab, `depth` levels of blockers each way. Opened from the issue
     /// detail, and parked per Tab like `IssueDetail`.
@@ -1345,9 +1352,10 @@ pub struct App {
     search_view: View,
     project_form: Option<projects_view::ProjectFormState>,
     settings_form: Option<settings::SettingsFormState>,
+    /// The Session archive Tab's state (a placeholder until its tickets land).
+    session_archive: crate::views::session_archive::SessionArchiveState,
     label_form: Option<labels_view::LabelFormState>,
     csv_import: Option<csv_import::CsvImportState>,
-    show_help: bool,
     /// The inline Properties card (issue and project pages) shows its "More"
     /// fields. Session-only.
     more_properties: bool,
@@ -1443,6 +1451,11 @@ impl App {
             PaletteNav::SplitTerminal => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::Split))
             }
+            PaletteNav::ShowClaudePane { enabled } => {
+                if enabled {
+                    return self.update(Message::Terminal(crate::terminal::TerminalMessage::ShowClaudePane));
+                }
+            }
             PaletteNav::UnsplitTerminal => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::Unsplit))
             }
@@ -1462,6 +1475,8 @@ impl App {
             PaletteNav::Tab(i) => return self.update(Message::Tab(TabMessage::Focus(i))),
             PaletteNav::Terminal { id, .. } => return self.reveal_terminal(id),
             PaletteNav::Settings => return self.update(Message::OpenSettings),
+            PaletteNav::SessionArchive => return self.update(Message::OpenSessionArchive),
+            PaletteNav::Shortcuts => return self.update(Message::OpenShortcuts),
             PaletteNav::WhatsNew => return self.update(Message::OpenWhatsNew),
             PaletteNav::RestartToUpdate => return self.update(Message::RestartNowClicked),
             PaletteNav::ToggleSidebar => return self.update(Message::ToggleSidebar),
@@ -1517,6 +1532,7 @@ impl App {
             terminal_focus: self.terminals.palette_focus(self.panel_scope().as_ref()),
             terminal_panel_showing: self.terminals.panel_showing(self.panel_scope().as_ref()),
             terminal_pane_count: self.terminals.palette_pane_count(self.panel_scope().as_ref()),
+            claude_pane: self.terminals.palette_claude_pane(self.panel_scope().as_ref()),
             other_terminals: self.terminals.palette_terminals(self.panel_scope().as_ref()),
             terminals: self.palette_open_terminals(),
             project_cards_stacked: self.config.project_cards_stacked,
@@ -4473,9 +4489,9 @@ impl App {
             search_view: View::Board,
             project_form: None,
             settings_form: None,
+            session_archive: Default::default(),
             label_form: None,
             csv_import: None,
-            show_help: false,
             more_properties: false,
             pending_sync_count,
             config,
@@ -7794,6 +7810,10 @@ impl App {
                 }
             }
             Message::PaletteChoose(nav) => {
+                // A listed-but-disabled row keeps the palette open.
+                if nav.is_disabled() {
+                    return Task::none();
+                }
                 self.modal = Modal::None;
                 // A result that opens a page always opens in a new Tab, so the
                 // Tab the palette was opened over (and its Terminals) stays
@@ -7816,9 +7836,7 @@ impl App {
                 self.save_config_change(new_cfg);
             }
 
-            Message::ToggleHelp => {
-                self.show_help = !self.show_help;
-            }
+            Message::OpenShortcuts => return self.open_shortcuts_tab(),
 
             Message::ToggleSidebar => {
                 let mut new_cfg = self.config.clone();
@@ -7927,6 +7945,7 @@ impl App {
             }
 
             Message::OpenSettings => return self.open_settings_tab(),
+            Message::OpenSessionArchive => return self.open_session_archive_tab(),
 
             Message::SettingsSectionSelected(section) => {
                 if let Some(ref mut form) = self.settings_form {
@@ -9666,6 +9685,8 @@ impl App {
                     | View::DependencyMap { .. }
                     | View::ProjectDependencyMap { .. }
                     | View::Settings
+                    | View::SessionArchive
+                    | View::Shortcuts
             ),
             search,
             self.search_enabled(),
@@ -9922,6 +9943,8 @@ impl App {
             }
             View::RecurringIssues => crate::views::recurring_issues::view(&self.recurring_rows),
             View::Inbox => crate::views::inbox::view(&self.inbox),
+            View::Shortcuts => crate::views::shortcuts::view(),
+            View::SessionArchive => crate::views::session_archive::view(&self.session_archive),
             View::Settings => match self.settings_form.as_ref() {
                 Some(form) => settings::view(
                     form,
@@ -9981,7 +10004,6 @@ impl App {
             .unwrap_or(false);
         let status = status_bar::view(
             self.pending_sync_count,
-            self.show_help,
             self.config_error.as_deref(),
             self.last_sync_error.as_deref(),
             self.sync_in_progress,
@@ -10494,6 +10516,12 @@ fn breadcrumb(
     if *view == View::Settings {
         return vec![Crumb::plain("Settings")];
     }
+    if *view == View::Shortcuts {
+        return vec![Crumb::plain("Shortcuts")];
+    }
+    if *view == View::SessionArchive {
+        return vec![Crumb::plain("Session archive")];
+    }
     if matches!(view, View::Dashboard(_)) {
         return vec![Crumb::plain("Dashboards")];
     }
@@ -10558,7 +10586,7 @@ fn breadcrumb(
             }
             crumbs.push(Crumb::plain(tab.label()));
         }
-        View::MyIssues | View::Inbox | View::Dashboard(_) | View::Settings => {}
+        View::MyIssues | View::Inbox | View::Dashboard(_) | View::Settings | View::SessionArchive | View::Shortcuts => {}
     }
     crumbs
 }
