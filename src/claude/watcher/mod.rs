@@ -12,6 +12,7 @@
 mod cadence;
 mod probe;
 mod runner;
+mod terminals;
 mod session;
 mod transcript_path;
 #[cfg(test)]
@@ -22,6 +23,7 @@ mod tests;
 pub use probe::{ProcessProbe, SystemProbe};
 pub use runner::{stream, CommandSender, Output};
 pub use session::Status;
+pub use terminals::{SessionClass, TabRef, TerminalFg, TerminalPlace, TerminalRef};
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -68,6 +70,20 @@ pub struct LiveSession {
     pub name: Option<String>,
     /// The session's transcript file, once it exists on disk.
     pub transcript: Option<PathBuf>,
+    /// The app Terminal running it, when its foreground pid is this pid.
+    pub terminal: Option<TerminalPlace>,
+}
+
+impl LiveSession {
+    /// This session as seen from the tab `tab`: in one of its Terminals, in
+    /// another tab's Terminal, or outside the app.
+    pub fn class_for(&self, tab: &TabRef) -> SessionClass {
+        match &self.terminal {
+            Some(place) if place.tab == *tab => SessionClass::ThisTab(place.terminal),
+            Some(place) => SessionClass::OtherTab(*place),
+            None => SessionClass::Outside,
+        }
+    }
 }
 
 /// One difference between two scans.
@@ -102,6 +118,11 @@ pub enum Command {
     /// What Claude panes show: the sessions on screen, and whether any
     /// Claude pane is open at all.
     SetScreen { sessions_on_screen: Vec<String>, any_claude_pane: bool },
+    /// Every app Terminal's foreground pid, with the tab it is in (ADR 0004).
+    /// Replaces the previous list; send it whenever a Terminal's foreground,
+    /// tab or focus changes. A changed attribution is reported by the very
+    /// next `tick`.
+    SetTerminals(Vec<TerminalFg>),
 }
 
 pub struct Watcher {
@@ -111,6 +132,8 @@ pub struct Watcher {
     /// Terminal, is the key). A missing file is looked for again each scan.
     transcripts: HashMap<String, PathBuf>,
     screen: cadence::Screen,
+    /// The app's Terminals and their foreground pids, as last sent.
+    terminals: Vec<TerminalFg>,
     /// When the sessions folder was last read, on the caller's clock.
     last_scan: Duration,
     /// When it is next due, on the same clock.
@@ -121,6 +144,7 @@ impl Watcher {
     pub fn new(config: WatcherConfig) -> Self {
         Watcher { config, live: BTreeMap::new(), transcripts: HashMap::new(),
             screen: cadence::Screen::default(),
+            terminals: Vec::new(),
             last_scan: Duration::ZERO,
             next_due: Duration::ZERO,
         }
@@ -136,6 +160,14 @@ impl Watcher {
     pub fn command(&mut self, command: Command, now: Duration) {
         let was = self.screen.clone();
         match command {
+            Command::SetTerminals(terminals) => {
+                if terminals != self.terminals {
+                    self.terminals = terminals;
+                    // Reported by the next tick, not 2-60 seconds from now.
+                    self.next_due = now;
+                }
+                return;
+            }
             Command::SetWindowFocus(focused) => self.screen.window_focused = focused,
             Command::SetScreen { sessions_on_screen, any_claude_pane } => {
                 self.screen.sessions_on_screen = sessions_on_screen.into_iter().collect();
@@ -151,6 +183,14 @@ impl Watcher {
         } else {
             self.next_due = self.last_scan + self.screen.sessions_interval();
         }
+    }
+
+    /// The live session in the focused Terminal of tab `tab`, if that
+    /// Terminal is running Claude (as of the last read).
+    pub fn focused_session(&self, tab: &TabRef) -> Option<LiveSession> {
+        let focused = self.terminals.iter().find(|t| t.tab == *tab && t.focused_in_tab)?;
+        let place = TerminalPlace { tab: focused.tab, terminal: focused.terminal };
+        self.live.values().find(|s| s.terminal == Some(place)).cloned()
     }
 
     /// When the next read is due, on the caller's clock.
@@ -211,6 +251,7 @@ impl Watcher {
                     kind: file.kind,
                     name: file.name,
                     transcript,
+                    terminal: terminals::place_of(&self.terminals, pid),
                 },
             );
         }

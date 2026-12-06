@@ -412,3 +412,104 @@ fn repeating_the_same_screen_does_not_move_the_schedule() {
     w.command(Command::SetWindowFocus(true), secs(4));
     assert_eq!(w.next_due(), due);
 }
+
+// Terminals: foreground pid -> session.
+
+fn tab(n: u128) -> TabRef {
+    uuid::Uuid::from_u128(n)
+}
+
+fn term(tab: TabRef, terminal: u64, pid: Option<i32>, focused: bool) -> TerminalFg {
+    TerminalFg { tab, terminal, foreground_pid: pid, focused_in_tab: focused }
+}
+
+fn only_live(w: &Watcher) -> LiveSession {
+    let live = w.live();
+    assert_eq!(live.len(), 1);
+    live[0].clone()
+}
+
+#[test]
+fn a_session_whose_pid_is_a_terminals_foreground_pid_is_attributed_to_it() {
+    let fx = Fixture::new();
+    let mut w = fx.watcher();
+    fx.run_session(11, "sess-a", "idle");
+    w.command(
+        Command::SetTerminals(vec![term(tab(1), 7, Some(11), true), term(tab(2), 8, Some(99), true)]),
+        secs(0),
+    );
+    w.tick(secs(0));
+    let s = only_live(&w);
+    let place = TerminalPlace { tab: tab(1), terminal: 7 };
+    assert_eq!(s.terminal, Some(place));
+    assert_eq!(s.class_for(&tab(1)), SessionClass::ThisTab(7));
+    assert_eq!(s.class_for(&tab(2)), SessionClass::OtherTab(place));
+    assert_eq!(w.focused_session(&tab(1)).map(|s| s.pid), Some(11));
+    assert_eq!(w.focused_session(&tab(2)), None);
+}
+
+#[test]
+fn a_session_with_no_matching_terminal_is_outside_the_app() {
+    let fx = Fixture::new();
+    let mut w = fx.watcher();
+    fx.run_session(11, "sess-a", "idle");
+    w.command(Command::SetTerminals(vec![term(tab(1), 7, Some(50), true), term(tab(1), 8, None, false)]), secs(0));
+    w.tick(secs(0));
+    let s = only_live(&w);
+    assert_eq!(s.terminal, None);
+    assert_eq!(s.class_for(&tab(1)), SessionClass::Outside);
+}
+
+#[test]
+fn only_the_focused_terminal_of_a_tab_is_its_focused_session() {
+    let fx = Fixture::new();
+    let mut w = fx.watcher();
+    fx.run_session(11, "sess-a", "idle");
+    w.command(Command::SetTerminals(vec![term(tab(1), 7, Some(11), false), term(tab(1), 8, Some(50), true)]), secs(0));
+    w.tick(secs(0));
+    assert_eq!(w.focused_session(&tab(1)), None);
+}
+
+#[test]
+fn moving_a_terminal_to_another_tab_reattributes_on_the_next_tick() {
+    let fx = Fixture::new();
+    let mut w = fx.watcher();
+    fx.run_session(11, "sess-a", "idle");
+    w.command(Command::SetTerminals(vec![term(tab(1), 7, Some(11), true)]), secs(0));
+    w.tick(secs(0));
+    // Mid-interval (10s reads): the move is reported by the very next tick.
+    w.command(Command::SetTerminals(vec![term(tab(2), 7, Some(11), true)]), secs(3));
+    match changes(w.tick(secs(3))).as_slice() {
+        [SessionChange::StatusChanged(s)] => {
+            assert_eq!(s.class_for(&tab(2)), SessionClass::ThisTab(7));
+            assert_eq!(s.class_for(&tab(1)), SessionClass::OtherTab(TerminalPlace { tab: tab(2), terminal: 7 }));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn resending_the_same_terminals_costs_nothing() {
+    let fx = Fixture::new();
+    let mut w = fx.watcher();
+    fx.run_session(11, "sess-a", "idle");
+    let terminals = vec![term(tab(1), 7, Some(11), true)];
+    w.command(Command::SetTerminals(terminals.clone()), secs(0));
+    w.tick(secs(0));
+    let due = w.next_due();
+    w.command(Command::SetTerminals(terminals), secs(3));
+    assert_eq!(w.next_due(), due);
+    assert!(w.tick(secs(3)).is_empty());
+}
+
+#[test]
+fn clear_in_a_terminal_keeps_the_terminal_and_changes_the_session() {
+    let fx = Fixture::new();
+    let mut w = fx.watcher();
+    fx.run_session(11, "old-id", "idle");
+    w.command(Command::SetTerminals(vec![term(tab(1), 7, Some(11), true)]), secs(0));
+    w.tick(secs(0));
+    fx.write_session(11, "new-id", "idle", 5000);
+    w.tick(secs(10));
+    assert_eq!(w.focused_session(&tab(1)).map(|s| s.session_id), Some("new-id".to_string()));
+}
