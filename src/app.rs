@@ -610,7 +610,7 @@ pub enum Message {
     /// A pinned Claude panel's session row from the Session archive.
     ClaudeArchived(String, Option<Box<crate::db::claude_archive::ClaudeSession>>),
     /// Whether Claude Code still keeps an ended session's transcript file
-    /// (true = gone), for a pinned pane.
+    /// (true = gone), for a pinned panel.
     ClaudeFileGone(String, bool),
     /// The Usage bar's one-shot wakeup (generation it was scheduled under).
     ClaudeUsageWake(u64),
@@ -1432,7 +1432,6 @@ pub struct App {
     claude_backfill: Option<crate::claude::watcher::BackfillProgress>,
     /// Set at Clean quit: the watcher marks it when the Session archive is written.
     claude_flush_ack: Option<crate::claude::watcher::FlushAck>,
-    /// The user's home folder, for writing paths with `~` in the Claude panel.
     /// The user's home folder, for showing paths as `~/...` (not Claude's home).
     user_home: Option<String>,
     /// Where Claude Code's files are; the one injected source for the watcher,

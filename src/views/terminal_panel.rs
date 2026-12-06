@@ -555,8 +555,7 @@ pub struct PanelView<'a> {
     pub items: Vec<StripItem>,
     /// Whether the menu's "Show Claude panel" row is offered.
     pub claude_panel: crate::palette_results::ClaudePanelCommand,
-    /// The Claude panel's content, while it is open. For now it draws over
-    /// the panes' right edge; the full-height column is JRST-748.
+    /// The Claude panel's content, while it is open.
     pub claude_view: Option<crate::views::claude_pane::ClaudePaneView>,
     /// The Claude panel's width.
     pub claude_width: f32,
@@ -1328,9 +1327,6 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
     // are dividers that a drag moves (`SplitDragStart`).
     let grid = tree_view(&p.tree.root, &mut Vec::new(), p.dock, &mut p.slots.into_iter());
     let grid = column![].width(Length::Fill).height(Length::Fill).push(menu).push(grid);
-    // The Claude panel draws over the panes' right edge for now, so the
-    // Terminals' sizes (and their PTYs) are untouched. JRST-748 gives it a
-    // column of its own.
     // The Claude panel is a full-height column right of the strip and Panes.
     // With no Terminal in the Tab it is all the panel shows, under the strip.
     let claude_width = p.claude_width;

@@ -922,8 +922,7 @@ impl TerminalState {
                 }
                 self.panel.claude.open();
                 self.panel.visible = true;
-                self.focused = true;
-                self.claude_focused = false;
+                self.focus_after_opening_claude(scope);
             }
             TerminalMessage::ToggleClaudePanel => {
                 if self.claude_visible() {
@@ -955,7 +954,7 @@ impl TerminalState {
                 self.panel.claude.open_pinned(&session_id);
                 self.claude_picker = false;
                 self.panel.visible = true;
-                self.focused = true;
+                self.focus_after_opening_claude(scope);
             }
             TerminalMessage::ToggleClaudePicker => {
                 self.claude_picker = !self.claude_picker;
@@ -1263,6 +1262,15 @@ impl TerminalState {
         self.claude_focused && !self.focused && self.claude_visible()
     }
 
+    /// Opening the Claude panel: with a Terminal in the Tab the keyboard goes
+    /// to it; with none there is nothing to focus, so the panel takes focus
+    /// (Cmd+W then closes the panel, not the Tab).
+    fn focus_after_opening_claude(&mut self, scope: Option<&Scope>) {
+        let has_terminal = scope.is_some_and(|s| !self.strip(s).is_empty());
+        self.focused = has_terminal;
+        self.claude_focused = !has_terminal;
+    }
+
     fn claude_visible(&self) -> bool {
         self.panel.visible && self.panel.claude.open
     }
@@ -1402,9 +1410,8 @@ impl TerminalState {
     }
 
     /// What the active Tab's Claude panel shows now (`None` while it is
-    /// closed or the Terminal panel it draws in is hidden), and whether it is
-    /// showing.
-    pub fn claude_screen(&self) -> (Option<super::claude_panel::ClaudeMode>, bool) {
+    /// closed or the Terminal panel it draws in is hidden).
+    pub fn claude_screen(&self) -> Option<super::claude_panel::ClaudeMode> {
         claude_screen_of(self.panel.visible, &self.panel.claude)
     }
 
@@ -3214,6 +3221,27 @@ mod tests {
     }
 
     #[test]
+    fn opening_the_claude_panel_with_no_terminal_gives_it_focus() {
+        for msg in [
+            TerminalMessage::ShowClaudePanel,
+            TerminalMessage::ToggleClaudePanel,
+            TerminalMessage::OpenPinnedClaudePanel("s1".into()),
+        ] {
+            let mut t = TerminalState::new();
+            let _ = t.update(msg.clone(), Some(&a()));
+            assert!(t.claude_has_focus(), "{msg:?}");
+            assert!(!t.focused);
+        }
+    }
+
+    #[test]
+    fn opening_the_claude_panel_with_a_terminal_keeps_focus_on_it() {
+        let mut t = single_k1();
+        let _ = t.update(TerminalMessage::ShowClaudePanel, Some(&a()));
+        assert!(t.focused && !t.claude_has_focus());
+    }
+
+    #[test]
     fn show_claude_panel_at_four_panes_still_opens() {
         let mut t = grid_of_four();
         let before = t.panel.tree.clone();
@@ -3656,14 +3684,12 @@ mod tests {
 
 
 /// What the Claude panel shows (none while it is closed or the Terminal panel
-/// it draws in is hidden) and whether it is showing.
+/// it draws in is hidden).
 fn claude_screen_of(
     panel_visible: bool,
     claude: &super::claude_panel::ClaudePanel,
-) -> (Option<super::claude_panel::ClaudeMode>, bool) {
-    let shown = (panel_visible && claude.open).then(|| claude.mode.clone());
-    let any = shown.is_some();
-    (shown, any)
+) -> Option<super::claude_panel::ClaudeMode> {
+    (panel_visible && claude.open).then(|| claude.mode.clone())
 }
 
 #[cfg(test)]
@@ -3678,12 +3704,12 @@ mod claude_screen_tests {
     #[test]
     fn the_watcher_is_told_the_session_only_while_the_panel_is_open_and_visible() {
         let pinned = ClaudeMode::Pinned("s".into());
-        assert_eq!(claude_screen_of(true, &open(pinned.clone())), (Some(pinned.clone()), true));
-        assert_eq!(claude_screen_of(true, &open(ClaudeMode::Following)), (Some(ClaudeMode::Following), true));
+        assert_eq!(claude_screen_of(true, &open(pinned.clone())), Some(pinned.clone()));
+        assert_eq!(claude_screen_of(true, &open(ClaudeMode::Following)), Some(ClaudeMode::Following));
         // Hidden Terminal panel: nothing on screen.
-        assert_eq!(claude_screen_of(false, &open(pinned.clone())), (None, false));
+        assert_eq!(claude_screen_of(false, &open(pinned.clone())), None);
         // Closed Claude panel: nothing on screen, whatever it was pinned to.
         let closed = ClaudePanel { open: false, mode: pinned, width: None };
-        assert_eq!(claude_screen_of(true, &closed), (None, false));
+        assert_eq!(claude_screen_of(true, &closed), None);
     }
 }
