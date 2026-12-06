@@ -23,6 +23,8 @@ mod tests_backfill;
 #[cfg(test)]
 mod tests_end;
 #[cfg(test)]
+mod tests_reimport;
+#[cfg(test)]
 mod tests_scan;
 
 use std::collections::{HashMap, VecDeque};
@@ -38,7 +40,7 @@ use crate::claude::transcript::meta::SessionMeta;
 use crate::claude::transcript::reader::{complete_len, timestamp_of, TranscriptReader};
 use crate::claude::transcript::subagent::read_meta_file;
 use crate::claude::watcher::LiveSession;
-use crate::db::claude_archive::{self as db, ClaudeSession, ClaudeSubagent, Flush, ImportCursor, TokenBucket};
+use crate::db::claude_archive::{self as db, ClaudeSession, ClaudeSubagent, Flush, ImportCursor, Reset, TokenBucket};
 use crate::db::TS_FORMAT;
 use source::{Source, ThreadKey, HASH_BYTES};
 
@@ -115,16 +117,18 @@ struct Pending {
     cursors: HashMap<String, ImportCursor>,
     sessions: HashMap<String, ClaudeSession>,
     subagents: HashMap<(String, String), ClaudeSubagent>,
+    /// Threads being re-imported: their stored buckets and cursors go first.
+    resets: Vec<Reset>,
 }
 
 impl Pending {
     fn is_empty(&self) -> bool {
-        self.buckets.is_empty() && self.cursors.is_empty() && self.sessions.is_empty() && self.subagents.is_empty()
+        self.resets.is_empty() && self.buckets.is_empty() && self.cursors.is_empty() && self.sessions.is_empty() && self.subagents.is_empty()
     }
 
     fn to_flush(&self) -> Flush {
         Flush {
-            resets: Vec::new(),
+            resets: self.resets.clone(),
             sessions: self.sessions.values().cloned().collect(),
             subagents: self.subagents.values().cloned().collect(),
             buckets: self.buckets.values().cloned().collect(),
@@ -151,6 +155,9 @@ pub struct Importer {
     open: Opener,
     conn: Option<Connection>,
     files: HashMap<PathBuf, FileState>,
+    /// The files with a cursor, by thread (no directory listing needed to
+    /// find a file's siblings).
+    index: HashMap<ThreadKey, Vec<PathBuf>>,
     cursors_loaded: bool,
     threads: HashMap<ThreadKey, Thread>,
     pending: Pending,
@@ -191,6 +198,7 @@ impl Importer {
             open,
             conn: None,
             files: HashMap::new(),
+            index: HashMap::new(),
             cursors_loaded: false,
             threads: HashMap::new(),
             pending: Pending::default(),
@@ -422,6 +430,9 @@ impl Importer {
         let Some(conn) = self.conn() else { return false };
         let Ok(all) = db::all_cursors(conn) else { return false };
         for c in all {
+            if let Some(src) = source::classify(&self.projects, Path::new(&c.path)) {
+                self.index.entry(src.thread()).or_default().push(PathBuf::from(&c.path));
+            }
             self.files.entry(PathBuf::from(&c.path)).or_insert(FileState {
                 offset: c.byte_offset.max(0) as u64,
                 size: c.size.max(0) as u64,
@@ -439,7 +450,7 @@ impl Importer {
     fn thread(&mut self, src: &Source) -> &mut Thread {
         let key = src.thread();
         if !self.threads.contains_key(&key) {
-            let stored = source::thread_files(src).iter().any(|f| self.files.contains_key(f));
+            let stored = self.index.contains_key(&key);
             let (mut started, mut base) = (None, 0);
             if stored {
                 if let Some(conn) = self.conn() {
@@ -491,6 +502,15 @@ impl Importer {
             self.files.entry(path.to_path_buf()).and_modify(|s| s.mtime = mtime);
             return Step::Done;
         }
+        if !state.hash.is_empty() && self.rewritten(path, &state, len) {
+            // Shrunk, or its first 4 KB changed: everything counted from this
+            // thread's files is dropped and read again from the start.
+            self.reset_thread(&src, pending);
+            for file in source::thread_files(&src) {
+                while self.import_file(&file, pending, SLICE, live_ids) == Step::More {}
+            }
+            return Step::Done;
+        }
         let start = state.offset;
         let remaining = len.saturating_sub(start);
         let mut want = budget.clamp(MIN_SLICE, SLICE).min(remaining).max(1);
@@ -508,7 +528,22 @@ impl Importer {
         let ended = !live_ids.contains(&src.session_id);
 
         if !state.seeded && start > 0 {
-            self.seed(&src, path, start);
+            self.seed(&src, path, start, false);
+        }
+        if start == 0 && !self.threads.contains_key(&src.thread()) {
+            // A new file of a thread an earlier run imported: learn the
+            // responses its siblings already counted, so they are not counted twice.
+            let siblings: Vec<(PathBuf, u64)> = self
+                .index
+                .get(&src.thread())
+                .into_iter()
+                .flatten()
+                .filter(|p| p.as_path() != path)
+                .filter_map(|p| self.files.get(p).filter(|s| !s.seeded).map(|s| (p.clone(), s.offset)))
+                .collect();
+            for (sibling, offset) in siblings {
+                self.seed(&src, &sibling, offset, true);
+            }
         }
         let need_prompt = src.agent_id.is_none() && start < PROMPT_SEARCH;
         let thread = self.thread(&src);
@@ -573,7 +608,9 @@ impl Importer {
                 prefix_hash: new_state.hash.clone(),
             },
         );
-        self.files.insert(path.to_path_buf(), new_state);
+        if self.files.insert(path.to_path_buf(), new_state).is_none() {
+            self.index.entry(src.thread()).or_default().push(path.to_path_buf());
+        }
         if read_to < len { Step::More } else { Step::Done }
     }
 
@@ -650,10 +687,67 @@ impl Importer {
         self.flush_pending();
     }
 
+    /// Whether a file whose cursor says `state` is no longer the same file:
+    /// it is shorter, or its first (up to) 4 KB hash differently.
+    fn rewritten(&mut self, path: &Path, state: &FileState, len: u64) -> bool {
+        if len < state.size {
+            return true;
+        }
+        self.stats.files_opened += 1;
+        let want = state.size.min(HASH_BYTES);
+        match source::read_head(path, want) {
+            Ok(head) => head.len() as u64 != want || source::hash(&head) != state.hash,
+            Err(_) => false,
+        }
+    }
+
+    /// Forgets everything imported from one thread's files: pending data,
+    /// read state, and (at the next flush) stored buckets and cursors.
+    fn reset_thread(&mut self, src: &Source, pending: &mut Pending) {
+        let key = src.thread();
+        let mut paths: Vec<PathBuf> = self.index.remove(&key).unwrap_or_default();
+        paths.extend(source::thread_files(src));
+        paths.sort();
+        paths.dedup();
+        let agent = key.1.clone().unwrap_or_default();
+        pending.buckets.retain(|k, _| !(k.0 == key.0 && k.1 == agent));
+        for p in &paths {
+            pending.cursors.remove(p.to_string_lossy().as_ref());
+            self.files.remove(p);
+        }
+        self.threads.remove(&key);
+        pending.resets.push(Reset {
+            session_id: key.0.clone(),
+            agent_id: key.1.clone(),
+            cursor_paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
+        });
+    }
+
+    /// The parser got better: forgets what was imported from every file that
+    /// still exists so the next scan reads them again from the start. A
+    /// session whose files were swept keeps what was extracted earlier.
+    pub fn reimport_existing(&mut self) {
+        if !self.ensure_loaded() {
+            return;
+        }
+        let mut pending = Pending::default();
+        let mut seen = std::collections::HashSet::new();
+        for path in source::walk(&self.projects) {
+            if let Some(src) = source::classify(&self.projects, &path) {
+                if seen.insert(src.thread()) {
+                    self.reset_thread(&src, &mut pending);
+                }
+            }
+        }
+        if self.flush(&mut pending) {
+            self.scan_due = Duration::ZERO;
+        }
+    }
+
     /// Re-learns the `message.id`s just before `offset`, so a response whose
     /// lines straddle the cursor is not counted twice after a restart.
-    fn seed(&mut self, src: &Source, path: &Path, offset: u64) {
-        let from = offset.saturating_sub(SEED_TAIL);
+    fn seed(&mut self, src: &Source, path: &Path, offset: u64, whole: bool) {
+        let from = if whole { 0 } else { offset.saturating_sub(SEED_TAIL) };
         let Ok(mut tail) = source::read_range(path, from, offset - from) else { return };
         if from > 0 {
             let skip = tail.iter().position(|b| *b == b'\n').map_or(tail.len(), |i| i + 1);

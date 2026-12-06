@@ -98,6 +98,19 @@ fn live_session_events_come_in_the_same_tick_as_backfill_and_are_not_held_back()
 }
 
 #[test]
+fn a_truncated_and_rewritten_transcript_is_reimported_without_double_counting() {
+    let fx = Fixture::new();
+    let main = transcript(&fx, "outside");
+    append(&main, &[msg("m1", "2026-12-01T10:00:00Z", 10, 1), msg("m2", "2026-12-01T10:10:00Z", 20, 1)]);
+    let mut w = archived_watcher(&fx);
+    w.tick(secs(0));
+    archive::fixture::write(&main, &[msg("m1", "2026-12-01T10:00:00Z", 10, 1)]);
+    w.tick(secs(301));
+    let b = db::list_buckets(&conn(&fx), "outside").unwrap();
+    assert_eq!((b.len(), b[0].input_tokens, b[0].requests), (1, 10, 1));
+}
+
+#[test]
 fn flush_now_writes_pending_buckets_and_acknowledges() {
     let fx = Fixture::new();
     fx.run_session(10, "sess-c", "busy");

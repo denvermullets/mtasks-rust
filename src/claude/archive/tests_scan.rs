@@ -51,12 +51,14 @@ fn appending_imports_only_the_new_lines() {
     fixture_session(&env, "old");
     let mut imp = env.importer();
     imp.tick(secs(0));
+    let first_bytes = imp.stats().bytes_read;
     append(&env.main_path("old"), &[msg("m9", T2, 100, 1)]);
     imp.tick(SCAN_EVERY);
     let buckets = db::list_buckets(&env.conn(), "old").unwrap();
     let hour = buckets.iter().find(|b| b.agent_id.is_none() && b.hour == "2026-12-01T11:00:00Z").unwrap();
     assert_eq!((hour.input_tokens, hour.requests), (130, 2), "m3 once, m9 once");
-    assert_eq!(imp.stats().files_opened, 2 + 1, "main + subagent at first, then only the appended file");
+    let line = msg("m9", T2, 100, 1).len() as u64 + 1;
+    assert_eq!(imp.stats().bytes_read - first_bytes, line, "only the appended line was read");
 }
 
 #[test]
