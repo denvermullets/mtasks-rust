@@ -137,14 +137,21 @@ fn subagent_line<'a>(l: &SubagentLine) -> Element<'a, Message> {
     .into()
 }
 
+/// Shown when the archive has no rows for the session: a live one is
+/// archived about every five minutes, and when it ends.
+pub fn not_archived_text() -> &'static str {
+    "This session isn't in the archive yet. A running session is added about every 5 minutes, and when it ends."
+}
+
 /// The detail page body (without the scroll wrapper).
-pub fn view<'a>(session_id: &'a str, data: Option<&'a SessionDetail>, error: Option<&'a str>) -> Element<'a, Message> {
+pub fn view<'a>(session_id: &'a str, data: Option<&'a SessionDetail>, error: Option<&'a str>, loaded: bool) -> Element<'a, Message> {
     let back = button(text("\u{2190} Session archive").size(12).color(t::text_secondary()))
         .padding([2, 6])
         .on_press(Message::Archive(ArchiveMsg::CloseDetail))
         .style(ui::plain);
     let body: Element<'a, Message> = match (data, error) {
         (_, Some(e)) => text(format!("Couldn't read this session: {e}")).size(12).color(t::text_muted()).into(),
+        (None, None) if loaded => text(not_archived_text()).size(12).color(t::text_muted()).into(),
         (None, None) => text("Loading\u{2026}").size(12).color(t::text_muted()).into(),
         (Some(d), None) => {
             let s = &d.session;
@@ -193,6 +200,11 @@ pub fn view<'a>(session_id: &'a str, data: Option<&'a SessionDetail>, error: Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_not_archived_state_says_so() {
+        assert!(not_archived_text().contains("isn't in the archive yet"));
+    }
 
     #[test]
     fn span_shows_what_is_known() {
