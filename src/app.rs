@@ -605,6 +605,8 @@ pub enum Message {
     UpdaterWoke,
     /// The Claude watcher's channel: its command sender, then its events.
     Claude(crate::claude::watcher::Output),
+    /// A pinned Claude pane's session row from the Session archive.
+    ClaudeArchived(String, Option<Box<crate::db::claude_archive::ClaudeSession>>),
     /// Any updater input: a task result or a UI action, fed to the machine by
     /// `App::apply_updater_event`.
     Updater(crate::updater::machine::Event),
@@ -6106,9 +6108,7 @@ impl App {
                         | crate::terminal::TerminalMessage::Key(..)
                 );
                 let task = self.terminals.update(m, scope.as_ref());
-                if can_change_claude {
-                    self.claude_sync();
-                }
+                let archived = if can_change_claude { self.claude_sync() } else { Task::none() };
                 // A finished move of the panel stores its Dock, and only that.
                 if let Some(dock) = self.terminals.take_dock_to_save() {
                     let mut new_cfg = self.config.clone();
@@ -6116,7 +6116,7 @@ impl App {
                     self.save_config_change(new_cfg);
                 }
                 self.post_terminal_alerts();
-                return task;
+                return Task::batch([task, archived]);
             }
 
             Message::SelectTeamView(team_id, view) => {
@@ -8696,6 +8696,7 @@ impl App {
             Message::UpdateAutoCheckToggled(on) => return self.update_auto_check_toggled(on),
             Message::UpdaterTick => return self.updater_background(updater_wiring::Trigger::Tick),
             Message::Claude(output) => return self.claude_output(output),
+            Message::ClaudeArchived(id, row) => return self.claude_archived(id, row),
             Message::UpdaterWoke => return self.updater_background(updater_wiring::Trigger::Woke),
             Message::UpdateDmgClicked => return self.update_dmg_clicked(),
             Message::Updater(event) => return self.apply_updater_event(event),

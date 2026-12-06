@@ -851,7 +851,7 @@ impl App {
         self.view = view;
         // A Tab never shown has the default hidden panel.
         self.terminals.restore_panel(&panel.unwrap_or_default());
-        self.claude_sync();
+        let archived = self.claude_sync();
         self.reload_data();
         if self.view == View::Inbox {
             self.reload_inbox();
@@ -881,7 +881,7 @@ impl App {
             Some(Page::SavedView(id)) => self.update_inner(Message::OpenSavedView(id)),
             _ => Task::none(),
         };
-        Task::batch([self.restore_scroll(), opened])
+        Task::batch([self.restore_scroll(), opened, archived])
     }
 
     /// Accordion the sidebar onto the active Tab's team: only that team's
