@@ -35,10 +35,82 @@ pub fn view<'a>(h: &SessionHeader) -> Element<'a, Message> {
     col.into()
 }
 
-/// The open gauge's detail. Filled in by JRST-736 (Context), JRST-737 (Cache)
-/// and JRST-738 (Cost); empty until then.
-fn detail<'a>(_kind: GaugeKind, _panel: &GaugePanel) -> Element<'a, Message> {
-    Space::new().width(Length::Fill).height(0).into()
+/// The open gauge's detail. Context is JRST-736; Cache (JRST-737) and Cost
+/// (JRST-738) are empty until their tickets land.
+fn detail<'a>(kind: GaugeKind, panel: &GaugePanel) -> Element<'a, Message> {
+    match (kind, panel.figures.as_ref()) {
+        (GaugeKind::Context, Some(g)) => context_detail(g),
+        (GaugeKind::Context, None) => text("No response yet").size(12).color(t::text_muted()).into(),
+        _ => Space::new().width(Length::Fill).height(0).into(),
+    }
+}
+
+fn kv<'a>(k: impl Into<String>, v: impl Into<String>, muted: bool) -> Element<'a, Message> {
+    let color = if muted { t::text_muted() } else { t::text_primary() };
+    row![
+        container(text(k.into()).size(12).color(t::text_secondary())).width(Length::Fill),
+        text(v.into()).size(12).font(fonts::code()).color(color),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn section_label<'a>(s: &'static str) -> Element<'a, Message> {
+    container(text(s.to_uppercase()).size(10).color(t::text_faint())).padding([6, 0]).into()
+}
+
+/// Used / Buffer / Free (exact), the estimated categories, the compactions.
+fn context_detail<'a>(g: &Gauges) -> Element<'a, Message> {
+    let mut col = column![].spacing(3);
+    match g.context {
+        Some(c) => {
+            col = col
+                .push(kv("Used", tokens_text(c.used), false))
+                .push(kv("Autocompact buffer", tokens_text(c.buffer), false))
+                .push(kv("Free", tokens_text(c.free), false))
+                .push(kv("Window", tokens_text(c.window), false));
+        }
+        None => col = col.push(text("No response yet").size(12).color(t::text_muted())),
+    }
+    if let Some(est) = &g.detail.estimate {
+        col = col.push(section_label("Breakdown (estimate)"));
+        for c in &est.categories {
+            col = col.push(kv(c.category.label(), format!("~{}", tokens_text(c.tokens)), true));
+        }
+    }
+    col = col.push(section_label("Compactions"));
+    if g.detail.compactions.is_empty() {
+        col = col.push(text("None").size(12).color(t::text_muted()));
+    }
+    for c in &g.detail.compactions {
+        col = col.push(kv(compaction_when(c.time), compaction_tokens(c.before, c.after), false));
+    }
+    col.into()
+}
+
+fn compaction_when(time: Option<chrono::DateTime<chrono::Utc>>) -> String {
+    match time {
+        Some(t) => format!("Compacted {}", t.with_timezone(&chrono::Local).format("%H:%M")),
+        None => "Compacted".into(),
+    }
+}
+
+/// "171.2k \u{2192} 22.6k"; "?" for a missing side.
+pub fn compaction_tokens(before: Option<u64>, after: Option<u64>) -> String {
+    let side = |n: Option<u64>| n.map_or_else(|| "?".to_string(), tokens_text);
+    format!("{} \u{2192} {}", side(before), side(after))
+}
+
+/// Token counts as the prototype shows them: "812", "128.4k", "4.10M".
+pub fn tokens_text(n: u64) -> String {
+    if n < 1_000 {
+        n.to_string()
+    } else if n < 1_000_000 {
+        format!("{:.1}k", n as f64 / 1e3)
+    } else {
+        format!("{:.2}M", n as f64 / 1e6)
+    }
 }
 
 fn detail_card<'a>(body: Element<'a, Message>) -> Element<'a, Message> {
@@ -176,6 +248,7 @@ mod tests {
             cost_usd: cost,
             cost_estimate: true,
             unpriced_turns: u64::from(cost.is_none()),
+            detail: Default::default(),
         }
     }
 
@@ -185,6 +258,14 @@ mod tests {
         assert_eq!(cache_text(Some(&g)), "94%");
         assert_eq!(cost_text(Some(&g)), "~$3.42");
         assert!(context_text(Some(&g)).ends_with('%'));
+    }
+
+    #[test]
+    fn token_counts_read_compactly() {
+        assert_eq!(tokens_text(812), "812");
+        assert_eq!(tokens_text(128_400), "128.4k");
+        assert_eq!(tokens_text(4_100_000), "4.10M");
+        assert_eq!(compaction_tokens(Some(171_200), None), "171.2k \u{2192} ?");
     }
 
     #[test]

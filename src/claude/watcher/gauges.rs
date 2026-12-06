@@ -4,8 +4,12 @@
 
 use crate::claude::figures::cache::CacheFigures;
 use crate::claude::figures::context::{context_window, figures_for, ContextFigures};
+use crate::claude::figures::estimate::{
+    compaction_events, context_estimate, CompactionEvent, ContextEstimate, PrefixChars,
+};
 use crate::claude::price::cost::{message_cost, CostTotal, UsageRecord as CostRecord};
-use crate::claude::transcript::reader::Fed;
+use crate::claude::transcript::reader::{Fed, UsageRecord};
+use crate::claude::transcript::SessionMeta;
 
 /// The figures the Claude pane's gauge strip shows.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,6 +26,18 @@ pub struct Gauges {
     pub cost_estimate: bool,
     /// Messages whose model has no price.
     pub unpriced_turns: u64,
+    /// What the open gauge details need beyond the strip's figures.
+    pub detail: GaugeDetail,
+}
+
+/// Figures only the gauge details show. Sent with the gauges (and only when
+/// something changed), so the view never reads a transcript itself.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GaugeDetail {
+    /// Estimated Context categories; `None` until the main thread responded.
+    pub estimate: Option<ContextEstimate>,
+    /// Compactions in file order.
+    pub compactions: Vec<CompactionEvent>,
 }
 
 #[derive(Default)]
@@ -30,6 +46,10 @@ pub(super) struct GaugeState {
     cost: CostTotal,
     /// Model and context total of the last main-thread response.
     last: Option<(String, u64)>,
+    /// First and last main-thread responses: all `context_estimate` reads.
+    first_last: Vec<UsageRecord>,
+    chars: PrefixChars,
+    meta: SessionMeta,
     emitted: Option<Gauges>,
 }
 
@@ -37,11 +57,15 @@ impl GaugeState {
     /// Folds in the main transcript's new usage records. True if any counted.
     pub fn ingest(&mut self, fed: &Fed) -> bool {
         let mut any = false;
+        self.chars.observe(&fed.lines);
+        self.meta.apply(&fed.lines);
         for u in fed.usage.iter().filter(|u| !u.sidechain) {
             any = true;
             self.cache.add(u);
             self.cost.add(message_cost(&CostRecord::from(u)));
             self.last = Some((u.model.clone(), u.context_total()));
+            self.first_last.truncate(1);
+            self.first_last.push(u.clone());
         }
         any
     }
@@ -56,6 +80,10 @@ impl GaugeState {
             cost_usd: (self.cost.unpriced_turns == 0).then_some(self.cost.usd),
             cost_estimate: self.cost.estimate,
             unpriced_turns: self.cost.unpriced_turns,
+            detail: GaugeDetail {
+                estimate: context_estimate(&self.first_last, &self.chars),
+                compactions: compaction_events(&self.meta),
+            },
         };
         if self.emitted.as_ref() == Some(&gauges) {
             return None;

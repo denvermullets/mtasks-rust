@@ -98,3 +98,23 @@ fn subagent_tokens_never_reach_the_parents_figures() {
     assert!(gauges(&w.tick(at(2))).is_empty());
     assert_eq!(first.context.unwrap().used, 100);
 }
+
+#[test]
+fn the_detail_carries_the_estimate_and_compactions() {
+    let fx = Fixture::new();
+    fx.run_session(11, "sess-a", "idle");
+    let file = fx.transcript("sess-a");
+    let compact = "{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"timestamp\":\"2026-12-01T10:00:03Z\",\"compactMetadata\":{\"trigger\":\"auto\",\"preTokens\":9000,\"postTokens\":1500}}\n";
+    fx.append(&file, &(assistant("m1", "2026-12-01T10:00:02Z", 100, 50, 1000, 3000) + "\n" + compact));
+    fx.append(&file, &(assistant("m2", "2026-12-01T10:00:09Z", 10, 20, 0, 6000) + "\n"));
+    let mut w = fx.watcher();
+    fx.show(&mut w, &["sess-a"], at(0));
+    let events = w.tick(at(0));
+    let g = gauges(&events)[0].clone();
+    let est = g.detail.estimate.expect("estimate");
+    assert_eq!(est.total, 6010);
+    assert_eq!(est.fixed_prefix, 4100);
+    assert_eq!(est.messages, 1910);
+    assert_eq!(g.detail.compactions.len(), 1);
+    assert_eq!((g.detail.compactions[0].before, g.detail.compactions[0].after), (Some(9000), Some(1500)));
+}
