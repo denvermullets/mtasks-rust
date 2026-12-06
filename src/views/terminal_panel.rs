@@ -553,6 +553,10 @@ pub struct PanelView<'a> {
     pub slots: Vec<PaneView<'a>>,
     /// The team's Terminals, in strip order.
     pub items: Vec<StripItem>,
+    /// Whether the menu's "Show Claude pane" row can act.
+    pub claude_pane: crate::palette_results::ClaudePaneCommand,
+    /// The Claude panes' strip buttons, in tree order, after the Terminals.
+    pub claude_items: Vec<ClaudeStripItem>,
     /// A line for the strip, such as an exited notice or a spawn error.
     pub note: Option<String>,
     /// The strip's starting folder and whose it is ("Project folder: api"),
@@ -573,8 +577,10 @@ pub struct PanelView<'a> {
 /// One pane of the panel.
 pub struct PaneView<'a> {
     pub slot: usize,
-    /// The canvas to draw, or `None` for an empty pane.
+    /// The canvas to draw, or `None` for an empty pane or a Claude pane.
     pub pane: Option<&'a Pane>,
+    /// The pane is a Claude pane, which draws `claude_pane::body` instead.
+    pub claude: Option<crate::terminal::pane_tree::ClaudePane>,
     /// Under 20x4 cells: say so instead of drawing.
     pub too_small: bool,
     /// For an empty pane: the team's Terminals no pane shows.
@@ -671,6 +677,18 @@ pub struct StripItem {
     pub editing: Option<String>,
 }
 
+/// One Claude pane in the strip. It is not a Terminal: no dot, no rename, no
+/// drag.
+pub struct ClaudeStripItem {
+    /// The pane's position in tree order.
+    pub slot: usize,
+    pub pinned: bool,
+    /// The session's name, once the pane has one to show.
+    pub session: Option<String>,
+    /// The pane has focus.
+    pub active: bool,
+}
+
 /// An ask-first dialog for closing a busy Terminal or quitting with one.
 pub fn confirm_modal<'a>(
     title: &'a str,
@@ -728,6 +746,37 @@ const RENAME_KEY: &str = "terminal-rename";
 
 pub fn rename_input_id() -> iced::widget::Id {
     crate::undo_input::id(RENAME_KEY)
+}
+
+/// A pin, drawn at the strip button's end when the pane is pinned.
+const ICON_PIN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5l4 4-2 .5-2.5 2.5.5 2.5-1 1-2.5-2.5-3.5 3.5M6.5 4.5l-1 1 5 5"/></svg>"##;
+
+/// A Claude pane's strip button: the Claude mark, "Claude" and the session
+/// name, with a pin glyph when pinned. Clicking it focuses the pane.
+fn claude_strip_button<'a>(item: ClaudeStripItem) -> Element<'a, Message> {
+    let active = item.active;
+    let color = if active { t::text_primary() } else { t::text_secondary() };
+    let mut content = row![
+        crate::views::terminal_mark::mark(crate::terminal_list::ProgramKind::Claude),
+        text("Claude").size(12).color(color),
+    ]
+    .spacing(6)
+    .align_y(iced::Alignment::Center);
+    if let Some(name) = item.session {
+        content = content.push(text(name).size(12).color(t::text_muted()));
+    }
+    if item.pinned {
+        content = content.push(strip_icon_sized(ICON_PIN, t::text_muted(), 12.0));
+    }
+    let chip = container(content).padding([2, 8]).style(move |_theme: &Theme| container::Style {
+        background: active.then(|| iced::Background::Color(t::bg_card_focused())),
+        border: iced::Border { radius: 4.0.into(), ..Default::default() },
+        ..Default::default()
+    });
+    iced::widget::mouse_area(chip)
+        .on_press(Message::Terminal(TerminalMessage::FocusPane(item.slot)))
+        .interaction(mouse::Interaction::Pointer)
+        .into()
 }
 
 fn strip_button<'a>(item: StripItem) -> Element<'a, Message> {
@@ -1158,6 +1207,7 @@ fn git_files<'a>(s: &GitStatus) -> Element<'a, Message> {
 fn pane_body<'a>(pv: PaneView<'a>) -> Element<'a, Message> {
     let slot = pv.slot;
     let inner: Element<'a, Message> = match pv.pane {
+        None if pv.claude.is_some() => crate::views::claude_pane::body(),
         Some(_) if pv.too_small => container(text("Too small").size(12).color(t::text_muted()))
             .center_x(Length::Fill)
             .center_y(Length::Fill)
@@ -1225,6 +1275,18 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
             );
         }
     }
+    for item in p.claude_items {
+        let slot = item.slot;
+        names = names.push(claude_strip_button(item));
+        // Closes only the pane: the Claude session isn't touched and nothing
+        // is asked.
+        names = names.push(
+            button(text("\u{00d7}").size(13))
+                .padding([0, 4])
+                .on_press(Message::Terminal(TerminalMessage::CloseClaudePane(slot)))
+                .style(button::text),
+        );
+    }
     if let Some(note) = p.note {
         names = names.push(text(note).size(12).color(t::text_muted()));
     }
@@ -1275,7 +1337,9 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
         .padding([3, 5])
         .on_press(Message::Terminal(TerminalMessage::ToggleActionsMenu))
         .style(icon_button_style(open));
-    let actions = open.then(|| actions_menu(p.dock, p.tree.pane_count() > 1, p.dir_label, p.dir_blocked, p.can_clear_dir));
+    let actions = open.then(|| {
+        actions_menu(p.dock, p.tree.pane_count() > 1, p.claude_pane, p.dir_label, p.dir_blocked, p.can_clear_dir)
+    });
     strip = strip.push(dropdown(anchor, actions, ACTIONS_MENU_W, Message::Terminal(TerminalMessage::CloseActionsMenu)));
     // Hide the panel, as Cmd+J does. Every Terminal keeps running.
     let hide = button(strip_icon(ICON_CLOSE, t::text_secondary()))
@@ -1430,10 +1494,27 @@ fn menu_row<'a>(label: &'a str, detail: Option<String>, on_press: Option<Message
         .into()
 }
 
+/// The menu's "Show Claude pane" row: disabled at four panes, with the same
+/// hint the split button gives.
+fn claude_menu_row<'a>(claude: crate::palette_results::ClaudePaneCommand) -> Element<'a, Message> {
+    use crate::palette_results::ClaudePaneCommand as C;
+    let on = claude == C::Available;
+    menu_row(
+        "Show Claude pane",
+        Some(if on {
+            "Split the focused pane for a Claude pane".to_string()
+        } else {
+            crate::terminal::pane_tree::DropRefusal::FourPanes.reason().to_string()
+        }),
+        on.then_some(Message::Terminal(TerminalMessage::ShowClaudePane)),
+    )
+}
+
 /// The strip's menu: dock side, the starting folder, and unsplit.
 fn actions_menu<'a>(
     dock: Dock,
     split: bool,
+    claude: crate::palette_results::ClaudePaneCommand,
     dir_label: Option<String>,
     dir_blocked: Option<&'static str>,
     can_clear_dir: bool,
@@ -1467,6 +1548,7 @@ fn actions_menu<'a>(
             Some(Message::Terminal(TerminalMessage::Unsplit)),
         ));
     }
+    items = items.push(claude_menu_row(claude));
     container(items.padding(4))
         .width(Length::Fill)
         .style(|_theme: &Theme| container::Style {

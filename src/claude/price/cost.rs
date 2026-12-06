@@ -1,7 +1,7 @@
 //! Per-message estimated cost at API rates (pure). One call per deduped
 //! usage record (dedupe by `message.id` happens upstream).
 
-use super::{resolve, MatchKind, Rates, Resolution, TIER_THRESHOLD_TOKENS};
+use super::{resolve, MatchKind, Resolution, TIER_THRESHOLD_TOKENS};
 
 /// USD per web search request (`server_tool_use.web_search_requests`).
 pub const WEB_SEARCH_USD: f64 = 0.01;
@@ -51,26 +51,43 @@ impl Cost {
     }
 }
 
-fn dollars(r: &Rates, input: u64, w5: u64, w1h: u64, read: u64, output: u64) -> f64 {
-    (input as f64 * r.input
-        + w5 as f64 * r.cache_write_5m
-        + w1h as f64 * r.cache_write_1h
-        + read as f64 * r.cache_read
-        + output as f64 * r.output)
-        / 1e6
+/// Cost of one usage record split by token type, in USD (web searches excluded).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CostParts {
+    pub input: f64,
+    pub output: f64,
+    pub cache_write_5m: f64,
+    pub cache_write_1h: f64,
+    pub cache_read: f64,
+    pub estimate: bool,
+    pub aliased: bool,
+    /// USD for `web_search_requests` (not part of the five token types).
+    pub web_search: f64,
 }
 
-/// Estimated cost of one usage record.
-pub fn message_cost(u: &UsageRecord) -> Cost {
+impl CostParts {
+    pub fn total(&self) -> f64 {
+        self.input + self.output + self.cache_write_5m + self.cache_write_1h + self.cache_read + self.web_search
+    }
+}
+
+/// Per-token-type cost of one usage record (same row, tier, fast and geo rules as
+/// `message_cost`); `None` for an unknown model.
+pub fn message_cost_parts(u: &UsageRecord) -> Option<CostParts> {
     let (row, kind) = match resolve(&u.model) {
         Resolution::Synthetic => {
-            return Cost::Priced {
-                usd: 0.0,
+            return Some(CostParts {
+                input: 0.0,
+                output: 0.0,
+                cache_write_5m: 0.0,
+                cache_write_1h: 0.0,
+                cache_read: 0.0,
                 estimate: false,
                 aliased: false,
-            }
+                web_search: 0.0,
+            })
         }
-        Resolution::Unknown => return Cost::Unavailable,
+        Resolution::Unknown => return None,
         Resolution::Priced { row, kind } => (row, kind),
     };
 
@@ -91,16 +108,55 @@ pub fn message_cost(u: &UsageRecord) -> Cost {
         }
     }
 
-    let mut usd = dollars(&rates, u.input_tokens, w5, w1h, u.cache_read_input_tokens, u.output_tokens);
-    if u.inference_geo.as_deref() == Some("us") {
-        usd *= US_GEO_MULTIPLIER;
-    }
-    usd += u.web_search_requests as f64 * WEB_SEARCH_USD;
-
-    Cost::Priced {
-        usd,
+    let geo = if u.inference_geo.as_deref() == Some("us") { US_GEO_MULTIPLIER } else { 1.0 };
+    let per = |tokens: u64, rate: f64| tokens as f64 * rate / 1e6 * geo;
+    Some(CostParts {
+        input: per(u.input_tokens, rates.input),
+        output: per(u.output_tokens, rates.output),
+        cache_write_5m: per(w5, rates.cache_write_5m),
+        cache_write_1h: per(w1h, rates.cache_write_1h),
+        cache_read: per(u.cache_read_input_tokens, rates.cache_read),
         estimate,
         aliased: kind == MatchKind::Alias,
+        web_search: u.web_search_requests as f64 * WEB_SEARCH_USD,
+    })
+}
+
+/// Estimated cost of one usage record.
+pub fn message_cost(u: &UsageRecord) -> Cost {
+    match message_cost_parts(u) {
+        None => Cost::Unavailable,
+        Some(p) => Cost::Priced {
+            usd: p.total(),
+            estimate: p.estimate,
+            aliased: p.aliased,
+        },
+    }
+}
+
+/// The one `reader::UsageRecord` -> cost `UsageRecord` conversion. A transcript line without
+/// a `cache_creation` breakdown (`cache_write_estimated`) has the whole write counted as
+/// 5m and no breakdown, so the cost is flagged as an estimate.
+impl From<&crate::claude::transcript::reader::UsageRecord> for UsageRecord {
+    fn from(r: &crate::claude::transcript::reader::UsageRecord) -> Self {
+        let write = r.cache_write_5m + r.cache_write_1h;
+        let (w5, w1h) = if r.cache_write_estimated {
+            (None, None)
+        } else {
+            (Some(r.cache_write_5m), Some(r.cache_write_1h))
+        };
+        UsageRecord {
+            model: r.model.clone(),
+            input_tokens: r.input,
+            output_tokens: r.output,
+            cache_creation_input_tokens: write,
+            cache_5m_tokens: w5,
+            cache_1h_tokens: w1h,
+            cache_read_input_tokens: r.cache_read,
+            speed: r.speed.clone(),
+            inference_geo: r.inference_geo.clone(),
+            web_search_requests: r.web_search_requests,
+        }
     }
 }
 

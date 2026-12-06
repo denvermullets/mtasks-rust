@@ -25,7 +25,7 @@ use super::chip_drag::ChipDrag;
 use super::input::{self, Route};
 use super::links::Link;
 use super::pane_tree::{
-    screen_axis, DropKind, DropRefusal, DropTarget, DropZone, EdgeDrop, PaneTree, ScreenAxis, SplitAxis, SplitPath,
+    screen_axis, DropKind, DropRefusal, DropTarget, DropZone, EdgeDrop, PaneContent, PaneTree, ScreenAxis, SplitAxis, SplitPath,
 };
 use super::panel::{self, Dock, PanelState, Toggle, MAX_PANES};
 use super::program::ProgramKind;
@@ -135,6 +135,14 @@ pub enum TerminalMessage {
     /// on the focused pane (JRST-600). Unify with the chip-drop path
     /// (`apply_drop`) once both are on one branch.
     ShowOnFocusedPane(TerminalId),
+    /// "Show Claude pane" (palette, strip menu): focus the Tab's following
+    /// Claude pane, or split the focused pane and open one there.
+    ShowClaudePane,
+    /// A Claude pane's strip button: focus the pane at this position.
+    FocusPane(usize),
+    /// A Claude pane's x: close only that pane. The Claude session is not
+    /// touched and nothing is asked.
+    CloseClaudePane(usize),
     /// The strip menu's "Unsplit": back to one pane showing the focused
     /// Terminal. The others stay open in the strip.
     Unsplit,
@@ -844,6 +852,30 @@ impl TerminalState {
                 self.focused = true;
                 self.create(scope, slot);
             }
+            TerminalMessage::ShowClaudePane => {
+                self.actions_menu = false;
+                if scope.is_none() {
+                    return Task::none();
+                }
+                match self.panel.show_claude(self.body(), self.dock) {
+                    panel::ShowClaude::FourPanes => return Task::none(),
+                    panel::ShowClaude::Focused(_) => {}
+                    panel::ShowClaude::Restored(_) | panel::ShowClaude::Opened(_) => {
+                        self.reshow_panes();
+                        self.sent_size.clear();
+                    }
+                }
+                self.panel.visible = true;
+                self.focused = true;
+            }
+            TerminalMessage::CloseClaudePane(slot) => {
+                self.close_claude_pane(slot);
+            }
+            TerminalMessage::FocusPane(slot) => {
+                self.renaming = None;
+                self.panel.focus(slot);
+                self.focused = true;
+            }
             TerminalMessage::Unsplit => {
                 self.actions_menu = false;
                 self.panel.unsplit();
@@ -1140,6 +1172,40 @@ impl TerminalState {
         }
     }
 
+    /// Close the Claude pane at `slot`; its siblings grow. True when it was one.
+    fn close_claude_pane(&mut self, slot: usize) -> bool {
+        if !self.panel.close_claude(slot) {
+            return false;
+        }
+        self.reshow_panes();
+        self.sent_size.clear();
+        true
+    }
+
+    /// Cmd+W while the panel has the keyboard and a Claude pane has focus:
+    /// closes only that pane. Returns false (nothing done) in every other
+    /// case, so the caller closes the Tab as before.
+    pub fn close_focused_claude_pane(&mut self, scope: Option<&Scope>) -> bool {
+        if scope.is_none() || !self.panel.visible || !self.focused || !self.panel.focused_is_claude() {
+            return false;
+        }
+        let slot = self.panel.focused_pane;
+        self.close_claude_pane(slot)
+    }
+
+    /// Whether "Show Claude pane" can act: the panel is showing and either has
+    /// room or already has the Tab's following pane to focus.
+    pub fn palette_claude_pane(&self, scope: Option<&Scope>) -> crate::palette_results::ClaudePaneCommand {
+        use crate::palette_results::ClaudePaneCommand as C;
+        if !self.panel_showing(scope) {
+            C::Hidden
+        } else if self.panel.has_following() || self.panel.tree.can_split() {
+            C::Available
+        } else {
+            C::FourPanes
+        }
+    }
+
     /// The panel is on screen for this page.
     pub fn panel_showing(&self, scope: Option<&Scope>) -> bool {
         scope.is_some() && self.panel.visible
@@ -1185,9 +1251,14 @@ impl TerminalState {
             .into_iter()
             .filter_map(|id| Some((id, self.roster.get(id)?.name.clone())))
             .collect();
+        let contents = self.panel.tree.contents();
         let slots = (0..self.panel.pane_count())
             .map(|slot| {
                 let id = self.shown[slot];
+                let claude = match &contents[slot] {
+                    PaneContent::Claude(c) => Some(c.clone()),
+                    _ => None,
+                };
                 let too_small = self.cell.is_some_and(|c| {
                     let (cols, rows) = self.grid(c, slot);
                     panel::too_small(cols, rows)
@@ -1196,7 +1267,8 @@ impl TerminalState {
                     slot,
                     pane: id.map(|_| &self.panes[slot]),
                     too_small,
-                    offer: if id.is_none() { offer.clone() } else { Vec::new() },
+                    claude,
+                    offer: if contents[slot].is_empty() { offer.clone() } else { Vec::new() },
                     notice: id.and_then(|id| {
                         let dead = self.terminals.frame(id).is_some_and(|f| f.dead);
                         let exited = self.roster.get(id).is_some_and(|r| r.shell) && self.terminals.is_exited(id);
@@ -1250,6 +1322,19 @@ impl TerminalState {
                 })
             })
             .collect();
+        let claude_items = contents
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, c)| match c {
+                PaneContent::Claude(pane) => Some(terminal_panel::ClaudeStripItem {
+                    slot,
+                    pinned: matches!(pane, super::pane_tree::ClaudePane::Pinned(_)),
+                    session: None,
+                    active: self.panel.focused_pane == slot,
+                }),
+                _ => None,
+            })
+            .collect();
         let note = self
             .error
             .clone()
@@ -1262,6 +1347,8 @@ impl TerminalState {
             tree: &self.panel.tree,
             slots,
             items,
+            claude_pane: self.palette_claude_pane(Some(scope)),
+            claude_items,
             dir_label: self.dir_for(scope).zip(self.dir_is_own(scope)).map(|(d, own)| {
                 let name =
                     d.file_name().map_or_else(|| d.display().to_string(), |n| n.to_string_lossy().into_owned());
@@ -2738,6 +2825,107 @@ mod tests {
         t
     }
 
+    /// One Terminal k1 showing alone, synced.
+    fn single_k1() -> TerminalState {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a")]);
+        t.restore_panel(&panel("single", [Some("k1"), None, None, None]));
+        t.sync(Some(&a()));
+        t
+    }
+
+    #[test]
+    fn show_claude_pane_opens_one_beside_the_focused_terminal_and_a_second_run_focuses_it() {
+        use crate::terminal::pane_tree::{ClaudePane, PaneContent};
+        let mut t = single_k1();
+        let k1 = t.roster.id_of_key("k1").unwrap();
+        let _ = t.update(TerminalMessage::ShowClaudePane, Some(&a()));
+        assert_eq!(
+            t.panel.tree.contents(),
+            vec![PaneContent::Terminal(k1), PaneContent::Claude(ClaudePane::Following)]
+        );
+        assert_eq!(t.panel.focused_pane, 1);
+        let _ = t.update(TerminalMessage::FocusPane(0), Some(&a()));
+        let _ = t.update(TerminalMessage::ShowClaudePane, Some(&a()));
+        assert_eq!((t.panel.pane_count(), t.panel.focused_pane), (2, 1), "no duplicate");
+        assert_eq!(t.owned_by(&a()).len(), 1, "no Terminal was opened");
+    }
+
+    #[test]
+    fn a_claude_pane_stays_open_when_the_tabs_last_terminal_closes() {
+        let mut t = single_k1();
+        let k1 = t.roster.id_of_key("k1").unwrap();
+        let _ = t.update(TerminalMessage::ShowClaudePane, Some(&a()));
+        let _ = t.update(TerminalMessage::CloseConfirmed(k1), Some(&a()));
+        t.sync(Some(&a()));
+        assert!(t.owned_by(&a()).is_empty());
+        assert_eq!(t.panel.tree.following_position(), Some(0));
+        assert_eq!(t.panel.pane_count(), 1);
+        // And it is what gets stored for the Tab.
+        let stored = t.stored_panel();
+        let reloaded = PanelState::from_stored(&stored, |_| None);
+        assert_eq!(reloaded.tree.following_position(), Some(0));
+    }
+
+    #[test]
+    fn closing_a_claude_pane_closes_only_the_pane() {
+        let mut t = single_k1();
+        let _ = t.update(TerminalMessage::ShowClaudePane, Some(&a()));
+        let _ = t.update(TerminalMessage::CloseClaudePane(1), Some(&a()));
+        assert_eq!(t.panel.pane_count(), 1);
+        assert_eq!(t.panel.slots()[0], t.roster.id_of_key("k1"), "the Terminal still shows");
+        assert_eq!(t.owned_by(&a()).len(), 1, "and is still open");
+        // A slot that is a Terminal is not closed by this.
+        let _ = t.update(TerminalMessage::CloseClaudePane(0), Some(&a()));
+        assert_eq!(t.owned_by(&a()).len(), 1);
+        assert_eq!(t.panel.pane_count(), 1);
+    }
+
+    #[test]
+    fn cmd_w_closes_a_focused_claude_pane_and_otherwise_leaves_the_shortcut_alone() {
+        let mut t = single_k1();
+        let _ = t.update(TerminalMessage::ShowClaudePane, Some(&a()));
+        // The panel has the keyboard and the Claude pane has focus.
+        assert!(t.close_focused_claude_pane(Some(&a())));
+        assert_eq!(t.panel.pane_count(), 1);
+        // The Terminal is focused now: Cmd+W is the Tab's.
+        assert!(!t.close_focused_claude_pane(Some(&a())));
+        // A Claude pane focused while the app has the keyboard: also the Tab's.
+        let _ = t.update(TerminalMessage::ShowClaudePane, Some(&a()));
+        t.focused = false;
+        assert!(!t.close_focused_claude_pane(Some(&a())));
+        assert_eq!(t.panel.pane_count(), 2);
+    }
+
+    #[test]
+    fn choosing_another_terminal_parks_a_claude_pane_with_its_split_and_choosing_back_restores_it() {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a"), record("k2", "a")]);
+        t.restore_panel(&panel("single", [Some("k1"), None, None, None]));
+        t.sync(Some(&a()));
+        let (k1, k2) = (t.roster.id_of_key("k1").unwrap(), t.roster.id_of_key("k2").unwrap());
+        let _ = t.update(TerminalMessage::ShowClaudePane, Some(&a()));
+        let split = t.panel.tree.clone();
+        let _ = t.update(TerminalMessage::Select(k2), Some(&a()));
+        assert_eq!((t.panel.pane_count(), t.panel.slots()[0]), (1, Some(k2)));
+        assert_eq!(t.panel.groups.len(), 1, "k1 and the Claude pane are parked together");
+        let _ = t.update(TerminalMessage::Select(k1), Some(&a()));
+        assert_eq!(t.panel.tree, split);
+        assert!(t.panel.groups.is_empty());
+    }
+
+    #[test]
+    fn show_claude_pane_at_four_panes_does_nothing() {
+        let mut t = grid_of_four();
+        let before = t.panel.tree.clone();
+        let _ = t.update(TerminalMessage::ShowClaudePane, Some(&a()));
+        assert_eq!(t.panel.tree, before);
+        assert_eq!(
+            t.palette_claude_pane(Some(&a())),
+            crate::palette_results::ClaudePaneCommand::FourPanes
+        );
+    }
+
     #[test]
     fn cycling_pane_focus_follows_tree_order_and_wraps() {
         let mut t = grid_of_four();
@@ -2993,6 +3181,21 @@ mod tests {
         assert_eq!(t.list().counts.idle, 2);
         let row = t.list().rows.iter().find(|r| r.id == one).unwrap();
         assert_eq!((row.tab_id, row.tab_title.as_str()), (Scope::tab_n(1), "Tab 1"));
+        finish(&mut t);
+    }
+
+    #[test]
+    fn a_claude_pane_is_not_a_row_or_a_count_in_the_terminal_list() {
+        let mut t = TerminalState::new();
+        let one = open_sh(&mut t, 1);
+        t.panel.show(one);
+        t.panel.visible = true;
+        t.panel.show_claude((800.0, 200.0), Dock::Bottom);
+        assert!(t.panel.tree.following_position().is_some());
+        t.refresh_list(&tabs(&[1]), Some(Scope::tab_n(1)), std::time::Instant::now());
+        assert_eq!(rows(&t), vec![one]);
+        assert_eq!(t.list().counts.idle, 1);
+        assert_eq!(t.list().first_needing_you(), None);
         finish(&mut t);
     }
 

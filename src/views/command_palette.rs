@@ -31,6 +31,7 @@ pub fn view(state: &PaletteState) -> Element<'_, Message> {
     let mut list = column![].spacing(scroll::PALETTE_SPACING);
     for (i, r) in state.rows.iter().enumerate() {
         let highlighted = i == state.selected;
+        let disabled = r.nav.is_disabled();
         list = list.push(
             button(
                 row![
@@ -39,13 +40,15 @@ pub fn view(state: &PaletteState) -> Element<'_, Message> {
                         .color(t::text_muted())
                         .width(Length::Fixed(56.0)),
                     terminal_mark(&r.nav),
-                    text(r.primary.as_str()).size(14).color(t::text_primary()),
+                    text(r.primary.as_str())
+                        .size(14)
+                        .color(if disabled { t::text_muted() } else { t::text_primary() }),
                     text(r.secondary.as_str()).size(12).color(t::text_secondary()),
                 ]
                 .spacing(10)
                 .align_y(iced::Alignment::Center),
             )
-            .on_press(Message::PaletteChoose(r.nav.clone()))
+            .on_press_maybe((!disabled).then(|| Message::PaletteChoose(r.nav.clone())))
             .padding([6, 8])
             .width(Length::Fill)
             .height(Length::Fixed(scroll::PALETTE_ROW_H))
