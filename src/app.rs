@@ -609,6 +609,9 @@ pub enum Message {
     Claude(crate::claude::watcher::Output),
     /// A pinned Claude pane's session row from the Session archive.
     ClaudeArchived(String, Option<Box<crate::db::claude_archive::ClaudeSession>>),
+    /// Whether Claude Code still keeps an ended session's transcript file
+    /// (true = gone), for a pinned pane.
+    ClaudeFileGone(String, bool),
     /// The reader acted on a Claude pane's Transcript.
     ClaudeTranscript(crate::views::claude_pane::transcript::Msg),
     /// Any updater input: a task result or a UI action, fed to the machine by
@@ -8036,7 +8039,15 @@ impl App {
                 let open = self.open_session_archive_tab();
                 return Task::batch([open, self.session_archive.reload()]);
             }
-            Message::Archive(msg) => return self.session_archive.update(msg),
+            Message::Archive(msg) => {
+                let before = self.session_archive.transcript_open().map(str::to_string);
+                let task = self.session_archive.update(msg);
+                // Opening or leaving a Transcript changes what is on screen.
+                if self.session_archive.transcript_open() != before.as_deref() {
+                    self.claude_sync_screen();
+                }
+                return task;
+            }
             Message::OpenSessionInArchive(id) => {
                 let open = self.open_session_archive_tab();
                 let load = self.session_archive.reload();
@@ -8712,6 +8723,7 @@ impl App {
             Message::Claude(output) => return self.claude_output(output),
             Message::ClaudeArchived(id, row) => return self.claude_archived(id, row),
             Message::ClaudeTranscript(msg) => return self.claude_transcript_msg(msg),
+            Message::ClaudeFileGone(id, gone) => self.claude_transcripts.set_gone(&id, gone),
             Message::UpdaterWoke => return self.updater_background(updater_wiring::Trigger::Woke),
             Message::UpdateDmgClicked => return self.update_dmg_clicked(),
             Message::Updater(event) => return self.apply_updater_event(event),
@@ -10057,7 +10069,7 @@ impl App {
             View::RecurringIssues => crate::views::recurring_issues::view(&self.recurring_rows),
             View::Inbox => crate::views::inbox::view(&self.inbox),
             View::Shortcuts => crate::views::shortcuts::view(),
-            View::SessionArchive => crate::views::session_archive::view(&self.session_archive),
+            View::SessionArchive => crate::views::session_archive::view(&self.session_archive, &self.claude_transcripts),
             View::Settings => match self.settings_form.as_ref() {
                 Some(form) => settings::view(
                     form,

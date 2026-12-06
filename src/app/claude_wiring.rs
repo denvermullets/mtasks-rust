@@ -135,8 +135,31 @@ impl App {
                 _ => None,
             })
             .collect();
+        // An ended pinned session whose file Claude Code swept shows "no
+        // longer kept" instead of an empty Transcript: one look per session.
+        let ended: Vec<String> = pinned
+            .iter()
+            .filter(|id| self.claude_panes.card(id).is_some_and(|c| c.is_frozen()))
+            .filter(|id| self.claude_transcripts.needs_file_check(id))
+            .cloned()
+            .collect();
+        let checks = ended.into_iter().map(|id| {
+            let home = crate::claude::kept::default_claude_home();
+            Task::perform(
+                async move {
+                    let found = {
+                        let id = id.clone();
+                        tokio::task::spawn_blocking(move || crate::claude::kept::check(&home, None, &id, 0))
+                            .await
+                            .ok()
+                    };
+                    (id, found == Some(crate::claude::kept::Kept::Gone))
+                },
+                |(id, gone)| super::Message::ClaudeFileGone(id, gone),
+            )
+        });
         let wanted = self.claude_panes.archive_wanted(pinned.iter().map(String::as_str));
-        Task::batch(wanted.into_iter().map(|id| {
+        Task::batch(checks.chain(wanted.into_iter().map(|id| {
             Task::perform(
                 async move {
                     let row = crate::db::connection::open()
@@ -147,7 +170,7 @@ impl App {
                 },
                 |(id, row)| super::Message::ClaudeArchived(id, row.map(Box::new)),
             )
-        }))
+        })))
     }
 
     /// The archive's answer for a pinned pane's session.
@@ -189,8 +212,13 @@ impl App {
         }
         sessions.sort();
         sessions.dedup();
-        // Rows are held only for sessions a pane shows.
-        self.claude_transcripts.retain(&sessions);
+        // Rows are held only for sessions a pane shows, and the one the
+        // Session archive's open Transcript shows.
+        let archive_open = self.session_archive.transcript_open().map(str::to_string);
+        self.claude_transcripts.retain(&sessions, archive_open.as_deref());
+        sessions.extend(archive_open);
+        sessions.sort();
+        sessions.dedup();
         self.claude_sync_subagents();
         let screen = (sessions, any);
         if self.claude_sent_screen.as_ref() != Some(&screen) {

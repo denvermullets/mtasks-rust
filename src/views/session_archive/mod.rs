@@ -19,8 +19,11 @@ use iced::widget::{column, container, row};
 use iced::{Alignment, Element, Length, Task};
 
 use crate::app::Message;
+use crate::claude::kept::{self, Kept};
 use crate::db::claude_archive_queries::{self as q, ArchiveQuery, BreakdownBy, BreakdownRow, Period, Range, Series, SessionDetail, SessionRow, Split, Totals};
+use crate::claude::held::{Key, Transcripts};
 use crate::theme as t;
+use crate::views::claude_pane::transcript;
 use crate::views::text;
 
 /// What the chart's y-axis (and the calendar, breakdowns) measure.
@@ -89,6 +92,11 @@ struct DetailState {
     /// The query has answered (`data` stays `None` when the archive has no
     /// such session yet, e.g. a live one not flushed).
     loaded: bool,
+    /// Whether Claude Code still keeps the transcript file; `None` until the
+    /// off-thread check answers.
+    kept: Option<Kept>,
+    /// The session's Transcript replaces the detail.
+    transcript: bool,
 }
 
 fn scroll_id() -> iced::widget::Id {
@@ -120,6 +128,8 @@ pub struct SessionArchiveState {
     error: Option<String>,
     /// Bumped per request; a result for an older one is ignored.
     generation: u64,
+    /// Claude's home folder; `None` is `~/.claude`. Tests point it at a temp dir.
+    claude_home: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -139,6 +149,11 @@ pub enum ArchiveMsg {
     OpenSession(String),
     CloseDetail,
     DetailLoaded(String, Result<Option<Box<SessionDetail>>, String>),
+    /// Whether the transcript file is still kept, for a session's detail.
+    KeptChecked(String, Kept),
+    /// Show the session's Transcript in place of its detail.
+    OpenTranscript,
+    CloseTranscript,
     Scrolled(f32),
     Search(String),
     ShowMore,
@@ -205,7 +220,7 @@ impl SessionArchiveState {
     /// UI thread. The entry point for "open this session" (the list rows, and
     /// `Message::OpenSessionInArchive` from elsewhere in the app).
     pub fn open_session(&mut self, session_id: String) -> Task<Message> {
-        self.detail = Some(DetailState { session_id: session_id.clone(), data: None, error: None, loaded: false });
+        self.detail = Some(DetailState { session_id: session_id.clone(), data: None, error: None, loaded: false, kept: None, transcript: false });
         let id = session_id.clone();
         Task::perform(
             async move {
@@ -218,6 +233,30 @@ impl SessionArchiveState {
             },
             move |r| Message::Archive(ArchiveMsg::DetailLoaded(id.clone(), r)),
         )
+    }
+
+    /// Looks for the transcript file off the UI thread: one `stat`/directory
+    /// scan per opened detail, never per frame.
+    fn check_kept(&self, session_id: String, cwd: Option<String>) -> Task<Message> {
+        let home = self.claude_home.clone().unwrap_or_else(kept::default_claude_home);
+        Task::perform(
+            async move {
+                let id = session_id.clone();
+                let found = tokio::task::spawn_blocking(move || {
+                    kept::check(&home, cwd.as_deref(), &id, chrono::Utc::now().timestamp_millis())
+                })
+                .await
+                .unwrap_or(Kept::Gone);
+                (session_id, found)
+            },
+            |(id, found)| Message::Archive(ArchiveMsg::KeptChecked(id, found)),
+        )
+    }
+
+    /// The session whose Transcript the Tab is showing, if any: the app holds
+    /// its rows and tells the watcher to read it.
+    pub fn transcript_open(&self) -> Option<&str> {
+        self.detail.as_ref().filter(|d| d.transcript).map(|d| d.session_id.as_str())
     }
 
     pub fn update(&mut self, msg: ArchiveMsg) -> Task<Message> {
@@ -280,12 +319,37 @@ impl SessionArchiveState {
                 iced::widget::operation::scroll_to(scroll_id(), iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: self.scroll_y })
             }
             ArchiveMsg::DetailLoaded(id, result) => {
+                let mut cwd_to_check = None;
                 if let Some(d) = self.detail.as_mut().filter(|d| d.session_id == id) {
                     d.loaded = true;
                     match result {
                         Ok(data) => d.data = data.map(|b| *b),
                         Err(e) => d.error = Some(e),
                     }
+                    if let Some(data) = &d.data {
+                        cwd_to_check = Some(data.session.cwd.clone());
+                    }
+                }
+                match cwd_to_check {
+                    Some(cwd) => self.check_kept(id, cwd),
+                    None => Task::none(),
+                }
+            }
+            ArchiveMsg::KeptChecked(id, kept) => {
+                if let Some(d) = self.detail.as_mut().filter(|d| d.session_id == id) {
+                    d.kept = Some(kept);
+                }
+                Task::none()
+            }
+            ArchiveMsg::OpenTranscript => {
+                if let Some(d) = self.detail.as_mut().filter(|d| matches!(d.kept, Some(Kept::Until { .. }))) {
+                    d.transcript = true;
+                }
+                Task::none()
+            }
+            ArchiveMsg::CloseTranscript => {
+                if let Some(d) = self.detail.as_mut() {
+                    d.transcript = false;
                 }
                 Task::none()
             }
@@ -507,9 +571,12 @@ fn chart_card<'a>(o: &'a Overview, metric: Metric, split: Split, mode: Mode, per
 }
 
 /// The Session archive page.
-pub fn view<'a>(state: &'a SessionArchiveState) -> Element<'a, Message> {
+pub fn view<'a>(state: &'a SessionArchiveState, transcripts: &Transcripts) -> Element<'a, Message> {
     if let Some(d) = &state.detail {
-        let page = detail::view(&d.session_id, d.data.as_ref(), d.error.as_deref(), d.loaded);
+        if d.transcript {
+            return transcript_view(d, transcripts);
+        }
+        let page = detail::view(&d.session_id, d.data.as_ref(), d.error.as_deref(), d.loaded, d.kept);
         return page_scroll(page, false);
     }
     let body: Element<'a, Message> = match (&state.overview, &state.error) {
@@ -519,6 +586,27 @@ pub fn view<'a>(state: &'a SessionArchiveState) -> Element<'a, Message> {
     };
     let content = column![row![text("Session archive").size(18).color(t::text_strong()), iced::widget::Space::new().width(Length::Fill), range_chips(state.range)].align_y(Alignment::Center), body].spacing(12);
     page_scroll(content.into(), true)
+}
+
+/// A session's Transcript in place of its detail, under a Back button. The
+/// Transcript has its own scroll area, so this is not inside the page's.
+fn transcript_view<'a>(d: &'a DetailState, transcripts: &Transcripts) -> Element<'a, Message> {
+    let back = iced::widget::button(text("\u{2190} Back to session").size(12).color(t::text_secondary()))
+        .padding([2, 6])
+        .on_press(Message::Archive(ArchiveMsg::CloseTranscript))
+        .style(ui::plain);
+    let title = d.data.as_ref().map(|x| x.session.title.clone().or_else(|| x.session.first_prompt.as_ref().map(|p| p.lines().next().unwrap_or("").to_string())).unwrap_or_default());
+    let rows = transcripts.rows(&Key::main(&d.session_id));
+    let ui_state = transcripts.ui_of(&d.session_id);
+    let body: Element<'a, Message> = match rows.get() {
+        Some(r) if !r.is_empty() => transcript::transcript(&d.session_id, r, ui_state.current()),
+        _ => text("No messages yet").size(12).color(t::text_muted()).into(),
+    };
+    let mut head = row![back].spacing(12).align_y(Alignment::Center);
+    if let Some(title) = title.filter(|t| !t.is_empty()) {
+        head = head.push(text(title).size(13).color(t::text_strong()));
+    }
+    container(column![head, body].spacing(10).height(Length::Fill)).padding(16).width(Length::Fill).height(Length::Fill).into()
 }
 
 /// The page's single scrollable. `track` reports the offset so "back" from a
@@ -645,6 +733,27 @@ mod tests {
         let _ = s.update(ArchiveMsg::DetailLoaded("abc".into(), Ok(None)));
         assert!(s.detail.as_ref().unwrap().data.is_none());
         assert!(s.detail.as_ref().unwrap().loaded, "a session the archive lacks is answered, not still loading");
+    }
+
+    #[test]
+    fn open_transcript_needs_a_kept_file_and_back_returns_to_the_detail() {
+        let mut s = SessionArchiveState::default();
+        let _ = s.open_session("abc".into());
+        let _ = s.update(ArchiveMsg::OpenTranscript);
+        assert_eq!(s.transcript_open(), None, "not before the file check says it is kept");
+        let _ = s.update(ArchiveMsg::KeptChecked("old".into(), Kept::Gone));
+        assert!(s.detail.as_ref().unwrap().kept.is_none(), "another session's answer is ignored");
+        let _ = s.update(ArchiveMsg::KeptChecked("abc".into(), Kept::Gone));
+        let _ = s.update(ArchiveMsg::OpenTranscript);
+        assert_eq!(s.transcript_open(), None, "a swept session has no Transcript");
+        let _ = s.update(ArchiveMsg::KeptChecked("abc".into(), Kept::Until { days_left: 3 }));
+        let _ = s.update(ArchiveMsg::OpenTranscript);
+        assert_eq!(s.transcript_open(), Some("abc"));
+        let _ = s.update(ArchiveMsg::CloseTranscript);
+        assert_eq!((s.transcript_open(), s.detail.is_some()), (None, true));
+        let _ = s.update(ArchiveMsg::OpenTranscript);
+        let _ = s.update(ArchiveMsg::CloseDetail);
+        assert_eq!(s.transcript_open(), None);
     }
 
     #[test]

@@ -6,6 +6,7 @@ use iced::widget::{button, column, container, row, Column, Row, Space};
 use iced::{Alignment, Element, Length};
 
 use crate::app::Message;
+use crate::claude::kept::{self, Kept};
 use crate::db::claude_archive_queries::{HourPoint, SessionDetail, SubagentLine, Usage};
 use crate::theme as t;
 use crate::views::session_archive::chart::series_color;
@@ -143,8 +144,26 @@ pub fn not_archived_text() -> &'static str {
     "This session isn't in the archive yet. A running session is added about every 5 minutes, and when it ends."
 }
 
+/// Open Transcript with the days Claude Code keeps the file, or the note that
+/// it is gone. Nothing until the file check answers.
+fn transcript_line<'a>(kept: Option<Kept>) -> Option<Element<'a, Message>> {
+    Some(match kept? {
+        Kept::Until { days_left } => row![
+            button(text("Open Transcript").size(12).color(t::accent()))
+                .padding([3, 8])
+                .on_press(Message::Archive(ArchiveMsg::OpenTranscript))
+                .style(ui::chip_style(true)),
+            text(kept::days_text(days_left)).size(11).color(t::text_muted()),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into(),
+        Kept::Gone => text(kept::GONE_TEXT).size(12).color(t::text_muted()).into(),
+    })
+}
+
 /// The detail page body (without the scroll wrapper).
-pub fn view<'a>(session_id: &'a str, data: Option<&'a SessionDetail>, error: Option<&'a str>, loaded: bool) -> Element<'a, Message> {
+pub fn view<'a>(session_id: &'a str, data: Option<&'a SessionDetail>, error: Option<&'a str>, loaded: bool, kept: Option<Kept>) -> Element<'a, Message> {
     let back = button(text("\u{2190} Session archive").size(12).color(t::text_secondary()))
         .padding([2, 6])
         .on_press(Message::Archive(ArchiveMsg::CloseDetail))
@@ -159,6 +178,9 @@ pub fn view<'a>(session_id: &'a str, data: Option<&'a SessionDetail>, error: Opt
             let mut col = column![text(title.unwrap_or_else(|| "Untitled session".to_string())).size(16).color(t::text_strong())].spacing(8);
             if let Some(p) = s.first_prompt.as_deref().filter(|p| !p.is_empty()) {
                 col = col.push(ui::section_label("First prompt")).push(text(p.to_string()).size(12).color(t::text_primary()));
+            }
+            if let Some(line) = transcript_line(kept) {
+                col = col.push(line);
             }
             col = col
                 .push(ui::section_label("Session"))

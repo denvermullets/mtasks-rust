@@ -44,6 +44,8 @@ pub struct TranscriptView {
     pub ui: SessionUi,
     /// The Subagent whose Transcript replaces the session's, when open.
     pub drill: Option<DrillView>,
+    /// The session ended and Claude Code no longer keeps its file.
+    pub gone: bool,
 }
 
 /// A Subagent's Transcript with its facts.
@@ -71,7 +73,7 @@ impl TranscriptView {
             }),
             stats: store.stats(session_id),
         });
-        TranscriptView { session_id: session_id.to_string(), rows, ui, drill }
+        TranscriptView { session_id: session_id.to_string(), rows, ui, drill, gone: store.is_gone(session_id) }
     }
 }
 
@@ -86,7 +88,11 @@ pub fn view<'a>(v: &TranscriptView, narrow: bool) -> Element<'a, Message> {
     if let Some(d) = &v.drill {
         return drill_view(&v.session_id, d, &v.ui.sub, narrow);
     }
-    list(&v.session_id, v.rows.get(), v.ui.current(), narrow)
+    match v.rows.get() {
+        Some(rows) if !rows.is_empty() => list(&v.session_id, Some(rows), v.ui.current(), narrow),
+        _ if v.gone => container(text(crate::claude::kept::GONE_TEXT).size(12).color(t::text_muted())).padding(16).into(),
+        rows => list(&v.session_id, rows, v.ui.current(), narrow),
+    }
 }
 
 fn list<'a>(session_id: &str, rows: Option<&HeldRows>, scroll: &ScrollUi, narrow: bool) -> Element<'a, Message> {
