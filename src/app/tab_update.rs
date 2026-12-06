@@ -90,7 +90,7 @@ fn tab_subject_exists(
     match key {
         TabKey::Team(id) => teams.iter().any(|t| t.id == *id),
         TabKey::Dashboard(id) => dashboards.iter().any(|d| d.id == *id),
-        TabKey::MyIssues | TabKey::Inbox | TabKey::Settings => true,
+        TabKey::MyIssues | TabKey::Inbox | TabKey::Settings | TabKey::SessionArchive | TabKey::Shortcuts => true,
     }
 }
 
@@ -105,6 +105,11 @@ impl App {
                 }
             }
             TabMessage::Close(index) => return self.close_tab(index, false),
+            // With keyboard focus in the Claude panel, Cmd+W closes only the
+            // panel (never its session, a Terminal or the Tab).
+            TabMessage::CloseActive if self.terminals.claude_has_focus() => {
+                return self.update(Message::Terminal(crate::terminal::TerminalMessage::CloseClaudePanel));
+            }
             TabMessage::CloseActive => {
                 self.ensure_tab_set();
                 if let Some(index) = self.tab_set.as_ref().map(|s| s.active_index()) {
@@ -478,6 +483,32 @@ impl App {
         self.apply_switch(Switch::Moved { from, to })
     }
 
+    /// Focus the Session archive Tab, opening one at the end of the bar if
+    /// none is. With no Tabs yet, the page shows in place.
+    pub(super) fn open_session_archive_tab(&mut self) -> Task<Message> {
+        self.open_singleton_tab(TabKey::SessionArchive, View::SessionArchive)
+    }
+
+    /// Focus the Shortcuts Tab, opening one if none is.
+    pub(super) fn open_shortcuts_tab(&mut self) -> Task<Message> {
+        self.open_singleton_tab(TabKey::Shortcuts, View::Shortcuts)
+    }
+
+    fn open_singleton_tab(&mut self, key: TabKey, view: View) -> Task<Message> {
+        self.ensure_tab_set();
+        let Some(set) = self.tab_set.as_mut() else {
+            self.switch_view(view);
+            return Task::none();
+        };
+        let from = set.active().clone();
+        if from.key == key {
+            return Task::none();
+        }
+        set.open(key);
+        let to = set.active().clone();
+        self.apply_switch(Switch::Moved { from, to })
+    }
+
     pub(super) fn ensure_tab_set(&mut self) {
         if self.tab_set.is_none() {
             if let Some(id) = self.selected_team_id.clone() {
@@ -821,6 +852,7 @@ impl App {
         self.view = view;
         // A Tab never shown has the default hidden panel.
         self.terminals.restore_panel(&panel.unwrap_or_default());
+        let archived = self.claude_sync();
         self.reload_data();
         if self.view == View::Inbox {
             self.reload_inbox();
@@ -850,7 +882,7 @@ impl App {
             Some(Page::SavedView(id)) => self.update_inner(Message::OpenSavedView(id)),
             _ => Task::none(),
         };
-        Task::batch([self.restore_scroll(), opened])
+        Task::batch([self.restore_scroll(), opened, archived])
     }
 
     /// Accordion the sidebar onto the active Tab's team: only that team's

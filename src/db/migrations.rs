@@ -1134,6 +1134,92 @@ const MIGRATIONS: &[Migration] = &[
             END;
         ",
     },
+    Migration {
+        version: 52,
+        name: "claude_sessions_and_subagents",
+        up: "
+            -- Session archive (local to this device, never enqueued to
+            -- sync_queue). One row per Claude session; the first prompt is
+            -- kept in full. Times are ISO strings.
+            CREATE TABLE claude_sessions (
+                session_id TEXT PRIMARY KEY,
+                cwd TEXT,
+                git_branch TEXT,
+                title TEXT,
+                first_prompt TEXT,
+                started_at TEXT,
+                ended_at TEXT,
+                version TEXT,
+                compaction_count INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX idx_claude_sessions_started ON claude_sessions(started_at);
+            CREATE TABLE claude_subagents (
+                session_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                agent_type TEXT,
+                description TEXT,
+                model TEXT,
+                started_at TEXT,
+                ended_at TEXT,
+                PRIMARY KEY (session_id, agent_id)
+            );
+        ",
+    },
+    Migration {
+        version: 53,
+        name: "claude_token_buckets_and_import_cursors",
+        up: "
+            -- Session archive, continued (local only, never enqueued to
+            -- sync_queue). Hourly token counts per session / Subagent /
+            -- model; cost is never stored (computed at read time). agent_id
+            -- is '' for the session's own main thread.
+            CREATE TABLE claude_token_buckets (
+                session_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL DEFAULT '',
+                model TEXT NOT NULL,
+                hour TEXT NOT NULL,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_write_5m_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                requests INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (session_id, agent_id, model, hour)
+            );
+            CREATE INDEX idx_claude_token_buckets_hour ON claude_token_buckets(hour);
+            -- How far each source file has been imported.
+            CREATE TABLE claude_import_cursors (
+                path TEXT PRIMARY KEY,
+                byte_offset INTEGER NOT NULL,
+                size INTEGER NOT NULL,
+                prefix_hash TEXT NOT NULL
+            );
+        ",
+    },
+    Migration {
+        version: 54,
+        name: "claude_archive_meta",
+        up: "
+            -- Session archive facts that are not per session (local only,
+            -- never enqueued to sync_queue). `parser_version`: the transcript
+            -- parser the archive was built with; a lower one than the app's
+            -- re-imports the files that still exist. Absent means 0.
+            CREATE TABLE claude_archive_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+        ",
+    },
+    Migration {
+        version: 55,
+        name: "panel_states_claude",
+        up: "
+            -- JRST-747: the Tab's Claude panel (open, mode, width) is saved
+            -- beside its Pane tree, as JSON. NULL: never saved, so closed.
+            -- Claude panes still in a stored tree are folded into it on read.
+            ALTER TABLE panel_states ADD COLUMN claude TEXT;
+        ",
+    },
 ];
 
 /// Migrations that rebuild a table other tables reference. They must run with
@@ -1884,7 +1970,7 @@ mod tests {
             .unwrap()
             .collect::<Result<_>>()
             .unwrap();
-        assert_eq!(cols, ["tab_id", "visible", "height", "focused_pane", "groups", "tree"]);
+        assert_eq!(cols, ["tab_id", "visible", "height", "focused_pane", "groups", "tree", "claude"]);
         type Row = (i64, Option<f64>, i64, Option<String>, Option<String>);
         let row = |id: &str| -> Row {
             conn.query_row(

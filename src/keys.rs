@@ -41,12 +41,16 @@ pub fn handle_key_press(
             "f" | "F" if modifiers.command() => Some(Message::FocusSearch),
             "k" if modifiers.command() => Some(Message::OpenCommandPalette),
             "p" | "P" if modifiers.command() && !modifiers.shift() => Some(Message::GoToNextNeedsYouTerminal),
+            "u" | "U" if modifiers.command() && modifiers.shift() => Some(Message::OpenSessionArchive),
             "w" if modifiers.command() => Some(Message::Tab(TabMessage::CloseActive)),
             "t" if modifiers.command() && !modifiers.shift() => Some(Message::Tab(TabMessage::New)),
             "t" | "T" if modifiers.command() && modifiers.shift() => {
                 Some(Message::Tab(TabMessage::ReopenClosed))
             }
             "b" | "B" if modifiers.command() && !modifiers.shift() => Some(Message::ToggleSidebar),
+            "l" | "L" if modifiers.command() && modifiers.shift() => {
+                Some(Message::Terminal(crate::terminal::TerminalMessage::ToggleClaudePanel))
+            }
             "j" | "J" if modifiers.command() && modifiers.shift() => Some(Message::Terminal(
                 crate::terminal::TerminalMessage::Hide,
             )),
@@ -58,7 +62,7 @@ pub fn handle_key_press(
             "P" | "p" if shifted => Some(Message::CreateProject),
             "S" | "s" if shifted => Some(Message::SyncNow),
             "," if plain => Some(Message::OpenSettings),
-            "?" | "/" if modifiers.shift() || plain => Some(Message::ToggleHelp),
+            "?" | "/" if modifiers.shift() || plain => Some(Message::OpenShortcuts),
 
             // Cmd+[ and Cmd+] walk the Tabs, as Cmd+Option+Left/Right do.
             "[" if modifiers.command() && !modifiers.shift() => Some(Message::Tab(TabMessage::Cycle(-1))),
@@ -307,6 +311,46 @@ mod tests {
     }
 
     #[test]
+    fn cmd_shift_u_opens_the_session_archive() {
+        let u = || Key::Character("U".into());
+        let mods = Modifiers::COMMAND | Modifiers::SHIFT;
+        assert!(matches!(
+            handle_key_press(u(), mods, false, false, true),
+            Some(Message::OpenSessionArchive)
+        ));
+        assert!(matches!(
+            handle_key_press(Key::Character("u".into()), mods, false, false, false),
+            Some(Message::OpenSessionArchive)
+        ));
+        // Not while a modal or the palette is open; Cmd+U alone is something else.
+        assert!(handle_key_press(u(), mods, true, false, true).is_none());
+        assert!(handle_key_press(u(), mods, true, true, true).is_none());
+        assert!(!matches!(
+            handle_key_press(Key::Character("u".into()), Modifiers::COMMAND, false, false, true),
+            Some(Message::OpenSessionArchive)
+        ));
+    }
+
+    #[test]
+    fn cmd_shift_l_toggles_the_claude_panel() {
+        use crate::terminal::TerminalMessage as T;
+        let mods = Modifiers::COMMAND | Modifiers::SHIFT;
+        for key in ["L", "l"] {
+            assert!(matches!(
+                handle_key_press(Key::Character(key.into()), mods, false, false, true),
+                Some(Message::Terminal(T::ToggleClaudePanel))
+            ));
+        }
+        // Not under a modal or the palette; plain Shift+L is still Labels.
+        assert!(handle_key_press(Key::Character("L".into()), mods, true, false, true).is_none());
+        assert!(handle_key_press(Key::Character("L".into()), mods, true, true, true).is_none());
+        assert!(matches!(
+            handle_key_press(Key::Character("L".into()), Modifiers::SHIFT, false, false, true),
+            Some(Message::OpenLabels)
+        ));
+    }
+
+    #[test]
     fn cmd_b_toggles_the_sidebar() {
         let b = || Key::Character("b".into());
         assert!(matches!(
@@ -422,11 +466,11 @@ mod tests {
         // `?` is shift+/ and stays help: the project handler leaves it alone.
         let q = Key::Character("?".into());
         assert!(handle_project_detail_key(&q, Modifiers::SHIFT, false).is_none());
-        assert!(matches!(press_with("?", Modifiers::SHIFT, false), Some(Message::ToggleHelp)));
+        assert!(matches!(press_with("?", Modifiers::SHIFT, false), Some(Message::OpenShortcuts)));
         // With a command modifier it is not the shortcut.
         assert!(handle_project_detail_key(&slash, Modifiers::COMMAND, false).is_none());
         // Off the project page the global handler still opens help on `/`.
-        assert!(matches!(press("/", false, false), Some(Message::ToggleHelp)));
+        assert!(matches!(press("/", false, false), Some(Message::OpenShortcuts)));
     }
 
     #[test]

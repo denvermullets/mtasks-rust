@@ -22,6 +22,7 @@ use iced::{event, window, Element, Size, Subscription, Task};
 
 use super::attention::{self, Alert, Need};
 use super::chip_drag::ChipDrag;
+use super::claude_panel::ClaudeMode;
 use super::input::{self, Route};
 use super::links::Link;
 use super::pane_tree::{
@@ -30,6 +31,7 @@ use super::pane_tree::{
 use super::panel::{self, Dock, PanelState, Toggle, MAX_PANES};
 use super::program::ProgramKind;
 use super::roster::Roster;
+use crate::claude::watcher::TerminalFg;
 use crate::db::panel_states::StoredPanel;
 use crate::tabs::TabId;
 use crate::window_arrangement::{arrange, Arrangement, Inputs, SidebarSide};
@@ -74,6 +76,10 @@ pub enum TerminalMessage {
     /// The pointer pressed the strip (docked at the bottom) or the left edge
     /// (docked right).
     DragStart,
+    /// The pointer pressed the Claude column's left-edge divider.
+    ClaudeDragStart,
+    /// A double click on that divider: the column is its default width again.
+    ResetClaudeWidth,
     /// The pointer pressed the divider after child `after` of the split at
     /// `path` (empty is the root). `horizontal` is whether the children sit
     /// side by side on screen, so the divider moves with x.
@@ -135,9 +141,38 @@ pub enum TerminalMessage {
     /// on the focused pane (JRST-600). Unify with the chip-drop path
     /// (`apply_drop`) once both are on one branch.
     ShowOnFocusedPane(TerminalId),
+    /// "Show Claude panel" (palette, strip menu): open the Tab's Claude
+    /// panel (it keeps its mode and width).
+    ShowClaudePanel,
+    /// Cmd+Shift+L and the "Hide Claude panel" rows: close the panel when
+    /// it is on screen, else show it (Following the first time).
+    ToggleClaudePanel,
+    /// Focus the pane at this position.
+    FocusPane(usize),
+    /// A click inside the Claude panel: keyboard focus is the panel's, so
+    /// Cmd+W closes it (`TerminalState::claude_has_focus`).
+    FocusClaudePanel,
+    /// The Claude panel's x: close only the panel. The Claude session is not
+    /// touched and nothing is asked.
+    CloseClaudePanel,
+    /// The Following/Pinned chip on a following panel: pin it to this
+    /// session (also what the pin picker sends).
+    PinClaudePanel(String),
+    /// The chip on a pinned panel: follow again.
+    FollowClaudePanel,
+    /// The pin picker's button on the Claude panel: open or close its list.
+    ToggleClaudePicker,
+    /// A live Claude session chosen in the command palette: open the Claude
+    /// panel pinned to it.
+    OpenPinnedClaudePanel(String),
     /// The strip menu's "Unsplit": back to one pane showing the focused
     /// Terminal. The others stay open in the strip.
     Unsplit,
+    /// The Terminal menu's "Close Pane": what the focused pane's x sends (its
+    /// Terminal's `Close`). The app resolves it
+    /// (`TerminalState::close_focused_pane_message`); nothing when the panel
+    /// is hidden or the pane is empty.
+    CloseFocusedPane,
     /// The strip's menu button: open or close the menu (dock, folder, unsplit).
     ToggleActionsMenu,
     /// A click outside the open strip menu.
@@ -232,6 +267,8 @@ struct Drag {
 enum DragKind {
     /// The panel's height docked at the bottom, its width docked right.
     Panel { start_size: f32 },
+    /// The Claude column's width, dragged by its left edge.
+    Claude { start_size: f32 },
     /// The divider after column or row `index`, from the splits at the press.
     /// The divider after child `after` of the split at `path`, dragged along
     /// the screen axis `horizontal`, from the tree at the press.
@@ -335,6 +372,9 @@ pub struct TerminalState {
     /// Docked right: the panel body's laid-out size, once measured.
     body: Option<Size>,
     focused: bool,
+    /// The last click landed in the Claude panel (not persisted). Cleared by
+    /// a click in a Terminal pane or outside the panel.
+    claude_focused: bool,
     window: Size,
     cell: Option<(f32, f32)>,
     font: TermFont,
@@ -371,6 +411,11 @@ pub struct TerminalState {
     list: crate::terminal_list::TerminalList,
     /// Program names, kinds and CPU activity, fed by the activity tick.
     activity: super::activity::ActivityProbe,
+    /// Each Tab's most recently focused Terminal. Focusing a Claude panel
+    /// doesn't change it, so a following pane keeps its subject.
+    claude_focus: HashMap<TabId, TerminalId>,
+    /// The Claude panel's pin picker is open.
+    claude_picker: bool,
 }
 
 /// A banner about one Terminal, for the app to post. A click on it reveals
@@ -412,6 +457,7 @@ impl TerminalState {
             properties_open: false,
             body: None,
             focused: false,
+            claude_focused: false,
             window: Size::new(1100.0, 700.0),
             cell: None,
             font: TermFont::default(),
@@ -433,6 +479,8 @@ impl TerminalState {
             list_state: Default::default(),
             list: Default::default(),
             activity: super::activity::ActivityProbe::new(),
+            claude_focus: HashMap::new(),
+            claude_picker: false,
         }
     }
 
@@ -580,13 +628,17 @@ impl TerminalState {
                 match panel::toggle(scope.is_some(), self.panel.visible, has, self.focused) {
                     Toggle::Ignore => {}
                     Toggle::Show { create } => {
+                        self.claude_focused = false;
                         self.panel.visible = true;
                         self.focused = true;
                         if let (true, Some(scope)) = (create, scope) {
                             self.create(scope, self.panel.focused_pane);
                         }
                     }
-                    Toggle::SetFocus(f) => self.focused = f,
+                    Toggle::SetFocus(f) => {
+                        self.focused = f;
+                        self.claude_focused = false;
+                    }
                 }
             }
             TerminalMessage::Hover(slot, link) => {
@@ -608,6 +660,7 @@ impl TerminalState {
             }
             TerminalMessage::Mouse(slot, m) => {
                 if matches!(m.action, MouseAction::Press(_)) {
+                    self.claude_focused = false;
                     self.focus_slot(slot);
                     self.focused = true;
                 }
@@ -616,6 +669,7 @@ impl TerminalState {
                 }
             }
             TerminalMessage::Focus(slot) => {
+                self.claude_focused = false;
                 self.focus_slot(slot);
                 self.focused = true;
             }
@@ -624,13 +678,17 @@ impl TerminalState {
                     return self.update(TerminalMessage::ToggleFocus, scope);
                 }
             }
-            TerminalMessage::FocusApp => self.focused = false,
+            TerminalMessage::FocusApp => {
+                self.focused = false;
+                self.claude_focused = false;
+            }
             TerminalMessage::Moved(x, y) => self.pointer = Some((x, y)),
             TerminalMessage::PressedAt => {
                 // Unknown until the pointer moves after focus was taken.
                 let leaves = self.pointer.is_some_and(|(x, y)| self.press_leaves(x, y));
                 if leaves {
                     self.focused = false;
+                    self.claude_focused = false;
                 }
             }
             TerminalMessage::DragStart => {
@@ -639,6 +697,14 @@ impl TerminalState {
                     Dock::Left | Dock::Right => self.panel_width(),
                 };
                 self.drag = Some(Drag { start: None, kind: DragKind::Panel { start_size } });
+            }
+            TerminalMessage::ClaudeDragStart => {
+                let start_size = self.claude_column();
+                self.drag = Some(Drag { start: None, kind: DragKind::Claude { start_size } });
+            }
+            TerminalMessage::ResetClaudeWidth => {
+                self.panel.claude.reset_width();
+                self.sent_size.clear();
             }
             TerminalMessage::SplitDragStart { path, after, horizontal } => {
                 let start = self.panel.tree.clone();
@@ -651,6 +717,7 @@ impl TerminalState {
             TerminalMessage::DragMove(x, y) => {
                 let body = self.body();
                 let dock = self.dock;
+                let panel_width = self.panel_width();
                 if let Some(drag) = &mut self.drag {
                     match (&drag.kind, self.dock) {
                         (DragKind::Panel { start_size }, Dock::Bottom) => {
@@ -660,6 +727,10 @@ impl TerminalState {
                         (DragKind::Panel { start_size }, Dock::Left | Dock::Right) => {
                             let start = *drag.start.get_or_insert(x);
                             self.width = Some(panel::drag_width(dock, *start_size, start, x));
+                        }
+                        (DragKind::Claude { start_size }, _) => {
+                            let start = *drag.start.get_or_insert(x);
+                            self.panel.claude.set_width(panel::drag_claude_width(*start_size, start, x, panel_width));
                         }
                         (DragKind::Split { path, after, horizontal, start: tree }, dock) => {
                             let at = if *horizontal { x } else { y };
@@ -844,11 +915,66 @@ impl TerminalState {
                 self.focused = true;
                 self.create(scope, slot);
             }
+            TerminalMessage::ShowClaudePanel => {
+                self.actions_menu = false;
+                if scope.is_none() {
+                    return Task::none();
+                }
+                self.panel.claude.open();
+                self.panel.visible = true;
+                self.focus_after_opening_claude(scope);
+            }
+            TerminalMessage::ToggleClaudePanel => {
+                if self.claude_visible() {
+                    return self.update(TerminalMessage::CloseClaudePanel, scope);
+                }
+                return self.update(TerminalMessage::ShowClaudePanel, scope);
+            }
+            TerminalMessage::FocusClaudePanel => {
+                if self.claude_visible() {
+                    // The keyboard leaves the shell; Cmd+W reaches the app.
+                    self.focused = false;
+                    self.claude_focused = true;
+                }
+            }
+            TerminalMessage::CloseClaudePanel => {
+                self.claude_focused = false;
+                self.panel.claude.close();
+                self.claude_picker = false;
+            }
+            TerminalMessage::PinClaudePanel(session_id) => {
+                self.panel.claude.pin(&session_id);
+                self.claude_picker = false;
+            }
+            TerminalMessage::OpenPinnedClaudePanel(session_id) => {
+                self.actions_menu = false;
+                if scope.is_none() {
+                    return Task::none();
+                }
+                self.panel.claude.open_pinned(&session_id);
+                self.claude_picker = false;
+                self.panel.visible = true;
+                self.focus_after_opening_claude(scope);
+            }
+            TerminalMessage::ToggleClaudePicker => {
+                self.claude_picker = !self.claude_picker;
+            }
+            TerminalMessage::FollowClaudePanel => {
+                self.panel.claude.follow();
+            }
+            TerminalMessage::FocusPane(slot) => {
+                self.claude_focused = false;
+                self.renaming = None;
+                self.panel.focus(slot);
+                self.focused = true;
+            }
             TerminalMessage::Unsplit => {
                 self.actions_menu = false;
                 self.panel.unsplit();
                 self.reshow_panes();
             }
+            // Resolved by the app into Close before it gets here.
+            TerminalMessage::CloseFocusedPane => {}
             TerminalMessage::ToggleActionsMenu => self.actions_menu = !self.actions_menu,
             TerminalMessage::CloseActionsMenu => self.actions_menu = false,
             TerminalMessage::CyclePane(delta) => self.panel.cycle_focus(delta),
@@ -952,6 +1078,8 @@ impl TerminalState {
                     }
                     Route::ToggleSidebar => return Task::done(Message::ToggleSidebar),
                     Route::NextNeedsYou => return Task::done(Message::GoToNextNeedsYouTerminal),
+                    Route::ToggleClaudePanel => return self.update(TerminalMessage::ToggleClaudePanel, scope),
+                    Route::OpenSessionArchive => return Task::done(Message::OpenSessionArchive),
                     Route::Send(key) => {
                         if let Some(id) = self.focused_terminal() {
                             self.terminals.send_key(id, key);
@@ -1000,6 +1128,9 @@ impl TerminalState {
     pub fn sync(&mut self, scope: Option<&Scope>) {
         if scope.is_none() || !self.panel.visible {
             self.focused = false;
+        }
+        if scope.is_none() || !self.claude_visible() {
+            self.claude_focused = false;
         }
         let on_screen = scope.is_some() && self.panel.visible;
         self.on_screen = on_screen;
@@ -1125,6 +1256,25 @@ impl TerminalState {
         self.sent_size.clear();
     }
 
+    /// Keyboard focus is in the Claude panel (the last click was inside it and
+    /// it is on screen): Cmd+W closes the panel, not a Terminal or the Tab.
+    pub fn claude_has_focus(&self) -> bool {
+        self.claude_focused && !self.focused && self.claude_visible()
+    }
+
+    /// Opening the Claude panel: with a Terminal in the Tab the keyboard goes
+    /// to it; with none there is nothing to focus, so the panel takes focus
+    /// (Cmd+W then closes the panel, not the Tab).
+    fn focus_after_opening_claude(&mut self, scope: Option<&Scope>) {
+        let has_terminal = scope.is_some_and(|s| !self.strip(s).is_empty());
+        self.focused = has_terminal;
+        self.claude_focused = !has_terminal;
+    }
+
+    fn claude_visible(&self) -> bool {
+        self.panel.visible && self.panel.claude.open
+    }
+
     /// Whether key presses go to the Terminal instead of the app's shortcuts.
     pub fn takes_keys(&self, modal_open: bool) -> bool {
         panel::keys_go_to_terminal(self.focused, self.panel.visible, modal_open)
@@ -1137,6 +1287,67 @@ impl TerminalState {
             (None, _) => F::Unavailable,
             (Some(_), true) => F::Terminal,
             (Some(_), false) => F::App,
+        }
+    }
+
+    /// What the focused pane's x sends: its Terminal's `Close`. `None` (a
+    /// no-op) with no scope, a hidden panel or an empty pane.
+    pub fn close_focused_pane_message(&self, scope: Option<&Scope>) -> Option<TerminalMessage> {
+        if scope.is_none() || !self.panel.visible {
+            return None;
+        }
+        self.panel.focused_terminal().map(TerminalMessage::Close)
+    }
+
+    /// Live Claude sessions for the palette, as the active Tab sees them.
+    pub fn palette_claude_sessions(
+        &self,
+        scope: Option<&Scope>,
+        live: &[crate::claude::watcher::LiveSession],
+        home: Option<&str>,
+    ) -> Vec<crate::palette_results::SearchableSession> {
+        use crate::palette_results::{SearchableSession, SessionGroup};
+        let Some(scope) = scope else { return Vec::new() };
+        let g = crate::claude::panel::pick_groups(
+            live,
+            scope.tab.uuid(),
+            |t| {
+                self.roster
+                    .records()
+                    .iter()
+                    .find(|r| r.id.0 == t)
+                    .map_or_else(|| "a closed Terminal".to_string(), |r| r.name.clone())
+            },
+            home,
+        );
+        let to = |rows: Vec<crate::claude::panel::PickRow>, group| {
+            rows.into_iter()
+                .map(move |r| SearchableSession {
+                    session_id: r.session_id,
+                    title: r.title,
+                    folder: r.folder,
+                    place: r.place,
+                    status: r.status,
+                    group,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut out = to(g.this_tab, SessionGroup::ThisTab);
+        out.extend(to(g.other_tabs, SessionGroup::OtherTabs));
+        out.extend(to(g.outside, SessionGroup::Outside));
+        out
+    }
+
+    /// Which Claude panel command is offered: Show or Hide by whether the
+    /// panel is on screen; none without a page to scope it to.
+    pub fn palette_claude_panel(&self, scope: Option<&Scope>) -> crate::palette_results::ClaudePanelCommand {
+        use crate::palette_results::ClaudePanelCommand as C;
+        if scope.is_none() {
+            C::Hidden
+        } else if self.claude_visible() {
+            C::Hide
+        } else {
+            C::Show
         }
     }
 
@@ -1165,6 +1376,45 @@ impl TerminalState {
         }
     }
 
+    /// Every Terminal with a shell, with its foreground pid and which one is
+    /// its Tab's most recently focused (for the Claude watcher, ADR 0004).
+    /// `active` is the Tab whose panel is live; the others' focus comes from
+    /// what was remembered while they were active, else their parked panel.
+    pub fn claude_terminals(&mut self, active: Option<TabId>, parked: &crate::tab_state::Parked) -> Vec<TerminalFg> {
+        if let Some((tab, id)) = active.zip(self.panel.focused_terminal()) {
+            self.claude_focus.insert(tab, id);
+        }
+        let tabs: Vec<TabId> = self.roster.records().iter().map(|r| r.tab).collect();
+        for tab in tabs {
+            if self.claude_focus.contains_key(&tab) || Some(tab) == active {
+                continue;
+            }
+            let from_parked = parked.get(tab).and_then(|p| p.panel.as_ref()).and_then(|stored| {
+                PanelState::from_stored(stored, |key| self.roster.id_of_key(key)).focused_terminal()
+            });
+            if let Some(id) = from_parked {
+                self.claude_focus.insert(tab, id);
+            }
+        }
+        self.roster
+            .records()
+            .iter()
+            .filter(|r| r.shell)
+            .map(|r| TerminalFg {
+                tab: r.tab.uuid(),
+                terminal: r.id.0,
+                foreground_pid: self.terminals.foreground_pgid(r.id),
+                focused_in_tab: self.claude_focus.get(&r.tab) == Some(&r.id),
+            })
+            .collect()
+    }
+
+    /// What the active Tab's Claude panel shows now (`None` while it is
+    /// closed or the Terminal panel it draws in is hidden).
+    pub fn claude_screen(&self) -> Option<super::claude_panel::ClaudeMode> {
+        claude_screen_of(self.panel.visible, &self.panel.claude)
+    }
+
     /// Panes in the showing panel for this page, empty ones included; 0 when
     /// the panel isn't showing.
     pub fn palette_pane_count(&self, scope: Option<&Scope>) -> usize {
@@ -1173,7 +1423,12 @@ impl TerminalState {
 
     /// The panel for the current strip, if it is showing.
     /// `other_tabs` is every open Tab's title in bar order, for the "Move in" list.
-    pub fn panel_view(&self, scope: Option<&Scope>, other_tabs: &[(TabId, String)]) -> Option<Element<'_, Message>> {
+    pub fn panel_view(
+        &self,
+        scope: Option<&Scope>,
+        other_tabs: &[(TabId, String)],
+        claude: crate::claude::panel::Feed<'_>,
+    ) -> Option<Element<'_, Message>> {
         let scope = scope?;
         if !self.panel.visible {
             return None;
@@ -1185,6 +1440,7 @@ impl TerminalState {
             .into_iter()
             .filter_map(|id| Some((id, self.roster.get(id)?.name.clone())))
             .collect();
+        let contents = self.panel.tree.contents();
         let slots = (0..self.panel.pane_count())
             .map(|slot| {
                 let id = self.shown[slot];
@@ -1196,7 +1452,7 @@ impl TerminalState {
                     slot,
                     pane: id.map(|_| &self.panes[slot]),
                     too_small,
-                    offer: if id.is_none() { offer.clone() } else { Vec::new() },
+                    offer: if contents[slot].is_empty() { offer.clone() } else { Vec::new() },
                     notice: id.and_then(|id| {
                         let dead = self.terminals.frame(id).is_some_and(|f| f.dead);
                         let exited = self.roster.get(id).is_some_and(|r| r.shell) && self.terminals.is_exited(id);
@@ -1250,6 +1506,7 @@ impl TerminalState {
                 })
             })
             .collect();
+        let claude_view = self.panel.claude.open.then(|| self.claude_panel_view(&self.panel.claude.mode, scope, claude));
         let note = self
             .error
             .clone()
@@ -1262,6 +1519,10 @@ impl TerminalState {
             tree: &self.panel.tree,
             slots,
             items,
+            claude_panel: self.palette_claude_panel(Some(scope)),
+            claude_view,
+            items_empty: owned.is_empty(),
+            claude_width: self.claude_column(),
             dir_label: self.dir_for(scope).zip(self.dir_is_own(scope)).map(|(d, own)| {
                 let name =
                     d.file_name().map_or_else(|| d.display().to_string(), |n| n.to_string_lossy().into_owned());
@@ -1278,6 +1539,75 @@ impl TerminalState {
             height: self.height(),
             width: self.panel_width(),
         }))
+    }
+
+    /// What the Tab's Claude panel shows.
+    fn claude_panel_view(
+        &self,
+        mode: &ClaudeMode,
+        scope: &Scope,
+        feed: crate::claude::panel::Feed<'_>,
+    ) -> crate::views::claude_panel::ClaudePanelView {
+        use crate::claude::panel::FollowingView;
+        use crate::views::claude_panel::{ClaudePanelView, SessionHeader, Subject};
+        let header = |card: &crate::claude::panel::Card| SessionHeader {
+            session_id: card.session_id.clone(),
+            title: card.title(feed.home),
+            status: card.status_text(feed.now_ms),
+            frozen: card.is_frozen(),
+            last_from: None,
+            transcript: crate::views::claude_panel::transcript::TranscriptView::new(feed.transcripts, &card.session_id),
+            gauges: feed.gauges.panel(&card.session_id),
+        };
+        let (pinned, subject) = match mode {
+            ClaudeMode::Following => match feed.ui.following(scope.tab.uuid()) {
+                FollowingView::NoSession => (false, Subject::NoSession),
+                FollowingView::Session { card, last_from } => {
+                    let mut h = header(&card);
+                    h.last_from = last_from.map(|t| {
+                        self.roster
+                            .records()
+                            .iter()
+                            .find(|r| r.id.0 == t)
+                            .map_or_else(|| "a closed Terminal".to_string(), |r| r.name.clone())
+                    });
+                    (false, Subject::Session(h))
+                }
+            },
+            ClaudeMode::Pinned(id) => match feed.ui.card(id) {
+                Some(card) => (true, Subject::Session(header(card))),
+                // Not seen since the app started (restored pin of a session
+                // that has ended): still shown, as ended, never unpinned.
+                None => (
+                    true,
+                    Subject::Session(SessionHeader {
+                        session_id: id.clone(),
+                        title: id.chars().take(8).collect(),
+                        status: crate::claude::panel::ended_text(None),
+                        frozen: true,
+                        last_from: None,
+                        transcript: crate::views::claude_panel::transcript::TranscriptView::new(feed.transcripts, id),
+                        gauges: feed.gauges.panel(id),
+                    }),
+                ),
+            },
+        };
+        // The picker is open on request, and always in the empty state.
+        let picker = (self.claude_picker || matches!(subject, Subject::NoSession)).then(|| {
+            crate::claude::panel::pick_groups(
+                feed.live,
+                scope.tab.uuid(),
+                |t| {
+                    self.roster
+                        .records()
+                        .iter()
+                        .find(|r| r.id.0 == t)
+                        .map_or_else(|| "a closed Terminal".to_string(), |r| r.name.clone())
+                },
+                feed.home,
+            )
+        });
+        ClaudePanelView { pinned, subject, picker }
     }
 
     pub fn subscription(&self, modal_open: bool) -> Subscription<Message> {
@@ -1335,8 +1665,10 @@ impl TerminalState {
                     .map(|_| Message::Terminal(TerminalMessage::GitTick)),
             );
         }
-        if self.takes_keys(modal_open) {
+        if self.takes_keys(modal_open) || self.claude_has_focus() {
             // Needs the cursor position, which a press event doesn't carry.
+            // Also runs while the Claude panel has focus, so a click outside
+            // it clears that.
             subs.push(event::listen_with(|e, _status, _id| match e {
                 iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
                     Some(Message::Terminal(TerminalMessage::Moved(position.x, position.y)))
@@ -1346,6 +1678,8 @@ impl TerminalState {
                 }
                 _ => None,
             }));
+        }
+        if self.takes_keys(modal_open) {
             subs.push(event::listen_with(|e, _status, _id| match e {
                 iced::Event::Keyboard(keyboard::Event::KeyPressed {
                     physical_key,
@@ -1404,15 +1738,6 @@ impl TerminalState {
     /// Whether a left press at window point (`x`, `y`) is outside the panel.
     fn press_leaves(&self, x: f32, y: f32) -> bool {
         panel::press_leaves_panel(&self.shown_arrangement(), x, y)
-    }
-
-    /// Docked right: the panel body (w, h), measured once laid out. Before
-    /// that, what the arrangement gives the panel less its strip.
-    fn body_size(&self) -> (f32, f32) {
-        match self.body {
-            Some(b) => (b.width, b.height),
-            None => panel::pane_pixels(&self.shown_arrangement()),
-        }
     }
 
     pub fn dock(&self) -> Dock {
@@ -1921,8 +2246,21 @@ impl TerminalState {
     /// The panel body (every pane, strip excluded) in pixels.
     fn body(&self) -> (f32, f32) {
         match self.dock {
-            Dock::Bottom => panel::pane_pixels(&self.shown_arrangement()),
-            Dock::Left | Dock::Right => self.body_size(),
+            Dock::Bottom => panel::panes_beside_claude(panel::pane_pixels(&self.shown_arrangement()), self.claude_column()),
+            // Measured with the Claude column already beside it.
+            Dock::Left | Dock::Right => match self.body {
+                Some(b) => (b.width, b.height),
+                None => panel::panes_beside_claude(panel::pane_pixels(&self.shown_arrangement()), self.claude_column()),
+            },
+        }
+    }
+
+    /// Width of the Claude column beside the Panes; 0 while the panel is closed.
+    fn claude_column(&self) -> f32 {
+        if self.panel.claude.open {
+            panel::claude_column_width(self.panel.claude.width, self.panel_width())
+        } else {
+            0.0
         }
     }
 
@@ -2431,7 +2769,7 @@ mod tests {
         t.restore_panel(&panel("single", [Some("k1"), None, None, None]));
         t.sync(None);
         assert!(!t.panel_showing(None));
-        assert!(t.panel_view(None, &[]).is_none());
+        assert!(t.panel_view(None, &[], crate::claude::panel::Feed { live: &[], ui: &Default::default(), now_ms: 0, home: None, gauges: &Default::default(), transcripts: &Default::default() }).is_none());
         assert!(!t.takes_keys(false));
     }
 
@@ -2603,6 +2941,23 @@ mod tests {
     }
 
     #[test]
+    fn dragging_the_claude_divider_sets_the_width_and_a_double_click_resets_it() {
+        let mut t = TerminalState::new();
+        let _ = t.update(TerminalMessage::Window(Size::new(1400.0, 900.0)), None);
+        t.set_dock(Dock::Bottom);
+        t.panel.claude.open();
+        let _ = t.update(TerminalMessage::ClaudeDragStart, None);
+        assert!(t.dragging());
+        let _ = t.update(TerminalMessage::DragMove(900.0, 100.0), None);
+        let _ = t.update(TerminalMessage::DragMove(850.0, 100.0), None);
+        assert_eq!(t.panel.claude.width, Some(420.0 + 50.0));
+        let _ = t.update(TerminalMessage::DragEnd, None);
+        assert!(!t.dragging());
+        let _ = t.update(TerminalMessage::ResetClaudeWidth, None);
+        assert_eq!(t.panel.claude.width, None);
+    }
+
+    #[test]
     fn a_drag_past_the_limit_is_stored_as_asked_and_the_panel_grows_back_with_the_window() {
         let mut t = TerminalState::new();
         let _ = t.update(TerminalMessage::Window(Size::new(1100.0, 500.0)), None);
@@ -2738,6 +3093,167 @@ mod tests {
         t
     }
 
+    /// One Terminal k1 showing alone, synced.
+    fn single_k1() -> TerminalState {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a")]);
+        t.restore_panel(&panel("single", [Some("k1"), None, None, None]));
+        t.sync(Some(&a()));
+        t
+    }
+
+    #[test]
+    fn show_claude_panel_opens_the_panel_without_touching_the_panes() {
+        use crate::terminal::claude_panel::ClaudeMode;
+        let mut t = single_k1();
+        let k1 = t.roster.id_of_key("k1").unwrap();
+        let before = t.panel.tree.clone();
+        let _ = t.update(TerminalMessage::ShowClaudePanel, Some(&a()));
+        assert_eq!((t.panel.claude.open, t.panel.claude.mode.clone()), (true, ClaudeMode::Following));
+        assert_eq!((&t.panel.tree, t.panel.slots()[0]), (&before, Some(k1)), "the panel is not a Pane");
+        let _ = t.update(TerminalMessage::ShowClaudePanel, Some(&a()));
+        assert!(t.panel.claude.open, "a second run keeps it open");
+        assert_eq!(t.owned_by(&a()).len(), 1, "no Terminal was opened");
+    }
+
+    #[test]
+    fn a_claude_panel_stays_open_when_the_tabs_last_terminal_closes() {
+        let mut t = single_k1();
+        let k1 = t.roster.id_of_key("k1").unwrap();
+        let _ = t.update(TerminalMessage::ShowClaudePanel, Some(&a()));
+        let _ = t.update(TerminalMessage::CloseConfirmed(k1), Some(&a()));
+        t.sync(Some(&a()));
+        assert!(t.owned_by(&a()).is_empty());
+        assert!(t.panel.claude.open);
+        // And it is what gets stored for the Tab.
+        let stored = t.stored_panel();
+        let reloaded = PanelState::from_stored(&stored, |_| None);
+        assert!(reloaded.claude.open);
+    }
+
+    #[test]
+    fn a_click_in_the_claude_panel_focuses_it_and_a_terminal_click_clears_it() {
+        let mut t = single_k1();
+        let _ = t.update(TerminalMessage::FocusClaudePanel, Some(&a()));
+        assert!(!t.claude_has_focus(), "a closed panel takes no focus");
+        let _ = t.update(TerminalMessage::ShowClaudePanel, Some(&a()));
+        assert!(!t.claude_has_focus(), "opening it does not focus it");
+        let _ = t.update(TerminalMessage::FocusClaudePanel, Some(&a()));
+        assert!(t.claude_has_focus());
+        assert!(!t.takes_keys(false), "the shell no longer gets the keys");
+        let _ = t.update(TerminalMessage::FocusPane(0), Some(&a()));
+        assert!(!t.claude_has_focus());
+    }
+
+    #[test]
+    fn claude_focus_ends_on_app_focus_close_and_hide() {
+        let mut t = single_k1();
+        let _ = t.update(TerminalMessage::ShowClaudePanel, Some(&a()));
+        for end in [TerminalMessage::FocusApp, TerminalMessage::CloseClaudePanel, TerminalMessage::Focus(0)] {
+            let _ = t.update(TerminalMessage::ShowClaudePanel, Some(&a()));
+            let _ = t.update(TerminalMessage::FocusClaudePanel, Some(&a()));
+            assert!(t.claude_has_focus());
+            let _ = t.update(end, Some(&a()));
+            assert!(!t.claude_has_focus());
+        }
+        let _ = t.update(TerminalMessage::ShowClaudePanel, Some(&a()));
+        let _ = t.update(TerminalMessage::FocusClaudePanel, Some(&a()));
+        t.sync(None);
+        assert!(!t.claude_has_focus(), "no scope, no focus");
+    }
+
+    #[test]
+    fn closing_the_claude_panel_closes_only_the_panel() {
+        let mut t = single_k1();
+        let _ = t.update(TerminalMessage::ShowClaudePanel, Some(&a()));
+        let _ = t.update(TerminalMessage::CloseClaudePanel, Some(&a()));
+        assert!(!t.panel.claude.open);
+        assert_eq!(t.panel.slots()[0], t.roster.id_of_key("k1"), "the Terminal still shows");
+        assert_eq!(t.owned_by(&a()).len(), 1, "and is still open");
+    }
+
+    #[test]
+    fn pinning_following_and_opening_a_pinned_session_move_the_panel_mode() {
+        use crate::terminal::claude_panel::ClaudeMode;
+        let mut t = single_k1();
+        let _ = t.update(TerminalMessage::OpenPinnedClaudePanel("s1".into()), Some(&a()));
+        assert_eq!((t.panel.claude.open, t.panel.claude.mode.clone()), (true, ClaudeMode::Pinned("s1".into())));
+        let _ = t.update(TerminalMessage::PinClaudePanel("s2".into()), Some(&a()));
+        assert_eq!(t.panel.claude.mode, ClaudeMode::Pinned("s2".into()));
+        let _ = t.update(TerminalMessage::FollowClaudePanel, Some(&a()));
+        assert_eq!(t.panel.claude.mode, ClaudeMode::Following);
+        assert!(t.panel.claude.open, "following again leaves it open");
+    }
+
+    #[test]
+    fn choosing_another_terminal_keeps_the_claude_panel_where_it_is() {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a"), record("k2", "a")]);
+        t.restore_panel(&panel("single", [Some("k1"), None, None, None]));
+        t.sync(Some(&a()));
+        let (k1, k2) = (t.roster.id_of_key("k1").unwrap(), t.roster.id_of_key("k2").unwrap());
+        let _ = t.update(TerminalMessage::ShowClaudePanel, Some(&a()));
+        let _ = t.update(TerminalMessage::Select(k2), Some(&a()));
+        assert!(t.panel.claude.open);
+        let _ = t.update(TerminalMessage::Select(k1), Some(&a()));
+        assert!(t.panel.claude.open);
+        assert!(t.panel.groups.is_empty());
+    }
+
+    #[test]
+    fn toggle_claude_panel_closes_then_restores_mode_and_shows_a_hidden_panel() {
+        use crate::terminal::claude_panel::ClaudeMode;
+        let mut t = single_k1();
+        let _ = t.update(TerminalMessage::ToggleClaudePanel, Some(&a()));
+        assert_eq!((t.panel.claude.open, t.panel.claude.mode.clone()), (true, ClaudeMode::Following));
+        let _ = t.update(TerminalMessage::OpenPinnedClaudePanel("s1".into()), Some(&a()));
+        let _ = t.update(TerminalMessage::ToggleClaudePanel, Some(&a()));
+        assert!(!t.panel.claude.open);
+        assert_eq!(
+            t.palette_claude_panel(Some(&a())),
+            crate::palette_results::ClaudePanelCommand::Show
+        );
+        // Hide the Terminal panel: toggling shows both, in the same mode.
+        t.panel.visible = false;
+        let _ = t.update(TerminalMessage::ToggleClaudePanel, Some(&a()));
+        assert!(t.panel.claude.open && t.panel.visible);
+        assert_eq!(t.panel.claude.mode, ClaudeMode::Pinned("s1".into()));
+    }
+
+    #[test]
+    fn opening_the_claude_panel_with_no_terminal_gives_it_focus() {
+        for msg in [
+            TerminalMessage::ShowClaudePanel,
+            TerminalMessage::ToggleClaudePanel,
+            TerminalMessage::OpenPinnedClaudePanel("s1".into()),
+        ] {
+            let mut t = TerminalState::new();
+            let _ = t.update(msg.clone(), Some(&a()));
+            assert!(t.claude_has_focus(), "{msg:?}");
+            assert!(!t.focused);
+        }
+    }
+
+    #[test]
+    fn opening_the_claude_panel_with_a_terminal_keeps_focus_on_it() {
+        let mut t = single_k1();
+        let _ = t.update(TerminalMessage::ShowClaudePanel, Some(&a()));
+        assert!(t.focused && !t.claude_has_focus());
+    }
+
+    #[test]
+    fn show_claude_panel_at_four_panes_still_opens() {
+        let mut t = grid_of_four();
+        let before = t.panel.tree.clone();
+        let _ = t.update(TerminalMessage::ShowClaudePanel, Some(&a()));
+        assert_eq!(t.panel.tree, before);
+        assert!(t.panel.claude.open);
+        assert_eq!(
+            t.palette_claude_panel(Some(&a())),
+            crate::palette_results::ClaudePanelCommand::Hide
+        );
+    }
+
     #[test]
     fn cycling_pane_focus_follows_tree_order_and_wraps() {
         let mut t = grid_of_four();
@@ -2763,6 +3279,33 @@ mod tests {
             let _ = t.update(TerminalMessage::CloseConfirmed(id(&t, k)), Some(&a()));
         }
         assert_eq!((t.panel.pane_count(), t.panel.slots()), (1, [None; MAX_PANES]));
+    }
+
+    #[test]
+    fn close_pane_menu_targets_the_focused_terminal_and_is_a_no_op_otherwise() {
+        let mut t = grid_of_four();
+        let _ = t.update(TerminalMessage::Focus(2), Some(&a()));
+        let want = t.panel.focused_terminal().unwrap();
+        t.panel.visible = true;
+        assert!(matches!(
+            t.close_focused_pane_message(Some(&a())),
+            Some(TerminalMessage::Close(id)) if id == want
+        ));
+        assert!(t.close_focused_pane_message(None).is_none());
+        t.panel.visible = false;
+        assert!(t.close_focused_pane_message(Some(&a())).is_none());
+    }
+
+    #[test]
+    fn split_at_four_panes_and_unsplit_with_one_change_nothing() {
+        let mut t = grid_of_four();
+        let _ = t.update(TerminalMessage::Split, Some(&a()));
+        assert_eq!(t.panel.pane_count(), 4);
+        let _ = t.update(TerminalMessage::Unsplit, Some(&a()));
+        let before = t.panel.pane_count();
+        let _ = t.update(TerminalMessage::Unsplit, Some(&a()));
+        assert_eq!(t.panel.pane_count(), before);
+        assert_eq!(t.owned_by(&a()).len(), 4);
     }
 
     #[test]
@@ -2997,6 +3540,20 @@ mod tests {
     }
 
     #[test]
+    fn a_claude_panel_is_not_a_row_or_a_count_in_the_terminal_list() {
+        let mut t = TerminalState::new();
+        let one = open_sh(&mut t, 1);
+        t.panel.show(one);
+        t.panel.visible = true;
+        t.panel.claude.open_following();
+        t.refresh_list(&tabs(&[1]), Some(Scope::tab_n(1)), std::time::Instant::now());
+        assert_eq!(rows(&t), vec![one]);
+        assert_eq!(t.list().counts.idle, 1);
+        assert_eq!(t.list().first_needing_you(), None);
+        finish(&mut t);
+    }
+
+    #[test]
     fn a_terminal_that_needs_you_moves_in_and_out_of_needs_you() {
         let mut t = TerminalState::new();
         let (one, two) = (open_sh(&mut t, 1), open_sh(&mut t, 1));
@@ -3125,3 +3682,34 @@ mod tests {
     }
 }
 
+
+/// What the Claude panel shows (none while it is closed or the Terminal panel
+/// it draws in is hidden).
+fn claude_screen_of(
+    panel_visible: bool,
+    claude: &super::claude_panel::ClaudePanel,
+) -> Option<super::claude_panel::ClaudeMode> {
+    (panel_visible && claude.open).then(|| claude.mode.clone())
+}
+
+#[cfg(test)]
+mod claude_screen_tests {
+    use super::claude_screen_of;
+    use crate::terminal::claude_panel::{ClaudeMode, ClaudePanel};
+
+    fn open(mode: ClaudeMode) -> ClaudePanel {
+        ClaudePanel { open: true, mode, width: None }
+    }
+
+    #[test]
+    fn the_watcher_is_told_the_session_only_while_the_panel_is_open_and_visible() {
+        let pinned = ClaudeMode::Pinned("s".into());
+        assert_eq!(claude_screen_of(true, &open(pinned.clone())), Some(pinned.clone()));
+        assert_eq!(claude_screen_of(true, &open(ClaudeMode::Following)), Some(ClaudeMode::Following));
+        // Hidden Terminal panel: nothing on screen.
+        assert_eq!(claude_screen_of(false, &open(pinned.clone())), None);
+        // Closed Claude panel: nothing on screen, whatever it was pinned to.
+        let closed = ClaudePanel { open: false, mode: pinned, width: None };
+        assert_eq!(claude_screen_of(true, &closed), None);
+    }
+}

@@ -16,6 +16,7 @@ pub mod activity;
 pub mod age;
 pub mod attention;
 mod chip_drag;
+pub mod claude_panel;
 mod engine;
 pub mod git;
 mod input;

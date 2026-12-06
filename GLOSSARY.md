@@ -213,9 +213,9 @@ _Avoid_: Agent, worker, child session
 How much of the Claude account's plan allowances has been spent, and when each one resets. It belongs to the account, never to a single Claude session; a Claude session's numbers are its tokens and context.
 _Avoid_: Limits, quota, session usage
 
-**Claude pane**:
-A Pane showing a Claude session instead of a Terminal: its Transcript, under a strip of gauges (Context, Cache, estimated cost) that each open their detail in place. A following Claude pane shows whatever Claude session its tab's focused Terminal is running, and keeps showing the last one when that Terminal runs no Claude. A pinned one stays on one particular Claude session wherever it runs, in any tab or outside the app, and keeps showing it after it ends. A tab has at most one following Claude pane. A Claude pane isn't a Terminal: closing it never touches its Claude session.
-_Avoid_: Claude panel, agent pane, inspector
+**Claude panel**:
+A tab's own view of a Claude session, beside its Terminal panel's Panes rather than among them: its Transcript, under a strip of gauges (Context, Cache, estimated cost) that each open their detail in place. It is open or closed, has a width, and is saved with the tab's arrangement. A following Claude panel shows whatever Claude session its tab's focused Terminal is running, and keeps showing the last one when that Terminal runs no Claude. A pinned one stays on one particular Claude session wherever it runs, in any tab or outside the app, and keeps showing it after it ends. A tab has exactly one. A Claude panel isn't a Pane or a Terminal: it doesn't count toward the four-Pane limit, and closing it never touches its Claude session.
+_Avoid_: Claude pane (the old name, from when it was a Pane), agent pane, inspector
 
 **Transcript**:
 A Claude session's prompts and what Claude did for each, step by step, with its Subagents. Picking a Subagent shows that Subagent's own Transcript.

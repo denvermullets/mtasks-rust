@@ -54,6 +54,12 @@ pub enum PaletteNav {
     /// Back to one Pane (`TerminalMessage::Unsplit`), as the strip menu's
     /// "Unsplit" does.
     UnsplitTerminal,
+    /// Open the Tab's Claude panel, following
+    /// (`TerminalMessage::ToggleClaudePanel`).
+    ToggleClaudePanel,
+    /// Open the Claude panel pinned to this live session
+    /// (`TerminalMessage::OpenPinnedClaudePanel`).
+    ClaudeSession { session_id: String },
     /// A centre drop of this Terminal on the focused Pane
     /// (`TerminalMessage::ShowOnFocusedPane`).
     ShowTerminalHere(crate::terminal::TerminalId),
@@ -63,6 +69,10 @@ pub enum PaletteNav {
     Tab(usize),
     /// Open the Settings modal (`Message::OpenSettings`).
     Settings,
+    /// Open or focus the Session archive Tab (`Message::OpenSessionArchive`).
+    SessionArchive,
+    /// Open or focus the Shortcuts Tab (`Message::OpenShortcuts`).
+    Shortcuts,
     /// Open the changelog (`Message::OpenWhatsNew`).
     WhatsNew,
     /// Collapse or expand the teams sidebar (`Message::ToggleSidebar`).
@@ -95,6 +105,13 @@ impl PaletteNav {
         )
     }
 
+    /// The row is listed but can't be chosen (it says why in its secondary
+    /// line): the view draws it muted and choosing it does nothing.
+    pub fn is_disabled(&self) -> bool {
+        // No row is disabled now: the Claude rows were, at four panes.
+        false
+    }
+
     /// The kind label shown on a row, so rows can be scanned by kind.
     pub fn label(&self) -> &'static str {
         match self {
@@ -116,8 +133,12 @@ impl PaletteNav {
             | PaletteNav::SetTerminalDock(_)
             | PaletteNav::SplitTerminal
             | PaletteNav::UnsplitTerminal
+            | PaletteNav::ToggleClaudePanel
+            | PaletteNav::ClaudeSession { .. }
             | PaletteNav::ShowTerminalHere(_)
             | PaletteNav::Settings
+            | PaletteNav::SessionArchive
+            | PaletteNav::Shortcuts
             | PaletteNav::WhatsNew
             | PaletteNav::ToggleSidebar
             | PaletteNav::MoveSidebar(_)
@@ -202,8 +223,92 @@ pub enum TerminalFocus {
 /// Local data the palette searches, owned so `PaletteState` can keep it and
 /// recompute rows on every keystroke. Issues and projects of archived teams,
 /// and those teams themselves, are already left out when this is loaded.
+/// Which Claude panel command is offered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ClaudePanelCommand {
+    /// No page to scope it to: not offered.
+    #[default]
+    Hidden,
+    /// "Show Claude panel" (also brings back a hidden Terminal panel).
+    Show,
+    /// "Hide Claude panel": it is on screen.
+    Hide,
+}
+
+impl ClaudePanelCommand {
+    /// The command's label, if offered.
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            Self::Hidden => None,
+            Self::Show => Some("Show Claude panel"),
+            Self::Hide => Some("Hide Claude panel"),
+        }
+    }
+}
+
+/// A live Claude session as the palette searches it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchableSession {
+    pub session_id: String,
+    pub title: String,
+    pub folder: Option<String>,
+    /// The Terminal's name, or "outside".
+    pub place: String,
+    pub status: String,
+    pub group: SessionGroup,
+}
+
+/// Where a live session runs, from the active Tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionGroup {
+    ThisTab,
+    OtherTabs,
+    Outside,
+}
+
+impl SessionGroup {
+    fn label(self) -> &'static str {
+        match self {
+            SessionGroup::ThisTab => "This tab",
+            SessionGroup::OtherTabs => "Other tabs",
+            SessionGroup::Outside => "Outside the app",
+        }
+    }
+}
+
+/// The palette's rows for live Claude sessions: this tab's first, then other
+/// tabs', then outside the app. Typed for (an empty search lists none, so the
+/// palette doesn't fill up). None while the panel isn't showing.
+pub fn claude_session_rows(needle: &str, data: &PaletteData) -> Vec<PaletteRow> {
+    if !data.terminal_panel_showing || needle.is_empty() {
+        return Vec::new();
+    }
+    let mut rows = Vec::new();
+    for group in [SessionGroup::ThisTab, SessionGroup::OtherTabs, SessionGroup::Outside] {
+        for s in data.claude_sessions.iter().filter(|s| s.group == group) {
+            let haystack = format!("claude {} {} {}", s.title, s.folder.as_deref().unwrap_or(""), s.place);
+            if !name_matches(needle, &haystack) {
+                continue;
+            }
+            let detail = [Some(group.label()), Some(s.place.as_str()), Some(s.status.as_str()), s.folder.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" \u{b7} ");
+            rows.push(PaletteRow {
+                primary: format!("Claude: {}", s.title),
+                secondary: detail,
+                nav: PaletteNav::ClaudeSession { session_id: s.session_id.clone() },
+            });
+        }
+    }
+    rows
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PaletteData {
+    /// Live Claude sessions (see `claude_session_rows`).
+    pub claude_sessions: Vec<SearchableSession>,
     pub issues: Vec<SearchableIssue>,
     /// The selected team; its issues rank first. `None` ranks none first.
     pub current_team_id: Option<String>,
@@ -222,6 +327,8 @@ pub struct PaletteData {
     pub terminal_panel_showing: bool,
     /// Panes in the showing panel, empty ones included (0 while it is hidden).
     pub terminal_pane_count: usize,
+    /// Whether "Show Claude panel" is offered right now.
+    pub claude_panel: ClaudePanelCommand,
     /// This Tab's Terminals (name, in strip order) the focused Pane isn't
     /// showing; empty while the panel is hidden.
     pub other_terminals: Vec<(crate::terminal::TerminalId, String)>,
@@ -448,6 +555,15 @@ fn push_commands(needle: &str, data: &PaletteData, rows: &mut Vec<PaletteRow>) {
             nav: PaletteNav::SplitTerminal,
         });
     }
+    if let Some(label) = data.claude_panel.label().filter(|l| name_matches(needle, l)) {
+        let hide = data.claude_panel == ClaudePanelCommand::Hide;
+        rows.push(PaletteRow {
+            primary: label.to_string(),
+            secondary: if hide { "Close the Claude panel for this tab" } else { "Open the Claude panel for this tab" }
+                .to_string(),
+            nav: PaletteNav::ToggleClaudePanel,
+        });
+    }
     if data.terminal_panel_showing && data.terminal_pane_count > 1 && name_matches(needle, "Unsplit") {
         rows.push(PaletteRow {
             primary: "Unsplit".to_string(),
@@ -469,6 +585,7 @@ fn push_commands(needle: &str, data: &PaletteData, rows: &mut Vec<PaletteRow>) {
             }
         }
     }
+    rows.extend(claude_session_rows(needle, data));
     match data.terminal_focus {
         TerminalFocus::App if name_matches(needle, "Focus Terminal") => {
             rows.push(PaletteRow {
@@ -538,6 +655,21 @@ fn push_views(needle: &str, data: &PaletteData, rows: &mut Vec<PaletteRow>) {
             primary: "Settings".to_string(),
             secondary: "Shortcut: ,".to_string(),
             nav: PaletteNav::Settings,
+        });
+    }
+    if !needle.is_empty() && name_matches(needle, "Shortcuts") {
+        rows.push(PaletteRow {
+            primary: "Shortcuts".to_string(),
+            secondary: "Shortcut: ?".to_string(),
+            nav: PaletteNav::Shortcuts,
+        });
+    }
+    // Typed for, not listed by default: the empty palette stays views + teams.
+    if !needle.is_empty() && name_matches(needle, "Session archive") {
+        rows.push(PaletteRow {
+            primary: "Session archive".to_string(),
+            secondary: "Claude usage".to_string(),
+            nav: PaletteNav::SessionArchive,
         });
     }
     // Typed for, not listed by default, like the sidebar toggle.
@@ -1169,6 +1301,62 @@ mod tests {
     }
 
     #[test]
+    fn the_claude_panel_row_reads_show_or_hide() {
+        let rows = |claude_panel| {
+            let d = PaletteData { claude_panel, ..PaletteData::default() };
+            palette_results("claude panel", &d).into_iter().filter(|r| r.nav == PaletteNav::ToggleClaudePanel).collect::<Vec<_>>()
+        };
+        assert!(rows(ClaudePanelCommand::Hidden).is_empty());
+        let show = rows(ClaudePanelCommand::Show);
+        assert_eq!(show.len(), 1);
+        assert_eq!(show[0].primary, "Show Claude panel");
+        assert!(!show[0].nav.is_disabled());
+        let hide = rows(ClaudePanelCommand::Hide);
+        assert_eq!(hide.len(), 1);
+        assert_eq!(hide[0].primary, "Hide Claude panel");
+    }
+
+    #[test]
+    fn live_claude_sessions_are_rows_in_three_groups() {
+        let session = |id: &str, group, place: &str| SearchableSession {
+            session_id: id.into(),
+            title: format!("work {id}"),
+            folder: Some("~/api".into()),
+            place: place.into(),
+            status: "Idle".into(),
+            group,
+        };
+        let mut d = PaletteData {
+            terminal_panel_showing: true,
+            terminal_pane_count: 2,
+            claude_sessions: vec![
+                session("c", SessionGroup::Outside, "outside"),
+                session("a", SessionGroup::ThisTab, "build"),
+                session("b", SessionGroup::OtherTabs, "api"),
+            ],
+            ..PaletteData::default()
+        };
+        assert!(claude_session_rows("", &d).is_empty(), "typed for, not listed");
+        let rows = claude_session_rows("work", &d);
+        let ids: Vec<_> = rows
+            .iter()
+            .map(|r| match &r.nav {
+                PaletteNav::ClaudeSession { session_id } => session_id.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert!(rows[0].secondary.starts_with("This tab"));
+        assert!(rows[1].secondary.starts_with("Other tabs"));
+        assert!(rows[2].secondary.starts_with("Outside the app"));
+        assert_eq!(claude_session_rows("outside", &d).len(), 1);
+        d.terminal_pane_count = 4;
+        assert_eq!(claude_session_rows("work", &d).len(), 3, "four panes don't matter: the panel is not a Pane");
+        d.terminal_panel_showing = false;
+        assert!(claude_session_rows("work", &d).is_empty());
+    }
+
+    #[test]
     fn unsplit_is_offered_only_while_showing_more_than_one_pane() {
         let unsplit = |terminal_panel_showing, terminal_pane_count| {
             let d = PaletteData { terminal_panel_showing, terminal_pane_count, ..PaletteData::default() };
@@ -1215,6 +1403,18 @@ mod tests {
         };
         assert!(hide(true));
         assert!(!hide(false));
+    }
+
+    #[test]
+    fn shortcuts_command_is_found_by_name() {
+        let rows = palette_results("shortcut", &PaletteData::default());
+        assert!(rows.iter().any(|r| r.nav == PaletteNav::Shortcuts));
+    }
+
+    #[test]
+    fn session_archive_command_is_found_by_name() {
+        let rows = palette_results("session arch", &PaletteData::default());
+        assert!(rows.iter().any(|r| r.nav == PaletteNav::SessionArchive));
     }
 
     #[test]

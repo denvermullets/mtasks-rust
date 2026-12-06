@@ -553,6 +553,14 @@ pub struct PanelView<'a> {
     pub slots: Vec<PaneView<'a>>,
     /// The team's Terminals, in strip order.
     pub items: Vec<StripItem>,
+    /// Whether the menu's "Show Claude panel" row is offered.
+    pub claude_panel: crate::palette_results::ClaudePanelCommand,
+    /// The Claude panel's content, while it is open.
+    pub claude_view: Option<crate::views::claude_panel::ClaudePanelView>,
+    /// The Claude panel's width.
+    pub claude_width: f32,
+    /// The Tab has no Terminal in its strip.
+    pub items_empty: bool,
     /// A line for the strip, such as an exited notice or a spawn error.
     pub note: Option<String>,
     /// The strip's starting folder and whose it is ("Project folder: api"),
@@ -729,6 +737,9 @@ const RENAME_KEY: &str = "terminal-rename";
 pub fn rename_input_id() -> iced::widget::Id {
     crate::undo_input::id(RENAME_KEY)
 }
+
+/// A pin, drawn at the strip button's end when the pane is pinned.
+pub(crate) const ICON_PIN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5l4 4-2 .5-2.5 2.5.5 2.5-1 1-2.5-2.5-3.5 3.5M6.5 4.5l-1 1 5 5"/></svg>"##;
 
 fn strip_button<'a>(item: StripItem) -> Element<'a, Message> {
     if let Some(draft) = item.editing {
@@ -1269,13 +1280,24 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
         .on_press_maybe(can_split.then_some(Message::Terminal(TerminalMessage::Split)))
         .style(icon_button_style(false));
     strip = strip.push(hint(split, if can_split { "Split Terminal" } else { "Four panes is the most" }));
+    // Claude panel toggle: shaded while open, outlined while closed. Not
+    // offered without a scope (`Hidden`).
+    if let Some((icon, tip)) = claude_toggle(p.claude_panel) {
+        let toggle = button(strip_icon(icon, t::text_secondary()))
+            .padding([3, 5])
+            .on_press(Message::Terminal(TerminalMessage::ToggleClaudePanel))
+            .style(icon_button_style(false));
+        strip = strip.push(hint(toggle, tip));
+    }
     // Everything else lives in the menu: dock side, folder, unsplit.
     let open = p.actions_open;
     let anchor = button(strip_icon(ICON_MENU, t::text_secondary()))
         .padding([3, 5])
         .on_press(Message::Terminal(TerminalMessage::ToggleActionsMenu))
         .style(icon_button_style(open));
-    let actions = open.then(|| actions_menu(p.dock, p.tree.pane_count() > 1, p.dir_label, p.dir_blocked, p.can_clear_dir));
+    let actions = open.then(|| {
+        actions_menu(p.dock, p.tree.pane_count() > 1, p.claude_panel, p.dir_label, p.dir_blocked, p.can_clear_dir)
+    });
     strip = strip.push(dropdown(anchor, actions, ACTIONS_MENU_W, Message::Terminal(TerminalMessage::CloseActionsMenu)));
     // Hide the panel, as Cmd+J does. Every Terminal keeps running.
     let hide = button(strip_icon(ICON_CLOSE, t::text_secondary()))
@@ -1305,8 +1327,24 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
     // are dividers that a drag moves (`SplitDragStart`).
     let grid = tree_view(&p.tree.root, &mut Vec::new(), p.dock, &mut p.slots.into_iter());
     let grid = column![].width(Length::Fill).height(Length::Fill).push(menu).push(grid);
+    // The Claude panel is a full-height column right of the strip and Panes.
+    // With no Terminal in the Tab it is all the panel shows, under the strip.
+    let claude_width = p.claude_width;
+    let no_terminals = p.items_empty;
+    let claude = p.claude_view.map(|view| claude_column(view, claude_width, !no_terminals));
+    let (grid, claude): (Element<'a, Message>, Option<Element<'a, Message>>) = match claude {
+        Some(c) if no_terminals => (c, None),
+        other => (grid.into(), other),
+    };
     match p.dock {
-        Dock::Bottom => column![strip, grid].width(Length::Fill).height(Length::Fixed(p.height)).into(),
+        Dock::Bottom => {
+            let content = column![strip, grid].width(Length::Fill).height(Length::Fill);
+            let sides: Element<'a, Message> = match claude {
+                Some(c) => row![content, c].into(),
+                None => content.into(),
+            };
+            container(sides).width(Length::Fill).height(Length::Fixed(p.height)).into()
+        }
         Dock::Left | Dock::Right => {
             // Pane sizes come from the body as laid out: its height depends on
             // the bars above it, which the Terminal state doesn't know.
@@ -1321,6 +1359,10 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
                 None,
             );
             let content = column![strip, body].width(Length::Fill).height(Length::Fill);
+            let content: Element<'a, Message> = match claude {
+                Some(c) => row![content, c].into(),
+                None => content.into(),
+            };
             let sides: Element<'a, Message> = if p.dock == Dock::Left { row![content, handle].into() } else { row![handle, content].into() };
             container(sides)
                 .width(Length::Fixed(p.width))
@@ -1328,6 +1370,36 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
                 .into()
         }
     }
+}
+
+/// The Claude panel as a rounded panel of its own: a full-height column of
+/// `width` right of the strip and Panes.
+/// With `resizable`, a divider on its left edge (inside `width`) drags the
+/// width and a double click resets it.
+fn claude_column<'a>(
+    view: crate::views::claude_panel::ClaudePanelView,
+    width: f32,
+    resizable: bool,
+) -> Element<'a, Message> {
+    let inner = container(crate::views::claude_panel::body(view))
+        .padding(crate::terminal::panel::PANE_PADDING)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_theme: &Theme| container::Style {
+            background: Some(iced::Background::Color(t::base(t::bg_primary()))),
+            ..Default::default()
+        });
+    if !resizable {
+        return crate::views::panel_card::card(inner, Length::Fixed(width), Length::Fill);
+    }
+    let divider = crate::views::panel_card::sash(
+        crate::views::panel_card::SashAxis::Vertical,
+        HANDLE_WIDTH,
+        Message::Terminal(TerminalMessage::ClaudeDragStart),
+        Some(Message::Terminal(TerminalMessage::ResetClaudeWidth)),
+    );
+    let card = crate::views::panel_card::card(inner, Length::Fixed((width - HANDLE_WIDTH).max(0.0)), Length::Fill);
+    row![divider, card].into()
 }
 
 /// The strip's grip, the only handle that moves the panel. Its press is its
@@ -1367,16 +1439,31 @@ pub fn move_ghost<'a>(x: f32, y: f32) -> Element<'a, Message> {
 const ICON_SPLIT_COLUMNS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2"><rect x="1.6" y="2.6" width="12.8" height="10.8" rx="2"/><path d="M8 2.6v10.8"/></svg>"##;
 const ICON_SPLIT_ROWS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2"><rect x="1.6" y="2.6" width="12.8" height="10.8" rx="2"/><path d="M1.6 8h12.8"/></svg>"##;
 const ICON_CLOSE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>"##;
+/// The side-panel toggle: a rounded frame with a divider near the right edge.
+pub(crate) const ICON_CLAUDE_PANEL_OUTLINE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2" stroke-linejoin="round"><rect x="1.6" y="2.6" width="12.8" height="10.8" rx="2"/><path d="M10 2.6v10.8"/></svg>"##;
+/// The same frame with its right part shaded (the panel is open).
+pub(crate) const ICON_CLAUDE_PANEL_FILLED: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2" stroke-linejoin="round"><rect x="1.6" y="2.6" width="12.8" height="10.8" rx="2"/><path d="M10 2.6h2.4a2 2 0 0 1 2 2v6.8a2 2 0 0 1-2 2H10z" fill="#000"/></svg>"##;
 const ICON_MENU: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"><path d="M3 4.5h10M3 8h10M3 11.5h10"/></svg>"##;
 
 /// Width of the strip's menu.
 const ACTIONS_MENU_W: f32 = 240.0;
 
+/// The strip toggle's icon and tooltip for the panel's state; `None` when
+/// there is no scope to show it for.
+fn claude_toggle(cmd: crate::palette_results::ClaudePanelCommand) -> Option<(&'static str, &'static str)> {
+    use crate::palette_results::ClaudePanelCommand as C;
+    match cmd {
+        C::Hidden => None,
+        C::Show => Some((ICON_CLAUDE_PANEL_OUTLINE, "Show Claude panel (\u{21e7}\u{2318}L)")),
+        C::Hide => Some((ICON_CLAUDE_PANEL_FILLED, "Hide Claude panel (\u{21e7}\u{2318}L)")),
+    }
+}
+
 fn strip_icon<'a>(source: &'static str, color: Color) -> Element<'a, Message> {
     strip_icon_sized(source, color, 14.0)
 }
 
-fn strip_icon_sized<'a>(source: &'static str, color: Color, size: f32) -> Element<'a, Message> {
+pub(crate) fn strip_icon_sized<'a>(source: &'static str, color: Color, size: f32) -> Element<'a, Message> {
     svg(svg::Handle::from_memory(source.as_bytes()))
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
@@ -1430,10 +1517,23 @@ fn menu_row<'a>(label: &'a str, detail: Option<String>, on_press: Option<Message
         .into()
 }
 
+/// The menu's "Show Claude panel" row.
+fn claude_menu_row<'a>(claude: crate::palette_results::ClaudePanelCommand) -> Element<'a, Message> {
+    use crate::palette_results::ClaudePanelCommand as C;
+    let on = claude != C::Hidden;
+    let detail = if claude == C::Hide { "Close the Claude panel for this tab" } else { "Open the Claude panel for this tab" };
+    menu_row(
+        claude.label().unwrap_or("Show Claude panel"),
+        Some(detail.to_string()),
+        on.then_some(Message::Terminal(TerminalMessage::ToggleClaudePanel)),
+    )
+}
+
 /// The strip's menu: dock side, the starting folder, and unsplit.
 fn actions_menu<'a>(
     dock: Dock,
     split: bool,
+    claude: crate::palette_results::ClaudePanelCommand,
     dir_label: Option<String>,
     dir_blocked: Option<&'static str>,
     can_clear_dir: bool,
@@ -1467,6 +1567,7 @@ fn actions_menu<'a>(
             Some(Message::Terminal(TerminalMessage::Unsplit)),
         ));
     }
+    items = items.push(claude_menu_row(claude));
     container(items.padding(4))
         .width(Length::Fill)
         .style(|_theme: &Theme| container::Style {
@@ -1589,6 +1690,18 @@ mod tests {
         let a = row_of("a");
         assert_eq!(changed_rows(std::slice::from_ref(&a), &[a.clone(), a.clone()]), vec![0, 1]);
         assert_eq!(changed_rows(&[], &[a]), vec![0]);
+    }
+
+    #[test]
+    fn claude_toggle_follows_the_panel_state() {
+        use crate::palette_results::ClaudePanelCommand as C;
+        assert!(claude_toggle(C::Hidden).is_none());
+        let (icon, tip) = claude_toggle(C::Show).unwrap();
+        assert_eq!(icon, ICON_CLAUDE_PANEL_OUTLINE);
+        assert!(tip.starts_with("Show Claude panel"));
+        let (icon, tip) = claude_toggle(C::Hide).unwrap();
+        assert_eq!(icon, ICON_CLAUDE_PANEL_FILLED);
+        assert!(tip.starts_with("Hide Claude panel"));
     }
 
     #[test]

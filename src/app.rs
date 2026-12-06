@@ -35,6 +35,7 @@ use crate::views::{
 };
 
 mod form_keys;
+mod claude_wiring;
 mod tab_update;
 mod updater_wiring;
 pub use tab_update::{NewTabTarget, TabMessage};
@@ -379,7 +380,8 @@ pub enum Message {
 
     // UI
     CloseModal,
-    ToggleHelp,
+    /// `?`: open or focus the Shortcuts Tab.
+    OpenShortcuts,
     /// A Terminals section row was clicked: go to that Terminal.
     PickTerminal(crate::terminal::TerminalId),
     /// The Terminals section header was clicked: collapse or expand its rows.
@@ -550,6 +552,16 @@ pub enum Message {
 
     // Settings
     OpenSettings,
+    /// Open or focus the Session archive Tab.
+    OpenSessionArchive,
+    /// Click on a Claude panel gauge: toggle its detail (session id).
+    ClaudeGaugeToggle(String, crate::claude::gauge_store::GaugeKind),
+    /// A Session archive Tab event (query results, picker changes).
+    Archive(crate::views::session_archive::ArchiveMsg),
+    /// Open this session's detail in the Session archive Tab (focusing or
+    /// opening the Tab). The entry point for links into a session from
+    /// elsewhere in the app.
+    OpenSessionInArchive(String),
     /// Open the "What's new" modal (the bundled changelog).
     OpenWhatsNew,
     SettingsBaseUrlChanged(String),
@@ -576,6 +588,10 @@ pub enum Message {
     TestConnection,
     TestConnectionResult(Result<usize, String>),
     SaveSettings,
+    /// Settings → Usage: back up Claude's settings and install the Usage script.
+    SettingsUsageSetUp,
+    /// Settings → Usage: restore the previous status line and delete the script.
+    SettingsUsageRemove,
 
     // Updates (project 320)
     /// "Check for updates" (Settings button; the palette entry reuses it): a
@@ -589,6 +605,17 @@ pub enum Message {
     UpdaterTick,
     /// The Mac woke from sleep.
     UpdaterWoke,
+    /// The Claude watcher's channel: its command sender, then its events.
+    Claude(crate::claude::watcher::Output),
+    /// A pinned Claude panel's session row from the Session archive.
+    ClaudeArchived(String, Option<Box<crate::db::claude_archive::ClaudeSession>>),
+    /// Whether Claude Code still keeps an ended session's transcript file
+    /// (true = gone), for a pinned panel.
+    ClaudeFileGone(String, bool),
+    /// The Usage bar's one-shot wakeup (generation it was scheduled under).
+    ClaudeUsageWake(u64),
+    /// The reader acted on a Claude panel's Transcript.
+    ClaudeTranscript(crate::views::claude_panel::transcript::Msg),
     /// Any updater input: a task result or a UI action, fed to the machine by
     /// `App::apply_updater_event`.
     Updater(crate::updater::machine::Event),
@@ -964,6 +991,10 @@ pub enum View {
     Dashboard(String),
     /// The Settings page: its own Tab (`TabKey::Settings`), not team-scoped.
     Settings,
+    /// The Session archive: its own Tab (`TabKey::SessionArchive`), not team-scoped.
+    SessionArchive,
+    /// The Shortcuts page: its own Tab (`TabKey::Shortcuts`), not team-scoped.
+    Shortcuts,
     /// One issue's dependency map (JRST-442): the Dependencies or Hierarchy
     /// tab, `depth` levels of blockers each way. Opened from the issue
     /// detail, and parked per Tab like `IssueDetail`.
@@ -1341,9 +1372,10 @@ pub struct App {
     search_view: View,
     project_form: Option<projects_view::ProjectFormState>,
     settings_form: Option<settings::SettingsFormState>,
+    /// The Session archive Tab's state (a placeholder until its tickets land).
+    session_archive: crate::views::session_archive::SessionArchiveState,
     label_form: Option<labels_view::LabelFormState>,
     csv_import: Option<csv_import::CsvImportState>,
-    show_help: bool,
     /// The inline Properties card (issue and project pages) shows its "More"
     /// fields. Session-only.
     more_properties: bool,
@@ -1388,6 +1420,36 @@ pub struct App {
     /// Self-update state (project 320). Restored from `config.updater` at
     /// launch; saved back after every update (see `apply_updater_event`).
     updater: crate::updater::machine::UpdaterState,
+    /// The Claude watcher's command channel, once it has started (project 348).
+    claude_watcher: Option<crate::claude::watcher::CommandSender>,
+    /// Claude sessions running on this device now, as the watcher last said.
+    claude_live: Vec<crate::claude::watcher::LiveSession>,
+    /// The account's Usage as the watcher last read it.
+    claude_usage: crate::claude::watcher::UsageState,
+    /// The Claude panel gauges: last figures per session, open detail.
+    claude_gauges: crate::claude::gauge_store::GaugeStore,
+    /// The Session archive's first backfill while it runs (files done / total).
+    claude_backfill: Option<crate::claude::watcher::BackfillProgress>,
+    /// Set at Clean quit: the watcher marks it when the Session archive is written.
+    claude_flush_ack: Option<crate::claude::watcher::FlushAck>,
+    /// The user's home folder, for showing paths as `~/...` (not Claude's home).
+    user_home: Option<String>,
+    /// Where Claude Code's files are; the one injected source for the watcher,
+    /// the Session archive and Settings → Usage.
+    claude_paths: crate::claude::ClaudePaths,
+    /// Which session each Claude panel shows (see `claude::panel`).
+    claude_panel_ui: crate::claude::panel::ClaudePanelUi,
+    /// Transcript rows held for the sessions the Claude panel shows.
+    claude_transcripts: crate::claude::held::Transcripts,
+    /// The Terminal state last sent to the watcher; sent again only on change.
+    claude_sent_terminals: Vec<crate::claude::watcher::TerminalFg>,
+    /// The screen state last sent to the watcher.
+    claude_sent_screen: Option<(Vec<String>, bool)>,
+    /// The drilled-in Subagents last sent as `SetSubagentsOnScreen`.
+    claude_sent_subs: Vec<crate::claude::watcher::SubagentRef>,
+    /// Bumped whenever the Usage reading changes; a wakeup from an older
+    /// generation is dropped.
+    claude_usage_wake_gen: u64,
     /// Where the app runs from; `Disabled` in dev builds (no `.app`).
     install: crate::updater::install::InstallContext,
     /// The updater's I/O. Tasks hold a clone of the Arc.
@@ -1439,6 +1501,13 @@ impl App {
             PaletteNav::SplitTerminal => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::Split))
             }
+            PaletteNav::ToggleClaudePanel => {
+                return self.update(Message::Terminal(crate::terminal::TerminalMessage::ToggleClaudePanel));
+            }
+            PaletteNav::ClaudeSession { session_id } => {
+                return self
+                    .update(Message::Terminal(crate::terminal::TerminalMessage::OpenPinnedClaudePanel(session_id)));
+            }
             PaletteNav::UnsplitTerminal => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::Unsplit))
             }
@@ -1458,6 +1527,8 @@ impl App {
             PaletteNav::Tab(i) => return self.update(Message::Tab(TabMessage::Focus(i))),
             PaletteNav::Terminal { id, .. } => return self.reveal_terminal(id),
             PaletteNav::Settings => return self.update(Message::OpenSettings),
+            PaletteNav::SessionArchive => return self.update(Message::OpenSessionArchive),
+            PaletteNav::Shortcuts => return self.update(Message::OpenShortcuts),
             PaletteNav::WhatsNew => return self.update(Message::OpenWhatsNew),
             PaletteNav::RestartToUpdate => return self.update(Message::RestartNowClicked),
             PaletteNav::ToggleSidebar => return self.update(Message::ToggleSidebar),
@@ -1513,6 +1584,12 @@ impl App {
             terminal_focus: self.terminals.palette_focus(self.panel_scope().as_ref()),
             terminal_panel_showing: self.terminals.panel_showing(self.panel_scope().as_ref()),
             terminal_pane_count: self.terminals.palette_pane_count(self.panel_scope().as_ref()),
+            claude_panel: self.terminals.palette_claude_panel(self.panel_scope().as_ref()),
+            claude_sessions: self.terminals.palette_claude_sessions(
+                self.panel_scope().as_ref(),
+                &self.claude_live,
+                self.user_home.as_deref(),
+            ),
             other_terminals: self.terminals.palette_terminals(self.panel_scope().as_ref()),
             terminals: self.palette_open_terminals(),
             project_cards_stacked: self.config.project_cards_stacked,
@@ -1565,6 +1642,25 @@ impl App {
                     })
             })
             .collect()
+    }
+
+    /// Claude Code's global settings file. Only Settings → Usage's Set up and
+    /// Remove ever write it.
+    fn claude_settings_path(&self) -> std::path::PathBuf {
+        self.claude_paths.settings()
+    }
+
+    /// The app's data folder (where the Usage script and Usage file live).
+    fn app_data_dir() -> std::path::PathBuf {
+        connection::db_path().parent().map(|p| p.to_path_buf()).unwrap_or_default()
+    }
+
+    /// Re-read whether the Usage script is installed, for the Settings page.
+    fn refresh_usage_state(&mut self) {
+        let set_up = crate::claude::usage::is_set_up(&self.claude_settings_path(), &Self::app_data_dir());
+        if let Some(f) = self.settings_form.as_mut() {
+            f.usage_set_up = set_up;
+        }
     }
 
     fn db(&self) -> rusqlite::Connection {
@@ -4384,6 +4480,7 @@ impl App {
         // Expand the boot-selected team so its sub-rows are visible on first paint.
         let expanded_teams = selected_team_id.iter().cloned().collect();
 
+        let claude_paths = crate::claude::ClaudePaths::production();
         let mut app = Self {
             teams,
             selected_team_id,
@@ -4449,9 +4546,9 @@ impl App {
             search_view: View::Board,
             project_form: None,
             settings_form: None,
+            session_archive: crate::views::session_archive::SessionArchiveState::with_claude_home(claude_paths.home.clone()),
             label_form: None,
             csv_import: None,
-            show_help: false,
             more_properties: false,
             pending_sync_count,
             config,
@@ -4522,6 +4619,20 @@ impl App {
             next_toast_id: 0,
             sync_paused_auth: false,
             updater,
+            claude_watcher: None,
+            claude_live: Vec::new(),
+            claude_usage: crate::claude::watcher::UsageState::NotSetUp,
+            claude_gauges: Default::default(),
+            claude_backfill: None,
+            claude_flush_ack: None,
+            user_home: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()),
+            claude_paths: claude_paths.clone(),
+            claude_panel_ui: Default::default(),
+            claude_transcripts: Default::default(),
+            claude_sent_terminals: Vec::new(),
+            claude_sent_screen: None,
+            claude_sent_subs: Vec::new(),
+            claude_usage_wake_gen: 0,
             install,
             update_edge: std::sync::Arc::new(crate::updater::edge::HttpEdge::from_env()),
             restart_exiting: false,
@@ -4608,6 +4719,12 @@ impl App {
     /// drops an in-flight download. Keep it quick; the Terminal wait that
     /// follows can take up to `QUIT_WAIT`.
     fn on_quit_confirmed(&mut self) -> Task<Message> {
+        // Write the Session archive's pending buckets; `QuitReady` waits for it.
+        if self.claude_watcher.is_some() && self.claude_flush_ack.is_none() {
+            let ack = crate::claude::watcher::FlushAck::new();
+            self.claude_send(crate::claude::watcher::Command::FlushNow(ack.clone()));
+            self.claude_flush_ack = Some(ack);
+        }
         self.install_on_quit()
     }
 
@@ -4803,10 +4920,13 @@ impl App {
             close_requests,
             // Cmd+Q, Dock Quit and AppleScript quit (see `quit.rs`).
             Subscription::run(crate::quit::terminate_requests).map(|_| Message::QuitRequested),
+            // Native menu item clicks (see `menu_bar.rs`).
+            Subscription::run(crate::menu_bar::clicks),
             opens,
             resizes,
             self.terminals.subscription(modal_open),
             self.updater_subscription(),
+            Subscription::run(crate::claude::watcher::stream).map(Message::Claude),
         ];
         // A form chip holds the keyboard until the mouse is used.
         if self.form_chip_focused() {
@@ -5924,6 +6044,12 @@ impl App {
             }
 
             Message::Tab(m) => return self.update_tab(m),
+            Message::Terminal(crate::terminal::TerminalMessage::CloseFocusedPane) => {
+                let scope = self.panel_scope();
+                if let Some(m) = self.terminals.close_focused_pane_message(scope.as_ref()) {
+                    return self.update(Message::Terminal(m));
+                }
+            }
             Message::Terminal(crate::terminal::TerminalMessage::Close(id))
                 if self.terminals.close_needs_confirm(id) =>
             {
@@ -5995,7 +6121,24 @@ impl App {
                 self.terminals.set_team_labels(
                     self.teams.iter().map(|t| (t.id.clone(), t.identifier.clone())).collect(),
                 );
+                // Chatty messages (frames, pointer, drags) can't change which
+                // Terminal has focus or what it runs, so they skip the sync.
+                let can_change_claude = !matches!(
+                    m,
+                    crate::terminal::TerminalMessage::Wake
+                        | crate::terminal::TerminalMessage::Mouse(..)
+                        | crate::terminal::TerminalMessage::Wheel(..)
+                        | crate::terminal::TerminalMessage::Hover(..)
+                        | crate::terminal::TerminalMessage::GitTick
+                        | crate::terminal::TerminalMessage::GitLoaded(..)
+                        | crate::terminal::TerminalMessage::Window(_)
+                        | crate::terminal::TerminalMessage::BodySize(_)
+                        | crate::terminal::TerminalMessage::GhostFadeTick
+                        | crate::terminal::TerminalMessage::RenameInput(_)
+                        | crate::terminal::TerminalMessage::Key(..)
+                );
                 let task = self.terminals.update(m, scope.as_ref());
+                let archived = if can_change_claude { self.claude_sync() } else { Task::none() };
                 // A finished move of the panel stores its Dock, and only that.
                 if let Some(dock) = self.terminals.take_dock_to_save() {
                     let mut new_cfg = self.config.clone();
@@ -6003,7 +6146,7 @@ impl App {
                     self.save_config_change(new_cfg);
                 }
                 self.post_terminal_alerts();
-                return task;
+                return Task::batch([task, archived]);
             }
 
             Message::SelectTeamView(team_id, view) => {
@@ -7770,6 +7913,10 @@ impl App {
                 }
             }
             Message::PaletteChoose(nav) => {
+                // A listed-but-disabled row keeps the palette open.
+                if nav.is_disabled() {
+                    return Task::none();
+                }
                 self.modal = Modal::None;
                 // A result that opens a page always opens in a new Tab, so the
                 // Tab the palette was opened over (and its Terminals) stays
@@ -7792,9 +7939,7 @@ impl App {
                 self.save_config_change(new_cfg);
             }
 
-            Message::ToggleHelp => {
-                self.show_help = !self.show_help;
-            }
+            Message::OpenShortcuts => return self.open_shortcuts_tab(),
 
             Message::ToggleSidebar => {
                 let mut new_cfg = self.config.clone();
@@ -7903,10 +8048,64 @@ impl App {
             }
 
             Message::OpenSettings => return self.open_settings_tab(),
+            Message::ClaudeGaugeToggle(session, kind) => self.claude_gauges.toggle(&session, kind),
+            Message::OpenSessionArchive => {
+                let open = self.open_session_archive_tab();
+                return Task::batch([open, self.session_archive.reload()]);
+            }
+            Message::Archive(msg) => {
+                let before = self.session_archive.transcript_open().map(str::to_string);
+                let task = self.session_archive.update(msg);
+                // Opening or leaving a Transcript changes what is on screen.
+                if self.session_archive.transcript_open() != before.as_deref() {
+                    self.claude_sync_screen();
+                }
+                return task;
+            }
+            Message::OpenSessionInArchive(id) => {
+                let open = self.open_session_archive_tab();
+                let load = self.session_archive.reload();
+                return Task::batch([open, load, self.session_archive.open_session(id)]);
+            }
 
             Message::SettingsSectionSelected(section) => {
                 if let Some(ref mut form) = self.settings_form {
                     form.section = section;
+                }
+                if section == settings::SettingsSection::Usage {
+                    self.refresh_usage_state();
+                }
+            }
+
+            Message::SettingsUsageSetUp => {
+                let outcome = crate::claude::usage::set_up(&self.claude_settings_path(), &Self::app_data_dir());
+                self.refresh_usage_state();
+                // The bar moves on at once; the watcher confirms on its next look.
+                if outcome.is_ok() && matches!(self.claude_usage, crate::claude::watcher::UsageState::NotSetUp) {
+                    self.claude_usage = crate::claude::watcher::UsageState::Waiting;
+                    self.claude_usage_wake_gen += 1;
+                }
+                if let Some(f) = self.settings_form.as_mut() {
+                    f.usage_status = Some(match outcome {
+                        Ok(()) => "Usage is set up. It appears after Claude's next reply.".to_string(),
+                        Err(e) => format!("Failed: {e}"),
+                    });
+                }
+            }
+
+
+            Message::SettingsUsageRemove => {
+                let outcome = crate::claude::usage::remove(&self.claude_settings_path(), &Self::app_data_dir());
+                self.refresh_usage_state();
+                if outcome.is_ok() {
+                    self.claude_usage = crate::claude::watcher::UsageState::NotSetUp;
+                    self.claude_usage_wake_gen += 1;
+                }
+                if let Some(f) = self.settings_form.as_mut() {
+                    f.usage_status = Some(match outcome {
+                        Ok(()) => "Usage removed. Your previous status line is back.".to_string(),
+                        Err(e) => format!("Failed: {e}"),
+                    });
                 }
             }
 
@@ -8531,6 +8730,16 @@ impl App {
             Message::UpdateCheckClicked => return self.update_check_clicked(),
             Message::UpdateAutoCheckToggled(on) => return self.update_auto_check_toggled(on),
             Message::UpdaterTick => return self.updater_background(updater_wiring::Trigger::Tick),
+            Message::Claude(output) => return self.claude_output(output),
+            Message::ClaudeArchived(id, row) => return self.claude_archived(id, row),
+            Message::ClaudeTranscript(msg) => return self.claude_transcript_msg(msg),
+            Message::ClaudeFileGone(id, gone) => self.claude_transcripts.set_gone(&id, gone),
+            Message::ClaudeUsageWake(generation) => {
+                // The redraw after this message is the point; just arm the next one.
+                if generation == self.claude_usage_wake_gen {
+                    return self.claude_schedule_usage_wake();
+                }
+            }
             Message::UpdaterWoke => return self.updater_background(updater_wiring::Trigger::Woke),
             Message::UpdateDmgClicked => return self.update_dmg_clicked(),
             Message::Updater(event) => return self.apply_updater_event(event),
@@ -8560,16 +8769,22 @@ impl App {
                 // A modifier released while another app had focus never arrived.
                 self.modifiers = keyboard::Modifiers::default();
                 self.terminals.set_window_focused(true);
+                self.claude_send(crate::claude::watcher::Command::SetWindowFocus(true));
                 return self.drive_sync(SchedEvent::FocusGained);
             }
             Message::WindowUnfocused => {
                 self.modifiers = keyboard::Modifiers::default();
                 self.terminals.set_window_focused(false);
+                self.claude_send(crate::claude::watcher::Command::SetWindowFocus(false));
                 return self.drive_sync(SchedEvent::FocusLost);
             }
             Message::QuitRequested => return self.quit(),
             Message::QuitConfirmed => return self.quit_with(true),
             Message::QuitReady => {
+                if let Some(ack) = self.claude_flush_ack.take() {
+                    // A flush is one short transaction; never hold the quit longer than this.
+                    ack.wait(std::time::Duration::from_secs(3));
+                }
                 // Lets a pending system terminate go ahead (a no-op for the close button).
                 crate::quit::reply_to_terminate(true);
                 return iced::exit();
@@ -8577,6 +8792,7 @@ impl App {
             Message::InstallTerminateHook => {
                 crate::quit::install_terminate_hook();
                 crate::emoji_palette::install();
+                crate::menu_bar::install();
             }
             Message::SyncNow => return self.drive_sync(SchedEvent::ManualSync),
 
@@ -9610,6 +9826,8 @@ impl App {
                     | View::DependencyMap { .. }
                     | View::ProjectDependencyMap { .. }
                     | View::Settings
+                    | View::SessionArchive
+                    | View::Shortcuts
             ),
             search,
             self.search_enabled(),
@@ -9636,7 +9854,8 @@ impl App {
         // panel card of its own beside the page.
         let panel_scope = self.panel_scope();
         let dock = self.terminals.dock();
-        let mut terminal_panel = self.terminals.panel_view(panel_scope.as_ref(), &self.tab_titles());
+        let claude_feed = self.claude_feed();
+        let mut terminal_panel = self.terminals.panel_view(panel_scope.as_ref(), &self.tab_titles(), claude_feed);
         let terminal_width = self.terminals.side_panel_width(panel_scope.as_ref());
         let side_panel = if dock.is_side() { terminal_panel.take() } else { None };
 
@@ -9866,6 +10085,8 @@ impl App {
             }
             View::RecurringIssues => crate::views::recurring_issues::view(&self.recurring_rows),
             View::Inbox => crate::views::inbox::view(&self.inbox),
+            View::Shortcuts => crate::views::shortcuts::view(),
+            View::SessionArchive => crate::views::session_archive::view(&self.session_archive, &self.claude_transcripts),
             View::Settings => match self.settings_form.as_ref() {
                 Some(form) => settings::view(
                     form,
@@ -9925,7 +10146,6 @@ impl App {
             .unwrap_or(false);
         let status = status_bar::view(
             self.pending_sync_count,
-            self.show_help,
             self.config_error.as_deref(),
             self.last_sync_error.as_deref(),
             self.sync_in_progress,
@@ -9933,8 +10153,7 @@ impl App {
             token_configured,
             &self.inaccessible_teams,
             self.sync_read_only,
-            self.view == View::Inbox,
-            matches!(self.view, View::ProjectDetail(_)),
+            &self.claude_usage,
             crate::views::update_chip::chip(&self.updater.view()),
         );
 
@@ -10438,6 +10657,12 @@ fn breadcrumb(
     if *view == View::Settings {
         return vec![Crumb::plain("Settings")];
     }
+    if *view == View::Shortcuts {
+        return vec![Crumb::plain("Shortcuts")];
+    }
+    if *view == View::SessionArchive {
+        return vec![Crumb::plain("Session archive")];
+    }
     if matches!(view, View::Dashboard(_)) {
         return vec![Crumb::plain("Dashboards")];
     }
@@ -10502,7 +10727,7 @@ fn breadcrumb(
             }
             crumbs.push(Crumb::plain(tab.label()));
         }
-        View::MyIssues | View::Inbox | View::Dashboard(_) | View::Settings => {}
+        View::MyIssues | View::Inbox | View::Dashboard(_) | View::Settings | View::SessionArchive | View::Shortcuts => {}
     }
     crumbs
 }

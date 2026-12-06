@@ -12,8 +12,9 @@ path = "src/main.rs"
 [dependencies]
 iced = { version = "0.14", features = ["tokio", "canvas", "lazy", "image", "advanced", "svg"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
+memchr = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
@@ -53,7 +54,7 @@ perf = ["iced/debug"]
 # (src/emoji_palette.rs). Versions match the ones winit 0.30 already pulls in.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.5"
-objc2-app-kit = { version = "0.2", default-features = false, features = ["NSApplication", "NSResponder", "NSMenu", "NSMenuItem"] }
+objc2-app-kit = { version = "0.2", default-features = false, features = ["NSApplication", "NSResponder", "NSMenu", "NSMenuItem", "NSEvent"] }
 objc2-foundation = { version = "0.2", default-features = false, features = ["NSString", "NSGeometry", "NSArray"] }
 
 # Bundle metadata for `cargo bundle` (cargo-bundle). The identifier is fixed:

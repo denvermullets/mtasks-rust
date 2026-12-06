@@ -16,6 +16,11 @@ impl TabId {
         TabId(uuid::Uuid::new_v4())
     }
 
+    /// The id as a plain uuid (the Claude watcher names tabs by it).
+    pub fn uuid(&self) -> uuid::Uuid {
+        self.0
+    }
+
     /// Read a stored id back; `None` if the text isn't one.
     pub fn parse(text: &str) -> Option<Self> {
         uuid::Uuid::parse_str(text).ok().map(TabId)
@@ -56,13 +61,17 @@ pub enum TabKey {
     Dashboard(String),
     /// The Settings page.
     Settings,
+    /// The Session archive (Claude usage): one cross-team Tab, no Terminal panel.
+    SessionArchive,
+    /// The Shortcuts page.
+    Shortcuts,
 }
 
 impl TabKey {
     /// A cross-team page (My Issues, Inbox, a Dashboard). Issues opened from
     /// one stay in that Tab.
     pub fn is_cross_team(&self) -> bool {
-        matches!(self, TabKey::MyIssues | TabKey::Inbox | TabKey::Dashboard(_) | TabKey::Settings)
+        matches!(self, TabKey::MyIssues | TabKey::Inbox | TabKey::Dashboard(_) | TabKey::Settings | TabKey::SessionArchive | TabKey::Shortcuts)
     }
 }
 
