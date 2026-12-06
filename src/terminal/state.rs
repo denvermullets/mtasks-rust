@@ -1320,6 +1320,7 @@ impl TerminalState {
             tree: &self.panel.tree,
             slots,
             items,
+            claude_pane: self.palette_claude_pane(Some(scope)),
             claude_items,
             dir_label: self.dir_for(scope).zip(self.dir_is_own(scope)).map(|(d, own)| {
                 let name =
@@ -2795,6 +2796,44 @@ mod tests {
         t.restore_panel(&panel("grid", [Some("k1"), Some("k2"), Some("k3"), Some("k4")]));
         t.sync(Some(&a()));
         t
+    }
+
+    /// One Terminal k1 showing alone, synced.
+    fn single_k1() -> TerminalState {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a")]);
+        t.restore_panel(&panel("single", [Some("k1"), None, None, None]));
+        t.sync(Some(&a()));
+        t
+    }
+
+    #[test]
+    fn show_claude_pane_opens_one_beside_the_focused_terminal_and_a_second_run_focuses_it() {
+        use crate::terminal::pane_tree::{ClaudePane, PaneContent};
+        let mut t = single_k1();
+        let k1 = t.roster.id_of_key("k1").unwrap();
+        let _ = t.update(TerminalMessage::ShowClaudePane, Some(&a()));
+        assert_eq!(
+            t.panel.tree.contents(),
+            vec![PaneContent::Terminal(k1), PaneContent::Claude(ClaudePane::Following)]
+        );
+        assert_eq!(t.panel.focused_pane, 1);
+        let _ = t.update(TerminalMessage::FocusPane(0), Some(&a()));
+        let _ = t.update(TerminalMessage::ShowClaudePane, Some(&a()));
+        assert_eq!((t.panel.pane_count(), t.panel.focused_pane), (2, 1), "no duplicate");
+        assert_eq!(t.owned_by(&a()).len(), 1, "no Terminal was opened");
+    }
+
+    #[test]
+    fn show_claude_pane_at_four_panes_does_nothing() {
+        let mut t = grid_of_four();
+        let before = t.panel.tree.clone();
+        let _ = t.update(TerminalMessage::ShowClaudePane, Some(&a()));
+        assert_eq!(t.panel.tree, before);
+        assert_eq!(
+            t.palette_claude_pane(Some(&a())),
+            crate::palette_results::ClaudePaneCommand::FourPanes
+        );
     }
 
     #[test]
