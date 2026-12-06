@@ -19,6 +19,31 @@ use crate::db::claude_archive_queries::{self as q, ArchiveQuery, Range, Series, 
 use crate::theme as t;
 use crate::views::text;
 
+/// What the chart's y-axis (and the calendar, breakdowns) measure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Metric {
+    #[default]
+    Tokens,
+    /// Estimated dollars; tokens with no price are left out, never $0.
+    Cost,
+}
+
+impl Metric {
+    pub fn value(self, u: &q::Usage) -> f64 {
+        match self {
+            Metric::Tokens => u.total_tokens() as f64,
+            Metric::Cost => u.usd(),
+        }
+    }
+
+    pub fn format(self, v: f64) -> String {
+        match self {
+            Metric::Tokens => fmt::tokens(v as u64),
+            Metric::Cost => fmt::cost(v),
+        }
+    }
+}
+
 /// Everything the page shows for one [`ArchiveQuery`].
 #[derive(Debug, Clone)]
 pub struct Overview {
@@ -30,6 +55,7 @@ pub struct Overview {
 #[derive(Debug, Clone, Default)]
 pub struct SessionArchiveState {
     range: Range,
+    metric: Metric,
     overview: Option<Overview>,
     error: Option<String>,
     /// Bumped per request; a result for an older one is ignored.
@@ -41,6 +67,7 @@ pub enum ArchiveMsg {
     /// A query finished: (generation it was started with, result).
     Loaded(u64, Result<Box<Overview>, String>),
     SetRange(Range),
+    SetMetric(Metric),
 }
 
 /// Run every overview query for `query` (blocking; call off the UI thread).
@@ -95,6 +122,11 @@ impl SessionArchiveState {
                 self.reload()
             }
             ArchiveMsg::SetRange(_) => Task::none(),
+            // Both figures are already loaded; only the drawing changes.
+            ArchiveMsg::SetMetric(m) => {
+                self.metric = m;
+                Task::none()
+            }
         }
     }
 }
@@ -139,8 +171,30 @@ fn range_chips<'a>(current: Range) -> Element<'a, Message> {
     r.into()
 }
 
-fn chart_card<'a>(o: &'a Overview) -> Element<'a, Message> {
-    column![chart::legend(&o.series.keys), chart::view(&o.series)].spacing(8).into()
+fn metric_chips<'a>(current: Metric) -> Element<'a, Message> {
+    row![
+        ui::chip("Tokens", current == Metric::Tokens, Message::Archive(ArchiveMsg::SetMetric(Metric::Tokens))),
+        ui::chip("Cost", current == Metric::Cost, Message::Archive(ArchiveMsg::SetMetric(Metric::Cost))),
+    ]
+    .spacing(2)
+    .into()
+}
+
+fn chart_card<'a>(o: &'a Overview, metric: Metric) -> Element<'a, Message> {
+    let mut col = column![
+        row![chart::legend(&o.series.keys), iced::widget::Space::new().width(Length::Fill), metric_chips(metric)].align_y(Alignment::Center),
+        chart::view(&o.series, metric)
+    ]
+    .spacing(8);
+    let unpriced: u64 = o.series.buckets.iter().map(|b| b.total.unpriced_tokens).sum();
+    if metric == Metric::Cost && unpriced > 0 {
+        col = col.push(
+            text(format!("{} tokens have no known price and are not in the cost bars. {COST_CAVEAT}", fmt::tokens(unpriced)))
+                .size(10)
+                .color(t::text_muted()),
+        );
+    }
+    col.into()
 }
 
 /// The Session archive page.
@@ -148,7 +202,7 @@ pub fn view<'a>(state: &'a SessionArchiveState) -> Element<'a, Message> {
     let body: Element<'a, Message> = match (&state.overview, &state.error) {
         (_, Some(e)) => text(format!("Couldn't read the archive: {e}")).size(12).color(t::text_muted()).into(),
         (None, _) => text("Loading\u{2026}").size(12).color(t::text_muted()).into(),
-        (Some(o), _) => column![totals_view(&o.totals), chart_card(o)].spacing(14).into(),
+        (Some(o), _) => column![totals_view(&o.totals), chart_card(o, state.metric)].spacing(14).into(),
     };
     let content = column![row![text("Session archive").size(18).color(t::text_strong()), iced::widget::Space::new().width(Length::Fill), range_chips(state.range)].align_y(Alignment::Center), body].spacing(12);
     container(crate::views::scrollbar::scrollable(container(content).padding(16)).height(Length::Fill))
@@ -178,6 +232,17 @@ mod tests {
         assert!(s.overview.is_none());
         let _ = s.update(ArchiveMsg::Loaded(2, Ok(Box::new(Overview { totals: Totals::default(), series: Series { weekly: false, keys: vec![], buckets: vec![] } }))));
         assert!(s.overview.is_some());
+    }
+
+    #[test]
+    fn the_metric_switch_needs_no_reload() {
+        let mut s = SessionArchiveState::default();
+        let _ = s.update(ArchiveMsg::SetMetric(Metric::Cost));
+        assert_eq!((s.metric, s.generation), (Metric::Cost, 0));
+        let mut u = q::Usage::default();
+        u.input = 5;
+        assert_eq!(Metric::Tokens.value(&u), 5.0);
+        assert_eq!(Metric::Cost.value(&u), 0.0);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use iced::{Alignment, Color, Element, Length};
 use crate::app::Message;
 use crate::db::claude_archive_queries::Series;
 use crate::theme as t;
-use crate::views::session_archive::{fmt, ui};
+use crate::views::session_archive::{ui, Metric};
 use crate::views::text;
 
 pub const CHART_HEIGHT: f32 = 150.0;
@@ -29,9 +29,9 @@ pub fn series_color(i: usize) -> Color {
     }
 }
 
-/// The stacked bar chart for `series`, tokens on the y-axis.
-pub fn view<'a>(series: &Series) -> Element<'a, Message> {
-    let value = |u: &crate::db::claude_archive_queries::Usage| u.total_tokens() as f64;
+/// The stacked bar chart for `series`, with `metric` on the y-axis.
+pub fn view<'a>(series: &Series, metric: Metric) -> Element<'a, Message> {
+    let value = |u: &crate::db::claude_archive_queries::Usage| metric.value(u);
     let max = series.buckets.iter().map(|b| value(&b.total)).fold(0.0, f64::max);
     let n = series.buckets.len();
     let gap = if n > 40 { 1.0 } else { 2.0 };
@@ -55,8 +55,8 @@ pub fn view<'a>(series: &Series) -> Element<'a, Message> {
                 .align_x(Alignment::Center),
         );
     }
-    let axis = |v: f64| text(fmt::tokens(v as u64)).size(9).color(t::text_faint());
-    let yaxis = column![axis(max), Space::new().height(Length::Fill), axis(max / 2.0), Space::new().height(Length::Fill), text("0").size(9).color(t::text_faint())]
+    let axis = |v: f64| text(metric.format(v)).size(9).color(t::text_faint());
+    let yaxis = column![axis(max), Space::new().height(Length::Fill), axis(max / 2.0), Space::new().height(Length::Fill), text(metric.format(0.0)).size(9).color(t::text_faint())]
         .height(CHART_HEIGHT)
         .width(40)
         .align_x(Alignment::End);
