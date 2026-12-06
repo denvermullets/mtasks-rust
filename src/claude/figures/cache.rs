@@ -3,6 +3,9 @@
 //! happens upstream in the transcript reader); Subagent (sidechain) records are ignored.
 
 use crate::claude::price::cost::{message_cost_parts, UsageRecord as CostRecord};
+use chrono::{DateTime, Duration, Utc};
+
+use crate::claude::figures::estimate::CompactionEvent;
 use crate::claude::transcript::reader::UsageRecord;
 
 /// Tokens of one type and their estimated cost.
@@ -85,6 +88,72 @@ pub fn cache_figures(usage: &[UsageRecord]) -> CacheFigures {
         f.add(u);
     }
     f
+}
+
+/// A cache write at least this big counts as "large" (incremental turns write far less).
+pub const LARGE_WRITE_TOKENS: u64 = 10_000;
+/// Cache TTLs by write type.
+pub const TTL_5M: Duration = Duration::seconds(5 * 60);
+pub const TTL_1H: Duration = Duration::seconds(60 * 60);
+
+/// Why the cache missed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheEventKind {
+    /// A large write after a gap longer than the cache TTL: the cache expired while idle.
+    RewriteAfterIdle { gap: Duration, ttl: Duration },
+    /// The first write after a compaction: the old prefix was dropped.
+    DropAfterCompaction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheEvent {
+    pub kind: CacheEventKind,
+    /// Timestamp of the writing message.
+    pub time: Option<DateTime<Utc>>,
+    /// Tokens written (5m + 1h).
+    pub tokens: u64,
+}
+
+/// Cache-miss events over a list of deduped usage records in file order (Subagent records
+/// ignored) and the session's compactions. Gaps are between consecutive main-thread
+/// messages' timestamps; a missing or backwards timestamp never makes an event. A message
+/// that follows a compaction reports only the drop, not also an idle rewrite.
+pub fn cache_events(usage: &[UsageRecord], compactions: &[CompactionEvent]) -> Vec<CacheEvent> {
+    let mut events = Vec::new();
+    let mut prev_time: Option<DateTime<Utc>> = None;
+    // Compactions not yet matched to a following write.
+    let mut pending: Vec<DateTime<Utc>> = compactions.iter().filter_map(|c| c.time).collect();
+    for u in usage.iter().filter(|u| !u.sidechain) {
+        let tokens = u.cache_write_5m + u.cache_write_1h;
+        let mut explained = false;
+        if tokens > 0 {
+            if let Some(t) = u.timestamp {
+                let before = pending.len();
+                pending.retain(|c| *c >= t);
+                if pending.len() < before {
+                    events.push(CacheEvent { kind: CacheEventKind::DropAfterCompaction, time: u.timestamp, tokens });
+                    explained = true;
+                }
+            }
+        }
+        if !explained && tokens >= LARGE_WRITE_TOKENS {
+            if let (Some(prev), Some(now)) = (prev_time, u.timestamp) {
+                let ttl = if u.cache_write_1h >= u.cache_write_5m { TTL_1H } else { TTL_5M };
+                let gap = now - prev;
+                if gap > ttl {
+                    events.push(CacheEvent {
+                        kind: CacheEventKind::RewriteAfterIdle { gap, ttl },
+                        time: u.timestamp,
+                        tokens,
+                    });
+                }
+            }
+        }
+        if u.timestamp.is_some() {
+            prev_time = u.timestamp;
+        }
+    }
+    events
 }
 
 #[cfg(test)]
@@ -197,5 +266,96 @@ mod tests {
         u.cache_write_estimated = true;
         let c = CostRecord::from(&u);
         assert_eq!((c.cache_5m_tokens, c.cache_1h_tokens), (None, None));
+    }
+
+    fn at(ts: &str, mut u: UsageRecord) -> UsageRecord {
+        u.timestamp = Some(ts.parse().unwrap());
+        u
+    }
+
+    fn compaction(ts: &str) -> CompactionEvent {
+        CompactionEvent { time: Some(ts.parse().unwrap()), before: Some(900), after: Some(100) }
+    }
+
+    #[test]
+    fn large_write_after_ttl_gap_is_a_rewrite_after_idle() {
+        let u = vec![
+            at("2026-12-01T10:00:00Z", rec(OPUS, 5, 5, 200, 0, 50_000)),
+            at("2026-12-01T10:07:00Z", rec(OPUS, 5, 5, 60_000, 0, 0)),
+        ];
+        let e = cache_events(&u, &[]);
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].tokens, 60_000);
+        assert_eq!(e[0].time, Some("2026-12-01T10:07:00Z".parse().unwrap()));
+        assert_eq!(e[0].kind, CacheEventKind::RewriteAfterIdle { gap: Duration::minutes(7), ttl: TTL_5M });
+    }
+
+    #[test]
+    fn one_hour_writes_use_the_one_hour_ttl() {
+        let u = vec![
+            at("2026-12-01T10:00:00Z", rec(OPUS, 5, 5, 0, 200, 50_000)),
+            // 30m gap: expired for 5m, not for 1h.
+            at("2026-12-01T10:30:00Z", rec(OPUS, 5, 5, 0, 60_000, 0)),
+            // 90m gap: expired.
+            at("2026-12-01T12:00:00Z", rec(OPUS, 5, 5, 0, 60_000, 0)),
+        ];
+        let e = cache_events(&u, &[]);
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].kind, CacheEventKind::RewriteAfterIdle { gap: Duration::minutes(90), ttl: TTL_1H });
+    }
+
+    #[test]
+    fn small_write_after_a_gap_is_not_an_event() {
+        let u = vec![
+            at("2026-12-01T10:00:00Z", rec(OPUS, 5, 5, 200, 0, 50_000)),
+            at("2026-12-01T11:00:00Z", rec(OPUS, 5, 5, 300, 0, 50_000)),
+        ];
+        assert!(cache_events(&u, &[]).is_empty());
+    }
+
+    #[test]
+    fn write_after_a_compaction_is_a_drop_after_compaction() {
+        let u = vec![
+            at("2026-12-01T10:00:00Z", rec(OPUS, 5, 5, 200, 0, 50_000)),
+            at("2026-12-01T10:02:00Z", rec(OPUS, 5, 5, 400, 0, 0)),
+            at("2026-12-01T10:03:00Z", rec(OPUS, 5, 5, 300, 0, 400)),
+        ];
+        let e = cache_events(&u, &[compaction("2026-12-01T10:01:00Z")]);
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].kind, CacheEventKind::DropAfterCompaction);
+        assert_eq!((e[0].tokens, e[0].time), (400, Some("2026-12-01T10:02:00Z".parse().unwrap())));
+    }
+
+    #[test]
+    fn post_compaction_big_write_after_idle_reports_only_the_drop() {
+        let u = vec![
+            at("2026-12-01T10:00:00Z", rec(OPUS, 5, 5, 200, 0, 50_000)),
+            at("2026-12-01T11:00:00Z", rec(OPUS, 5, 5, 80_000, 0, 0)),
+        ];
+        let e = cache_events(&u, &[compaction("2026-12-01T10:30:00Z")]);
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].kind, CacheEventKind::DropAfterCompaction);
+    }
+
+    #[test]
+    fn ordinary_incremental_writes_yield_no_events() {
+        let u = vec![
+            at("2026-12-01T10:00:00Z", rec(OPUS, 5, 5, 1_200, 0, 50_000)),
+            at("2026-12-01T10:01:00Z", rec(OPUS, 5, 5, 900, 0, 51_200)),
+            at("2026-12-01T10:02:00Z", rec(OPUS, 5, 5, 2_500, 0, 52_100)),
+        ];
+        assert!(cache_events(&u, &[]).is_empty());
+    }
+
+    #[test]
+    fn sidechain_and_untimed_records_make_no_events() {
+        let mut sub = at("2026-12-01T12:00:00Z", rec(OPUS, 5, 5, 90_000, 0, 0));
+        sub.sidechain = true;
+        let u = vec![
+            at("2026-12-01T10:00:00Z", rec(OPUS, 5, 5, 200, 0, 50_000)),
+            sub,
+            rec(OPUS, 5, 5, 90_000, 0, 0), // no timestamp
+        ];
+        assert!(cache_events(&u, &[]).is_empty());
     }
 }
