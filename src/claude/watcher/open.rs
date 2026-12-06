@@ -2,7 +2,7 @@
 //! into rows, its Subagents are discovered and followed, only for as long as
 //! something shows it (dropping the `OpenSession` drops the rows).
 
-use super::gauges::GaugeState;
+use super::gauges::{ContextHints, GaugeState};
 use super::tail::{stamp, FileTail, NewLines, Stamp};
 use super::Event;
 use crate::claude::transcript::rows::{Delta, Row, RowBuilder};
@@ -141,7 +141,7 @@ impl OpenSession {
         &mut self,
         path: Option<PathBuf>,
         shown_subs: &BTreeSet<String>,
-        window_size: Option<u64>,
+        hints: &ContextHints,
         tap: &mut dyn FnMut(&NewLines),
     ) -> (Vec<Event>, bool) {
         let mut events = Vec::new();
@@ -195,11 +195,11 @@ impl OpenSession {
             }));
         }
         if usage_seen {
-            if let Some(g) = self.gauges.changed(&self.session_id, window_size) {
+            if let Some(g) = self.gauges.changed(&self.session_id, hints) {
                 events.push(Event::GaugesChanged(g));
             }
         }
-        more |= self.poll_views(shown_subs, window_size, &mut events);
+        more |= self.poll_views(shown_subs, hints, &mut events);
         (events, more)
     }
 
@@ -282,7 +282,7 @@ impl OpenSession {
 
     /// Opens and drops Subagent Transcripts to match the screen; one rows
     /// event per Subagent that has something new.
-    fn poll_views(&mut self, shown: &BTreeSet<String>, window_size: Option<u64>, events: &mut Vec<Event>) -> bool {
+    fn poll_views(&mut self, shown: &BTreeSet<String>, hints: &ContextHints, events: &mut Vec<Event>) -> bool {
         self.views.retain(|id, _| shown.contains(id));
         let mut more = false;
         for id in shown {
@@ -303,7 +303,7 @@ impl OpenSession {
             let usage_seen = view.gauges.ingest(&polled.fed);
             let delta = view.builder.feed(&polled.fed.lines);
             if usage_seen {
-                if let Some(g) = view.gauges.changed(&self.session_id, window_size) {
+                if let Some(g) = view.gauges.changed(&self.session_id, hints) {
                     events.push(Event::SubagentGauges(SubagentGauges { agent_id: id.clone(), gauges: g }));
                 }
             }

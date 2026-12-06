@@ -13,6 +13,14 @@ use crate::claude::price::cost::{message_cost, message_cost_parts, CostTotal, Us
 use crate::claude::transcript::reader::{Fed, UsageRecord};
 use crate::claude::transcript::SessionMeta;
 
+/// What decides a model's context window besides its name: the size the
+/// status line reported, and the `model` string from Claude Code's settings.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ContextHints {
+    pub window_size: Option<u64>,
+    pub settings_model: Option<std::sync::Arc<str>>,
+}
+
 /// The figures the Claude pane's gauge strip shows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Gauges {
@@ -125,12 +133,12 @@ impl GaugeState {
     }
 
     /// The figures if they differ from what was last reported.
-    pub fn changed(&mut self, session_id: &str, window_size: Option<u64>) -> Option<Gauges> {
+    pub fn changed(&mut self, session_id: &str, hints: &ContextHints) -> Option<Gauges> {
         let (model, used) = self.last.as_ref()?;
         let compactions = compaction_events(&self.meta);
         let gauges = Gauges {
             session_id: session_id.to_string(),
-            context: Some(figures_for(*used, context_window(model, window_size, None))),
+            context: Some(figures_for(*used, context_window(model, hints.window_size, hints.settings_model.as_deref()))),
             cache: self.cache,
             cost_usd: (self.cost.unpriced_turns == 0).then_some(self.cost.usd),
             cost_estimate: self.cost.estimate,

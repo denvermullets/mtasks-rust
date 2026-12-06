@@ -351,14 +351,14 @@ impl Watcher {
             // Out of the map while it reads, so the tap may borrow `self`.
             let Some(mut session) = self.open.remove(&id) else { continue };
             let path = self.transcript_for(&id);
-            let window_size = self.usage.context_window_size();
+            let hints = self.usage.context_hints();
             let shown: std::collections::BTreeSet<String> = self
                 .shown_subs
                 .iter()
                 .filter(|r| r.session_id == id)
                 .map(|r| r.agent_id.clone())
                 .collect();
-            let (mut got, more) = session.poll(path, &shown, window_size, &mut |lines| self.on_new_lines(lines));
+            let (mut got, more) = session.poll(path, &shown, &hints, &mut |lines| self.on_new_lines(lines));
             session.next_read = if more { now } else { now + self.screen.transcript_interval(&id) };
             events.append(&mut got);
             self.open.insert(id, session);

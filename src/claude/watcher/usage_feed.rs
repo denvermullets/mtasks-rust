@@ -7,7 +7,9 @@ use crate::claude::usage::reading::{
     parse_account, parse_usage_file, Account, FileContent, Reading, UsageState,
 };
 use crate::claude::usage::{script_path, usage_file_path};
+use super::gauges::ContextHints;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// `~/.claude.json` is large and rewritten by Claude Code all day, while the
@@ -33,6 +35,9 @@ pub struct UsageFeed {
     account_stamp: Option<Stamp>,
     account: Account,
     account_read_at: Option<Duration>,
+    /// `<claude home>/settings.json`, read only when its stamp changes.
+    settings_stamp: Option<Stamp>,
+    settings_model: Option<Arc<str>>,
 }
 
 impl UsageFeed {
@@ -45,12 +50,15 @@ impl UsageFeed {
             account_stamp: None,
             account: Account::Unknown,
             account_read_at: None,
+            settings_stamp: None,
+            settings_model: None,
         }
     }
 
     /// The new state if it differs from the last one reported.
     pub fn poll(&mut self, config: &WatcherConfig, now: Duration) -> Option<UsageState> {
         self.refresh_file(config);
+        self.refresh_settings(config);
         self.refresh_account(config, now);
         let state = self.state(config);
         if state == self.emitted {
@@ -67,6 +75,26 @@ impl UsageFeed {
             | Some(FileContent::Windows { context_window_size, .. }) => *context_window_size,
             None => None,
         }
+    }
+
+    /// What sizes a model's context window besides its name.
+    pub fn context_hints(&self) -> ContextHints {
+        ContextHints { window_size: self.context_window_size(), settings_model: self.settings_model.clone() }
+    }
+
+    /// The user's Claude Code `model` setting; the file is read only when
+    /// its stamp changed (a `stat` per poll otherwise).
+    fn refresh_settings(&mut self, config: &WatcherConfig) {
+        let path = config.claude_home.join("settings.json");
+        let now = stamp(&path);
+        if now == self.settings_stamp {
+            return;
+        }
+        self.settings_stamp = now;
+        self.settings_model = now
+            .and_then(|_| std::fs::read_to_string(&path).ok())
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v.get("model").and_then(|m| m.as_str()).map(Arc::from));
     }
 
     /// Reads the Usage file only when its stamp changed.

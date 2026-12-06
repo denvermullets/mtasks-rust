@@ -153,3 +153,26 @@ fn the_detail_splits_cost_by_model_and_marks_unpriced_ones() {
     assert!(!unknown.priced && unknown.turns == 1);
     assert_eq!(g.cost_usd, None);
 }
+
+fn opus_46(id: &str, ts: &str, read: u64) -> String {
+    assistant(id, ts, 10, 20, 0, read).replace("claude-opus-5-5", "claude-opus-4-6") + "\n"
+}
+
+#[test]
+fn the_settings_model_opts_a_200k_model_into_a_1m_window_when_the_status_line_is_silent() {
+    let fx = Fixture::new();
+    fx.run_session(11, "sess-a", "idle");
+    let file = fx.transcript("sess-a");
+    fx.append(&file, &opus_46("m1", "2026-12-01T10:00:02Z", 1000));
+    let mut w = fx.watcher();
+    fx.show(&mut w, &["sess-a"], at(0));
+    assert_eq!(gauges(&w.tick(at(0)))[0].context.unwrap().window, 200_000);
+
+    // Settings are looked at on the watcher's clock; the next change in the
+    // figures reflects them (the compact window of a 1M model is 400K).
+    std::fs::write(fx.home.path().join("settings.json"), r#"{"model":"opus[1m]"}"#).unwrap();
+    w.scan();
+    fx.append(&file, &opus_46("m2", "2026-12-01T10:00:06Z", 1100));
+    let events = w.tick(at(2));
+    assert_eq!(gauges(&events).last().unwrap().context.unwrap().window, 400_000);
+}
