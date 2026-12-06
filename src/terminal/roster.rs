@@ -152,6 +152,11 @@ impl Roster {
         std::mem::take(&mut self.changes)
     }
 
+    /// Every record, in strip order.
+    pub fn records(&self) -> &[Record] {
+        &self.records
+    }
+
     pub fn get(&self, id: TerminalId) -> Option<&Record> {
         self.records.iter().find(|r| r.id == id)
     }

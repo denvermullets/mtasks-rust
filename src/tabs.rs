@@ -16,6 +16,11 @@ impl TabId {
         TabId(uuid::Uuid::new_v4())
     }
 
+    /// The id as a plain uuid (the Claude watcher names tabs by it).
+    pub fn uuid(&self) -> uuid::Uuid {
+        self.0
+    }
+
     /// Read a stored id back; `None` if the text isn't one.
     pub fn parse(text: &str) -> Option<Self> {
         uuid::Uuid::parse_str(text).ok().map(TabId)

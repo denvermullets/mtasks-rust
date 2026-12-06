@@ -1409,6 +1409,14 @@ pub struct App {
     claude_live: Vec<crate::claude::watcher::LiveSession>,
     /// The account's Usage as the watcher last read it.
     claude_usage: crate::claude::watcher::UsageState,
+    /// The user's home folder, for writing paths with `~` in Claude panes.
+    claude_home: Option<String>,
+    /// Which session each Claude pane shows (see `claude::pane`).
+    claude_panes: crate::claude::pane::ClaudePanes,
+    /// The Terminal state last sent to the watcher; sent again only on change.
+    claude_sent_terminals: Vec<crate::claude::watcher::TerminalFg>,
+    /// The screen state last sent to the watcher.
+    claude_sent_screen: Option<(Vec<String>, bool)>,
     /// Where the app runs from; `Disabled` in dev builds (no `.app`).
     install: crate::updater::install::InstallContext,
     /// The updater's I/O. Tasks hold a clone of the Arc.
@@ -4574,6 +4582,10 @@ impl App {
             claude_watcher: None,
             claude_live: Vec::new(),
             claude_usage: crate::claude::watcher::UsageState::NotSetUp,
+            claude_home: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()),
+            claude_panes: Default::default(),
+            claude_sent_terminals: Vec::new(),
+            claude_sent_screen: None,
             install,
             update_edge: std::sync::Arc::new(crate::updater::edge::HttpEdge::from_env()),
             restart_exiting: false,
@@ -6048,7 +6060,26 @@ impl App {
                 self.terminals.set_team_labels(
                     self.teams.iter().map(|t| (t.id.clone(), t.identifier.clone())).collect(),
                 );
+                // Chatty messages (frames, pointer, drags) can't change which
+                // Terminal has focus or what it runs, so they skip the sync.
+                let can_change_claude = !matches!(
+                    m,
+                    crate::terminal::TerminalMessage::Wake
+                        | crate::terminal::TerminalMessage::Mouse(..)
+                        | crate::terminal::TerminalMessage::Wheel(..)
+                        | crate::terminal::TerminalMessage::Hover(..)
+                        | crate::terminal::TerminalMessage::GitTick
+                        | crate::terminal::TerminalMessage::GitLoaded(..)
+                        | crate::terminal::TerminalMessage::Window(_)
+                        | crate::terminal::TerminalMessage::BodySize(_)
+                        | crate::terminal::TerminalMessage::GhostFadeTick
+                        | crate::terminal::TerminalMessage::RenameInput(_)
+                        | crate::terminal::TerminalMessage::Key(..)
+                );
                 let task = self.terminals.update(m, scope.as_ref());
+                if can_change_claude {
+                    self.claude_sync();
+                }
                 // A finished move of the panel stores its Dock, and only that.
                 if let Some(dock) = self.terminals.take_dock_to_save() {
                     let mut new_cfg = self.config.clone();
@@ -9729,7 +9760,8 @@ impl App {
         // panel card of its own beside the page.
         let panel_scope = self.panel_scope();
         let dock = self.terminals.dock();
-        let mut terminal_panel = self.terminals.panel_view(panel_scope.as_ref(), &self.tab_titles());
+        let claude_feed = self.claude_feed();
+        let mut terminal_panel = self.terminals.panel_view(panel_scope.as_ref(), &self.tab_titles(), claude_feed);
         let terminal_width = self.terminals.side_panel_width(panel_scope.as_ref());
         let side_panel = if dock.is_side() { terminal_panel.take() } else { None };
 

@@ -580,7 +580,7 @@ pub struct PaneView<'a> {
     /// The canvas to draw, or `None` for an empty pane or a Claude pane.
     pub pane: Option<&'a Pane>,
     /// The pane is a Claude pane, which draws `claude_pane::body` instead.
-    pub claude: Option<crate::terminal::pane_tree::ClaudePane>,
+    pub claude: Option<crate::views::claude_pane::ClaudePaneView>,
     /// Under 20x4 cells: say so instead of drawing.
     pub too_small: bool,
     /// For an empty pane: the team's Terminals no pane shows.
@@ -1207,7 +1207,10 @@ fn git_files<'a>(s: &GitStatus) -> Element<'a, Message> {
 fn pane_body<'a>(pv: PaneView<'a>) -> Element<'a, Message> {
     let slot = pv.slot;
     let inner: Element<'a, Message> = match pv.pane {
-        None if pv.claude.is_some() => crate::views::claude_pane::body(),
+        None if pv.claude.is_some() => match pv.claude {
+            Some(claude) => crate::views::claude_pane::body(claude),
+            None => iced::widget::Space::new().into(),
+        },
         Some(_) if pv.too_small => container(text("Too small").size(12).color(t::text_muted()))
             .center_x(Length::Fill)
             .center_y(Length::Fill)
