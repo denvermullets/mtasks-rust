@@ -1196,6 +1196,20 @@ const MIGRATIONS: &[Migration] = &[
             );
         ",
     },
+    Migration {
+        version: 54,
+        name: "claude_archive_meta",
+        up: "
+            -- Session archive facts that are not per session (local only,
+            -- never enqueued to sync_queue). `parser_version`: the transcript
+            -- parser the archive was built with; a lower one than the app's
+            -- re-imports the files that still exist. Absent means 0.
+            CREATE TABLE claude_archive_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+        ",
+    },
 ];
 
 /// Migrations that rebuild a table other tables reference. They must run with

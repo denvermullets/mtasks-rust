@@ -300,6 +300,24 @@ pub fn get_cursor(conn: &Connection, path: &str) -> Result<Option<ImportCursor>>
     .optional()
 }
 
+/// The transcript parser version the archive was built with (0: none stored,
+/// i.e. built before versions were kept).
+pub fn parser_version(conn: &Connection) -> Result<u32> {
+    let value: Option<String> = conn
+        .query_row("SELECT value FROM claude_archive_meta WHERE key = 'parser_version'", [], |r| r.get(0))
+        .optional()?;
+    Ok(value.and_then(|v| v.parse().ok()).unwrap_or(0))
+}
+
+pub fn set_parser_version(conn: &Connection, version: u32) -> Result<()> {
+    conn.execute(
+        "INSERT INTO claude_archive_meta (key, value) VALUES ('parser_version', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![version.to_string()],
+    )?;
+    Ok(())
+}
+
 /// Every saved cursor.
 pub fn all_cursors(conn: &Connection) -> Result<Vec<ImportCursor>> {
     let mut stmt = conn.prepare("SELECT path, byte_offset, size, prefix_hash FROM claude_import_cursors")?;
@@ -539,6 +557,7 @@ mod tests {
         conn.execute_batch(
             "DROP TABLE claude_sessions; DROP TABLE claude_subagents;
              DROP TABLE claude_token_buckets; DROP TABLE claude_import_cursors;
+             DROP TABLE claude_archive_meta;
              DELETE FROM schema_migrations WHERE version >= 52;",
         )
         .unwrap();

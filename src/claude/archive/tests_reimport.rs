@@ -114,3 +114,28 @@ fn reimporting_existing_files_keeps_totals_and_spares_swept_sessions() {
     assert_eq!(totals(&env, "kept"), kept, "read again, not counted twice");
     assert_eq!(totals(&env, "swept"), swept, "no file left to re-read: what was extracted stays");
 }
+
+#[test]
+fn an_archive_built_by_an_older_parser_is_rebuilt_once_and_a_current_one_is_left_alone() {
+    let env = Env::new();
+    fixture_session(&env, "kept");
+    env.importer().tick(secs(0));
+    assert_eq!(db::parser_version(&env.conn()).unwrap(), super::PARSER_VERSION, "a first run stamps the version");
+    let before = totals(&env, "kept");
+
+    // The same version again: nothing is read.
+    let mut same = env.importer();
+    same.tick(secs(0));
+    assert_eq!(same.stats().bytes_read, 0);
+
+    // Built by an older parser: what it missed is extracted on this launch.
+    let conn = env.conn();
+    db::set_parser_version(&conn, super::PARSER_VERSION - 1).unwrap();
+    conn.execute("UPDATE claude_sessions SET title = NULL, first_prompt = NULL", []).unwrap();
+    let mut newer = env.importer();
+    newer.tick(secs(0));
+    assert!(newer.stats().bytes_read > 0);
+    assert_eq!(db::get_session(&env.conn(), "kept").unwrap().unwrap().title.as_deref(), Some("A title"));
+    assert_eq!(totals(&env, "kept"), before, "rebuilt, not counted twice");
+    assert_eq!(db::parser_version(&env.conn()).unwrap(), super::PARSER_VERSION);
+}

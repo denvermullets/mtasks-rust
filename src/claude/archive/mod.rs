@@ -48,6 +48,13 @@ use source::{Source, ThreadKey, HASH_BYTES};
 /// tests pass a temp file.
 pub type Opener = Arc<dyn Fn() -> rusqlite::Result<Connection> + Send + Sync>;
 
+/// The version of what the importer extracts from transcripts (lines kept,
+/// fields read, how usage is counted). Raise it whenever the parser learns
+/// something new: on the next launch the archive is rebuilt from the
+/// transcript files that still exist (a session whose file was swept keeps
+/// what was extracted earlier).
+pub const PARSER_VERSION: u32 = 1;
+
 /// How often live sessions nobody is looking at are read for the archive.
 pub const LIVE_READ: Duration = Duration::from_secs(60);
 /// How often pending buckets are written.
@@ -180,6 +187,8 @@ pub struct Importer {
     /// Files the watcher's tail is feeding through `take_lines`: the
     /// periodic read leaves them alone.
     tailed: std::collections::HashSet<PathBuf>,
+    /// Whether the stored parser version was compared with `PARSER_VERSION` yet.
+    version_checked: bool,
 }
 
 /// Counters, so tests (and the curious) can see what the importer did.
@@ -216,6 +225,7 @@ impl Importer {
             chunk: BACKFILL_CHUNK,
             stats: Stats::default(),
             tailed: Default::default(),
+            version_checked: false,
         }
     }
 
@@ -269,6 +279,8 @@ impl Importer {
         if self.flush_due.is_none() {
             self.flush_due = Some(now + FLUSH_EVERY);
         }
+        // Before anything is read this run, so a rebuild never meets pending data.
+        self.check_parser_version();
         if now >= self.read_due && !self.live.is_empty() {
             self.read_live(true);
             self.read_due = now + LIVE_READ;
@@ -553,6 +565,7 @@ impl Importer {
         if bytes.len() as u64 != range.end - range.start || !self.ensure_loaded() {
             return false;
         }
+        self.check_parser_version();
         let state = self.files.get(path).cloned().unwrap_or_default();
         if state.hash.is_empty() {
             // Never imported: only a read from the top can start it.
@@ -796,12 +809,33 @@ impl Importer {
         });
     }
 
+    /// Once per run: an archive built by an older parser is re-imported. The
+    /// files are then read again by the ordinary catch-up scan that follows
+    /// (chunked, with progress, off the UI thread), so nothing is read here.
+    fn check_parser_version(&mut self) {
+        if self.version_checked || !self.ensure_loaded() {
+            return;
+        }
+        self.version_checked = true;
+        let Some(conn) = self.conn() else { return };
+        let Ok(stored) = db::parser_version(conn) else { return };
+        if stored >= PARSER_VERSION {
+            return;
+        }
+        // An archive with no cursors holds nothing an older parser extracted.
+        if self.files.is_empty() || self.reimport_existing() {
+            if let Some(conn) = self.conn() {
+                let _ = db::set_parser_version(conn, PARSER_VERSION);
+            }
+        }
+    }
+
     /// The parser got better: forgets what was imported from every file that
     /// still exists so the next scan reads them again from the start. A
     /// session whose files were swept keeps what was extracted earlier.
-    pub fn reimport_existing(&mut self) {
+    pub fn reimport_existing(&mut self) -> bool {
         if !self.ensure_loaded() {
-            return;
+            return false;
         }
         let mut pending = Pending::default();
         let mut seen = std::collections::HashSet::new();
@@ -812,9 +846,11 @@ impl Importer {
                 }
             }
         }
-        if self.flush(&mut pending) {
+        let stored = self.flush(&mut pending);
+        if stored {
             self.scan_due = Duration::ZERO;
         }
+        stored
     }
 
     /// Re-learns the `message.id`s just before `offset`, so a response whose
