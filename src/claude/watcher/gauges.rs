@@ -9,7 +9,7 @@ use crate::claude::figures::estimate::{
 };
 use std::collections::BTreeMap;
 
-use crate::claude::price::cost::{message_cost, message_cost_parts, CostTotal, UsageRecord as CostRecord};
+use crate::claude::price::cost::{message_cost, message_cost_parts, CostTotal, CostInput};
 use crate::claude::transcript::reader::{Fed, UsageRecord};
 use crate::claude::transcript::SessionMeta;
 
@@ -107,7 +107,7 @@ impl GaugeState {
         for u in fed.usage.iter().filter(|u| u.sidechain == self.sidechain) {
             any = true;
             self.cache.add(u);
-            let record = CostRecord::from(u);
+            let record = CostInput::from(u);
             self.cost.add(message_cost(&record));
             let m = self.models.entry(u.model.clone()).or_insert_with(|| ModelCost {
                 model: u.model.clone(),

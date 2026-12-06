@@ -72,7 +72,7 @@ pub fn meta_path_for(jsonl: &Path) -> PathBuf {
 /// `…/agent-<id>.jsonl` -> `<id>`.
 pub fn agent_id_from_path(jsonl: &Path) -> Option<String> {
     let stem = jsonl.file_stem()?.to_str()?;
-    Some(stem.strip_prefix("agent-").unwrap_or(stem).to_owned())
+    Some(crate::claude::transcript_path::agent_id_from_stem(stem).to_owned())
 }
 
 /// Read a sidecar from disk; a missing or unreadable file is an empty meta.

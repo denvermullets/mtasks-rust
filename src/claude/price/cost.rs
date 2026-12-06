@@ -10,7 +10,7 @@ pub const US_GEO_MULTIPLIER: f64 = 1.1;
 
 /// The usage fields cost needs, from one deduped assistant message.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct UsageRecord {
+pub struct CostInput {
     pub model: String,
     pub input_tokens: u64,
     /// Thinking tokens are already inside this.
@@ -73,7 +73,7 @@ impl CostParts {
 
 /// Per-token-type cost of one usage record (same row, tier, fast and geo rules as
 /// `message_cost`); `None` for an unknown model.
-pub fn message_cost_parts(u: &UsageRecord) -> Option<CostParts> {
+pub fn message_cost_parts(u: &CostInput) -> Option<CostParts> {
     let (row, kind) = match resolve(&u.model) {
         Resolution::Synthetic => {
             return Some(CostParts {
@@ -123,7 +123,7 @@ pub fn message_cost_parts(u: &UsageRecord) -> Option<CostParts> {
 }
 
 /// Estimated cost of one usage record.
-pub fn message_cost(u: &UsageRecord) -> Cost {
+pub fn message_cost(u: &CostInput) -> Cost {
     match message_cost_parts(u) {
         None => Cost::Unavailable,
         Some(p) => Cost::Priced {
@@ -134,10 +134,10 @@ pub fn message_cost(u: &UsageRecord) -> Cost {
     }
 }
 
-/// The one `reader::UsageRecord` -> cost `UsageRecord` conversion. A transcript line without
+/// The one `reader::UsageRecord` -> cost `CostInput` conversion. A transcript line without
 /// a `cache_creation` breakdown (`cache_write_estimated`) has the whole write counted as
 /// 5m and no breakdown, so the cost is flagged as an estimate.
-impl From<&crate::claude::transcript::reader::UsageRecord> for UsageRecord {
+impl From<&crate::claude::transcript::reader::UsageRecord> for CostInput {
     fn from(r: &crate::claude::transcript::reader::UsageRecord) -> Self {
         let write = r.cache_write_5m + r.cache_write_1h;
         let (w5, w1h) = if r.cache_write_estimated {
@@ -145,7 +145,7 @@ impl From<&crate::claude::transcript::reader::UsageRecord> for UsageRecord {
         } else {
             (Some(r.cache_write_5m), Some(r.cache_write_1h))
         };
-        UsageRecord {
+        CostInput {
             model: r.model.clone(),
             input_tokens: r.input,
             output_tokens: r.output,
@@ -194,8 +194,8 @@ mod tests {
         (a - b).abs() < 1e-9
     }
 
-    fn rec(model: &str) -> UsageRecord {
-        UsageRecord {
+    fn rec(model: &str) -> CostInput {
+        CostInput {
             model: model.into(),
             cache_5m_tokens: Some(0),
             cache_1h_tokens: Some(0),
@@ -218,7 +218,7 @@ mod tests {
     fn sonnet_5_5_hand_worked() {
         // 1000 in, 2000 out, 10000 w5, 5000 w1h, 100000 read at 2/10/2.5/4/0.10:
         // 0.002 + 0.02 + 0.025 + 0.02 + 0.01 = 0.077
-        let u = UsageRecord {
+        let u = CostInput {
             input_tokens: 1000,
             output_tokens: 2000,
             cache_creation_input_tokens: 15000,
@@ -235,7 +235,7 @@ mod tests {
     #[test]
     fn opus_5_5_and_opus_4_1_hand_worked() {
         // Opus 5.5: 1M in -> $4, 1M out -> $20, 1M read -> $0.20
-        let u = UsageRecord {
+        let u = CostInput {
             input_tokens: 1_000_000,
             output_tokens: 1_000_000,
             cache_read_input_tokens: 1_000_000,
@@ -243,7 +243,7 @@ mod tests {
         };
         assert!(close(priced(message_cost(&u)).0, 24.20));
         // Opus 4.1: 1M w5 -> 18.75, 1M w1h -> 30
-        let u = UsageRecord {
+        let u = CostInput {
             cache_5m_tokens: Some(1_000_000),
             cache_1h_tokens: Some(1_000_000),
             cache_creation_input_tokens: 2_000_000,
@@ -254,7 +254,7 @@ mod tests {
 
     #[test]
     fn haiku_5_5_tier_switches_exactly_above_100k() {
-        let at = UsageRecord {
+        let at = CostInput {
             input_tokens: 60_000,
             cache_read_input_tokens: 40_000,
             output_tokens: 1_000_000,
@@ -262,7 +262,7 @@ mod tests {
         };
         // 100_000 prompt: low tier. 60k*0.10 + 40k*0.01 + 1M*0.50 = 0.006+0.0004+0.5
         assert!(close(priced(message_cost(&at)).0, 0.5064));
-        let over = UsageRecord {
+        let over = CostInput {
             cache_read_input_tokens: 40_001,
             ..at.clone()
         };
@@ -272,7 +272,7 @@ mod tests {
 
     #[test]
     fn haiku_tier_counts_cache_writes_in_prompt() {
-        let u = UsageRecord {
+        let u = CostInput {
             input_tokens: 1,
             cache_creation_input_tokens: 100_000,
             cache_5m_tokens: Some(100_000),
@@ -284,30 +284,30 @@ mod tests {
 
     #[test]
     fn modifiers_apply() {
-        let base = UsageRecord {
+        let base = CostInput {
             input_tokens: 1_000_000,
             output_tokens: 1_000_000,
             ..rec("claude-opus-5-5")
         };
         assert!(close(priced(message_cost(&base)).0, 24.0));
-        let us = UsageRecord {
+        let us = CostInput {
             inference_geo: Some("us".into()),
             ..base.clone()
         };
         assert!(close(priced(message_cost(&us)).0, 26.4));
-        let fast = UsageRecord {
+        let fast = CostInput {
             speed: Some("fast".into()),
             ..base.clone()
         };
         let (usd, est, _) = priced(message_cost(&fast));
         assert!(close(usd, 48.0) && !est); // $8 + $40
-        let searches = UsageRecord {
+        let searches = CostInput {
             web_search_requests: 3,
             ..base.clone()
         };
         assert!(close(priced(message_cost(&searches)).0, 24.03));
         // stacking: (fast 48) * 1.1 + 0.02
-        let all = UsageRecord {
+        let all = CostInput {
             speed: Some("fast".into()),
             inference_geo: Some("us".into()),
             web_search_requests: 2,
@@ -318,7 +318,7 @@ mod tests {
 
     #[test]
     fn fast_without_fast_row_uses_standard_and_flags_estimate() {
-        let u = UsageRecord {
+        let u = CostInput {
             input_tokens: 1_000_000,
             speed: Some("fast".into()),
             ..rec("claude-sonnet-5-5")
@@ -329,7 +329,7 @@ mod tests {
 
     #[test]
     fn missing_cache_creation_counts_5m_and_flags_estimate() {
-        let u = UsageRecord {
+        let u = CostInput {
             model: "claude-sonnet-5-5".into(),
             cache_creation_input_tokens: 1_000_000,
             ..Default::default()
@@ -337,7 +337,7 @@ mod tests {
         let (usd, est, _) = priced(message_cost(&u));
         assert!(close(usd, 2.5) && est);
         // No writes at all and no breakdown: nothing to estimate.
-        let none = UsageRecord {
+        let none = CostInput {
             model: "claude-sonnet-5-5".into(),
             input_tokens: 1_000_000,
             ..Default::default()
@@ -347,12 +347,12 @@ mod tests {
 
     #[test]
     fn unknown_unavailable_and_counted_synthetic_zero() {
-        let u = UsageRecord {
+        let u = CostInput {
             input_tokens: 5,
             ..rec("claude-mystery-9")
         };
         assert_eq!(message_cost(&u), Cost::Unavailable);
-        let s = UsageRecord {
+        let s = CostInput {
             input_tokens: 5,
             output_tokens: 5,
             ..rec("<synthetic>")
@@ -362,7 +362,7 @@ mod tests {
         let mut t = CostTotal::default();
         t.add(message_cost(&u));
         t.add(message_cost(&s));
-        t.add(message_cost(&UsageRecord {
+        t.add(message_cost(&CostInput {
             input_tokens: 1_000_000,
             ..rec("claude-sonnet-5-5")
         }));
@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn alias_model_is_flagged() {
-        let u = UsageRecord {
+        let u = CostInput {
             input_tokens: 1_000_000,
             ..rec("sonnet")
         };
