@@ -6,6 +6,8 @@
 //! - `subagent`: Subagents and per-agent totals, kept out of the parent's.
 //! - `rows`: compact display rows: turns, steps, Subagent rows.
 
+pub mod meta;
 pub mod reader;
 
+pub use meta::{Compaction, SessionMeta};
 pub use reader::{Fed, TranscriptReader, UsageRecord};
