@@ -1,5 +1,12 @@
-<!-- last-sha: 2c58e0aeb9f8925a7486ec88579cf08d22c10042 -->
+<!-- last-sha: 71d032abed72455e6a337f8b32b35cbee5beb1dc -->
 # What's new
+
+## 0.24.0 · 2026-12-06
+- **A Claude panel beside your terminals.** Each tab can open a full-height Claude panel to the right of its terminals that shows a Claude Code session as it runs: each turn and its steps, with Subagents you can drill into and back out of. By default it follows whichever terminal you're focused on, including after `/clear` or `--resume`; click its chip to pin it to one session instead, which stays put even after that session ends. Open it with Cmd+Shift+L, its button on the terminal panel, View → Claude Panel or Cmd+K (which also lists live sessions to pin). Drag its left edge to resize it, and the tab remembers whether it's open and how wide.
+- **See context, cache and cost at a glance.** Gauges at the top of the Claude panel show how full the session's context is, its cache hit rate and its estimated cost. Click one for the detail: what's using the context and when it was compacted, cache totals and misses, or cost by model and type.
+- **Session archive.** Cmd+Shift+U (or View → Session Archive) opens a tab with every Claude session this Mac has seen, including ones that ran while the app was closed. Chart tokens or estimated cost over a range of your choice, split by session, Subagent, model or folder, or switch to a calendar heatmap; click a bar, day or week to narrow everything to it. Filter by folder or model, search your sessions, and open one for its token chart, Subagents and, while Claude Code still keeps it, its transcript. Costs are estimates.
+- **Plan usage in the bottom bar.** Set up Usage in Settings and the bottom bar shows how much of your Claude plan you've used, with when the 5-hour and weekly allowances reset; hover it for meters and countdowns. Removing it in Settings puts your previous Claude Code status line back.
+- **Real Mac menus.** The menu bar now has Go, Terminal, View and Window menus for moving around, managing terminals and opening pages, and the Debug menu is gone. Press ? (or View → Shortcuts) for a Shortcuts page in its own tab.
 
 ## 0.23.0 · 2026-12-05
 - **See every terminal at a glance.** A new Terminals section at the bottom of the sidebar lists the open terminals in all your tabs, grouped by what they're doing: Needs you (waiting on a prompt, failed, or finished with something to read) first, then Working, then Idle. Each row shows a colored status dot, what the terminal is on, and how long it's been in that state, and Claude Code sessions get the Claude mark. Click a row to jump to that terminal in its tab. You can collapse the section, and the app remembers that you did.
