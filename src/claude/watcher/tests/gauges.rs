@@ -133,3 +133,23 @@ fn a_big_write_after_a_long_idle_is_a_cache_event() {
     assert_eq!(g.detail.cache_events.len(), 1);
     assert_eq!(g.detail.cache_events[0].tokens, 20_000);
 }
+
+#[test]
+fn the_detail_splits_cost_by_model_and_marks_unpriced_ones() {
+    let fx = Fixture::new();
+    fx.run_session(11, "sess-a", "idle");
+    let file = fx.transcript("sess-a");
+    fx.append(&file, &(assistant("m1", "2026-12-01T10:00:02Z", 100, 50, 1000, 3000) + "\n"));
+    let odd = assistant("m2", "2026-12-01T10:00:09Z", 10, 20, 0, 0).replace("claude-opus-5-5", "mystery-model-9");
+    fx.append(&file, &(odd + "\n"));
+    let mut w = fx.watcher();
+    fx.show(&mut w, &["sess-a"], at(0));
+    let events = w.tick(at(0));
+    let g = gauges(&events)[0].clone();
+    assert_eq!(g.detail.by_model.len(), 2);
+    let known = g.detail.by_model.iter().find(|m| m.model == "claude-opus-5-5").unwrap();
+    assert!(known.priced && known.total() > 0.0 && known.turns == 1);
+    let unknown = g.detail.by_model.iter().find(|m| m.model == "mystery-model-9").unwrap();
+    assert!(!unknown.priced && unknown.turns == 1);
+    assert_eq!(g.cost_usd, None);
+}

@@ -41,8 +41,8 @@ fn detail<'a>(kind: GaugeKind, panel: &GaugePanel) -> Element<'a, Message> {
     match (kind, panel.figures.as_ref()) {
         (GaugeKind::Context, Some(g)) => context_detail(g),
         (GaugeKind::Cache, Some(g)) => cache_detail(g),
-        (GaugeKind::Context | GaugeKind::Cache, None) => text("No response yet").size(12).color(t::text_muted()).into(),
-        _ => Space::new().width(Length::Fill).height(0).into(),
+        (GaugeKind::Cost, Some(g)) => cost_detail(g),
+        (_, None) => text("No response yet").size(12).color(t::text_muted()).into(),
     }
 }
 
@@ -152,6 +152,58 @@ pub fn cache_event_text(e: &crate::claude::figures::cache::CacheEvent) -> String
 
 fn event_time(time: Option<chrono::DateTime<chrono::Utc>>) -> String {
     time.map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default()
+}
+
+/// Hook for JRST-744: the message its "See in Session archive" link sends
+/// (opens that session's detail in the Session archive Tab).
+#[allow(dead_code)]
+pub fn archive_link_message(session_id: &str) -> Message {
+    Message::OpenSessionInArchive(session_id.to_string())
+}
+
+/// The estimated cost by model and token type, labelled as an estimate at
+/// API rates; unknown models read "cost unavailable" with the unpriced-turn
+/// count. JRST-744 adds the "See in Session archive" link at the bottom
+/// (use `archive_link_message`).
+fn cost_detail<'a>(g: &Gauges) -> Element<'a, Message> {
+    let mut col = column![
+        kv("Estimated cost", cost_text(Some(g)), false),
+        text("Estimate at API rates, main thread only").size(10).color(t::text_faint()),
+    ]
+    .spacing(3);
+    if g.unpriced_turns > 0 {
+        col = col.push(text(unpriced_text(g.unpriced_turns)).size(11).color(t::warning()));
+    }
+    for m in &g.detail.by_model {
+        col = col.push(section_label_owned(m.model.clone()));
+        if !m.priced {
+            col = col.push(kv(format!("{} turns", m.turns), COST_UNAVAILABLE, true));
+            continue;
+        }
+        for (label, usd) in [
+            ("Input", m.input),
+            ("Output", m.output),
+            ("Cache read", m.cache_read),
+            ("Cache write 5m", m.cache_write_5m),
+            ("Cache write 1h", m.cache_write_1h),
+            ("Web search", m.web_search),
+        ] {
+            if usd > 0.0 {
+                col = col.push(kv(label, usd_text(usd), false));
+            }
+        }
+        col = col.push(kv("Model total", usd_text(m.total()), false));
+    }
+    col.into()
+}
+
+fn section_label_owned<'a>(s: String) -> Element<'a, Message> {
+    container(text(s).size(10).color(t::text_faint())).padding([6, 0]).into()
+}
+
+/// "1 turn has no price" / "3 turns have no price".
+pub fn unpriced_text(turns: u64) -> String {
+    if turns == 1 { "1 turn has no price".into() } else { format!("{turns} turns have no price") }
 }
 
 fn compaction_when(time: Option<chrono::DateTime<chrono::Utc>>) -> String {
@@ -346,6 +398,12 @@ mod tests {
         assert_eq!(cache_event_text(&drop), "Dropped by compaction \u{b7} 96.0k");
         assert_eq!(usd_or_unavailable(None), "unavailable");
         assert_eq!(usd_or_unavailable(Some(0.054)), "~$0.05");
+    }
+
+    #[test]
+    fn unpriced_turns_are_counted_in_words() {
+        assert_eq!(unpriced_text(1), "1 turn has no price");
+        assert_eq!(unpriced_text(3), "3 turns have no price");
     }
 
     #[test]

@@ -7,7 +7,9 @@ use crate::claude::figures::context::{context_window, figures_for, ContextFigure
 use crate::claude::figures::estimate::{
     compaction_events, context_estimate, CompactionEvent, ContextEstimate, PrefixChars,
 };
-use crate::claude::price::cost::{message_cost, CostTotal, UsageRecord as CostRecord};
+use std::collections::BTreeMap;
+
+use crate::claude::price::cost::{message_cost, message_cost_parts, CostTotal, UsageRecord as CostRecord};
 use crate::claude::transcript::reader::{Fed, UsageRecord};
 use crate::claude::transcript::SessionMeta;
 
@@ -40,6 +42,30 @@ pub struct GaugeDetail {
     pub compactions: Vec<CompactionEvent>,
     /// Cache misses (rewrite after idle, drop after compaction).
     pub cache_events: Vec<CacheEvent>,
+    /// Estimated cost per model, by model id.
+    pub by_model: Vec<ModelCost>,
+}
+
+/// One model's share of the session's estimated cost (USD at API rates).
+/// A model with no price row has `priced == false`: its turns count in
+/// `turns` but add nothing, and the view says "cost unavailable".
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ModelCost {
+    pub model: String,
+    pub turns: u64,
+    pub priced: bool,
+    pub input: f64,
+    pub output: f64,
+    pub cache_write_5m: f64,
+    pub cache_write_1h: f64,
+    pub cache_read: f64,
+    pub web_search: f64,
+}
+
+impl ModelCost {
+    pub fn total(&self) -> f64 {
+        self.input + self.output + self.cache_write_5m + self.cache_write_1h + self.cache_read + self.web_search
+    }
 }
 
 #[derive(Default)]
@@ -52,6 +78,7 @@ pub(super) struct GaugeState {
     /// cache events read them; a few hundred bytes each).
     main: Vec<UsageRecord>,
     chars: PrefixChars,
+    models: BTreeMap<String, ModelCost>,
     meta: SessionMeta,
     emitted: Option<Gauges>,
 }
@@ -65,7 +92,25 @@ impl GaugeState {
         for u in fed.usage.iter().filter(|u| !u.sidechain) {
             any = true;
             self.cache.add(u);
-            self.cost.add(message_cost(&CostRecord::from(u)));
+            let record = CostRecord::from(u);
+            self.cost.add(message_cost(&record));
+            let m = self.models.entry(u.model.clone()).or_insert_with(|| ModelCost {
+                model: u.model.clone(),
+                priced: true,
+                ..Default::default()
+            });
+            m.turns += 1;
+            match message_cost_parts(&record) {
+                Some(p) => {
+                    m.input += p.input;
+                    m.output += p.output;
+                    m.cache_write_5m += p.cache_write_5m;
+                    m.cache_write_1h += p.cache_write_1h;
+                    m.cache_read += p.cache_read;
+                    m.web_search += p.web_search;
+                }
+                None => m.priced = false,
+            }
             self.last = Some((u.model.clone(), u.context_total()));
             self.main.push(u.clone());
         }
@@ -87,6 +132,7 @@ impl GaugeState {
                 estimate: context_estimate(&self.main, &self.chars),
                 cache_events: cache_events(&self.main, &compactions),
                 compactions,
+                by_model: self.models.values().cloned().collect(),
             },
         };
         if self.emitted.as_ref() == Some(&gauges) {

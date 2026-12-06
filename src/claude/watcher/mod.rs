@@ -27,7 +27,7 @@ mod tests;
 pub use probe::{ProcessProbe, SystemProbe};
 pub use runner::{stream, CommandSender, Output};
 pub use crate::claude::usage::reading::UsageState;
-pub use gauges::{GaugeDetail, Gauges};
+pub use gauges::{GaugeDetail, Gauges, ModelCost};
 pub use open::{SubagentChange, SubagentInfo, SubagentRef, SubagentsChanged, TranscriptRows};
 pub use session::Status;
 pub use tail::NewLines;
