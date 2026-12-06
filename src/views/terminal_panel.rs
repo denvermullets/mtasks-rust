@@ -1281,6 +1281,15 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
         .on_press_maybe(can_split.then_some(Message::Terminal(TerminalMessage::Split)))
         .style(icon_button_style(false));
     strip = strip.push(hint(split, if can_split { "Split Terminal" } else { "Four panes is the most" }));
+    // Claude panel toggle: shaded while open, outlined while closed. Not
+    // offered without a scope (`Hidden`).
+    if let Some((icon, tip)) = claude_toggle(p.claude_panel) {
+        let toggle = button(strip_icon(icon, t::text_secondary()))
+            .padding([3, 5])
+            .on_press(Message::Terminal(TerminalMessage::ToggleClaudePanel))
+            .style(icon_button_style(false));
+        strip = strip.push(hint(toggle, tip));
+    }
     // Everything else lives in the menu: dock side, folder, unsplit.
     let open = p.actions_open;
     let anchor = button(strip_icon(ICON_MENU, t::text_secondary()))
@@ -1434,10 +1443,25 @@ pub fn move_ghost<'a>(x: f32, y: f32) -> Element<'a, Message> {
 const ICON_SPLIT_COLUMNS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2"><rect x="1.6" y="2.6" width="12.8" height="10.8" rx="2"/><path d="M8 2.6v10.8"/></svg>"##;
 const ICON_SPLIT_ROWS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2"><rect x="1.6" y="2.6" width="12.8" height="10.8" rx="2"/><path d="M1.6 8h12.8"/></svg>"##;
 const ICON_CLOSE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>"##;
+/// The side-panel toggle: a rounded frame with a divider near the right edge.
+pub(crate) const ICON_CLAUDE_PANEL_OUTLINE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2" stroke-linejoin="round"><rect x="1.6" y="2.6" width="12.8" height="10.8" rx="2"/><path d="M10 2.6v10.8"/></svg>"##;
+/// The same frame with its right part shaded (the panel is open).
+pub(crate) const ICON_CLAUDE_PANEL_FILLED: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2" stroke-linejoin="round"><rect x="1.6" y="2.6" width="12.8" height="10.8" rx="2"/><path d="M10 2.6h2.4a2 2 0 0 1 2 2v6.8a2 2 0 0 1-2 2H10z" fill="#000"/></svg>"##;
 const ICON_MENU: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"><path d="M3 4.5h10M3 8h10M3 11.5h10"/></svg>"##;
 
 /// Width of the strip's menu.
 const ACTIONS_MENU_W: f32 = 240.0;
+
+/// The strip toggle's icon and tooltip for the panel's state; `None` when
+/// there is no scope to show it for.
+fn claude_toggle(cmd: crate::palette_results::ClaudePanelCommand) -> Option<(&'static str, &'static str)> {
+    use crate::palette_results::ClaudePanelCommand as C;
+    match cmd {
+        C::Hidden => None,
+        C::Show => Some((ICON_CLAUDE_PANEL_OUTLINE, "Show Claude panel (\u{21e7}\u{2318}L)")),
+        C::Hide => Some((ICON_CLAUDE_PANEL_FILLED, "Hide Claude panel (\u{21e7}\u{2318}L)")),
+    }
+}
 
 fn strip_icon<'a>(source: &'static str, color: Color) -> Element<'a, Message> {
     strip_icon_sized(source, color, 14.0)
@@ -1669,6 +1693,18 @@ mod tests {
         let a = row_of("a");
         assert_eq!(changed_rows(std::slice::from_ref(&a), &[a.clone(), a.clone()]), vec![0, 1]);
         assert_eq!(changed_rows(&[], &[a]), vec![0]);
+    }
+
+    #[test]
+    fn claude_toggle_follows_the_panel_state() {
+        use crate::palette_results::ClaudePanelCommand as C;
+        assert!(claude_toggle(C::Hidden).is_none());
+        let (icon, tip) = claude_toggle(C::Show).unwrap();
+        assert_eq!(icon, ICON_CLAUDE_PANEL_OUTLINE);
+        assert!(tip.starts_with("Show Claude panel"));
+        let (icon, tip) = claude_toggle(C::Hide).unwrap();
+        assert_eq!(icon, ICON_CLAUDE_PANEL_FILLED);
+        assert!(tip.starts_with("Hide Claude panel"));
     }
 
     #[test]

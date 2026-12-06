@@ -176,10 +176,16 @@ fn chip<'a>(pinned: bool, session: Option<&str>) -> Element<'a, Message> {
     button(content).padding([1, 6]).on_press_maybe(message).style(chip_style).into()
 }
 
-/// The header's x: closes the panel only, never the Claude session.
+/// The header's panel icon (shaded, like the strip's toggle while open):
+/// closes the panel only, never the Claude session.
 fn close_button<'a>() -> Element<'a, Message> {
-    button(text("\u{d7}").size(14))
-        .padding([0, 6])
+    let icon = crate::views::terminal_panel::strip_icon_sized(
+        crate::views::terminal_panel::ICON_CLAUDE_PANEL_FILLED,
+        t::text_secondary(),
+        14.0,
+    );
+    button(icon)
+        .padding([2, 6])
         .on_press(Message::Terminal(TerminalMessage::CloseClaudePanel))
         .style(chip_style)
         .into()
