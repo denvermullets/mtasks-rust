@@ -162,7 +162,7 @@ The edge the Terminal panel sits on: bottom, left or right. It's an edge of the 
 _Avoid_: Position, side, placement
 
 **Pane**:
-One slot of the Terminal panel, showing one Terminal. Panes split the panel between them and can be rearranged; how they're arranged belongs to the tab.
+One slot of the Terminal panel, showing one Terminal or one Claude view of a Claude session. Panes split the panel between them and can be rearranged; how they're arranged belongs to the tab.
 _Avoid_: Split (that's the act of dividing), window, tile
 
 **Needs you**:
@@ -198,3 +198,29 @@ _Avoid_: Pending update (a Pending change is unsynced edits), downloaded update,
 **Clean quit**:
 The app is asked to quit and finishes quitting, whether from Cmd+Q, the close button, the Dock, Restart now, or a logout, restart or shutdown. A force quit or a crash is not a Clean quit.
 _Avoid_: Normal quit, graceful exit
+
+### Claude
+
+**Claude session**:
+One Claude Code conversation on this device, whether it runs in one of the app's Terminals or somewhere else. Everything known about it stays on this device and never reaches the server.
+_Avoid_: Agent session, Claude Terminal (a Terminal can run several Claude sessions over time), chat
+
+**Subagent**:
+A helper Claude that a Claude session starts to do one task. It belongs to that Claude session, has its own model and its own tokens, and ends when its task is done.
+_Avoid_: Agent, worker, child session
+
+**Usage**:
+How much of the Claude account's plan allowances has been spent, and when each one resets. It belongs to the account, never to a single Claude session; a Claude session's numbers are its tokens and context.
+_Avoid_: Limits, quota, session usage
+
+**Claude pane**:
+A Pane showing a Claude session instead of a Terminal: its Transcript, under a strip of gauges (Context, Cache, estimated cost) that each open their detail in place. A following Claude pane shows whatever Claude session its tab's focused Terminal is running, and keeps showing the last one when that Terminal runs no Claude. A pinned one stays on one particular Claude session wherever it runs, in any tab or outside the app, and keeps showing it after it ends. A tab has at most one following Claude pane. A Claude pane isn't a Terminal: closing it never touches its Claude session.
+_Avoid_: Claude panel, agent pane, inspector
+
+**Transcript**:
+A Claude session's prompts and what Claude did for each, step by step, with its Subagents. Picking a Subagent shows that Subagent's own Transcript.
+_Avoid_: Activity (that's an issue's timeline), log, history
+
+**Session archive**:
+A record, kept for good, of every Claude session this device has seen: its tokens over time, estimated cost and what it was about, plus the same for its Subagents. It includes sessions that ran while the app was closed, as long as Claude Code still had their record when the app next opened. It doesn't keep the Transcript: a session's Transcript can be shown only while Claude Code still keeps it on this device. It's shown in its own tab view, not in a Pane, and there's only ever one of it.
+_Avoid_: History (avoided next to Activity), past sessions, session log
