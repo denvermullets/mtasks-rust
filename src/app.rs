@@ -379,7 +379,8 @@ pub enum Message {
 
     // UI
     CloseModal,
-    ToggleHelp,
+    /// `?`: open or focus the Shortcuts Tab.
+    OpenShortcuts,
     /// A Terminals section row was clicked: go to that Terminal.
     PickTerminal(crate::terminal::TerminalId),
     /// The Terminals section header was clicked: collapse or expand its rows.
@@ -968,6 +969,8 @@ pub enum View {
     Settings,
     /// The Session archive: its own Tab (`TabKey::SessionArchive`), not team-scoped.
     SessionArchive,
+    /// The Shortcuts page: its own Tab (`TabKey::Shortcuts`), not team-scoped.
+    Shortcuts,
     /// One issue's dependency map (JRST-442): the Dependencies or Hierarchy
     /// tab, `depth` levels of blockers each way. Opened from the issue
     /// detail, and parked per Tab like `IssueDetail`.
@@ -1349,7 +1352,6 @@ pub struct App {
     session_archive: crate::views::session_archive::SessionArchiveState,
     label_form: Option<labels_view::LabelFormState>,
     csv_import: Option<csv_import::CsvImportState>,
-    show_help: bool,
     /// The inline Properties card (issue and project pages) shows its "More"
     /// fields. Session-only.
     more_properties: bool,
@@ -1465,6 +1467,7 @@ impl App {
             PaletteNav::Terminal { id, .. } => return self.reveal_terminal(id),
             PaletteNav::Settings => return self.update(Message::OpenSettings),
             PaletteNav::SessionArchive => return self.update(Message::OpenSessionArchive),
+            PaletteNav::Shortcuts => return self.update(Message::OpenShortcuts),
             PaletteNav::WhatsNew => return self.update(Message::OpenWhatsNew),
             PaletteNav::RestartToUpdate => return self.update(Message::RestartNowClicked),
             PaletteNav::ToggleSidebar => return self.update(Message::ToggleSidebar),
@@ -4459,7 +4462,6 @@ impl App {
             session_archive: Default::default(),
             label_form: None,
             csv_import: None,
-            show_help: false,
             more_properties: false,
             pending_sync_count,
             config,
@@ -7800,9 +7802,7 @@ impl App {
                 self.save_config_change(new_cfg);
             }
 
-            Message::ToggleHelp => {
-                self.show_help = !self.show_help;
-            }
+            Message::OpenShortcuts => return self.open_shortcuts_tab(),
 
             Message::ToggleSidebar => {
                 let mut new_cfg = self.config.clone();
@@ -9620,6 +9620,7 @@ impl App {
                     | View::ProjectDependencyMap { .. }
                     | View::Settings
                     | View::SessionArchive
+                    | View::Shortcuts
             ),
             search,
             self.search_enabled(),
@@ -9876,6 +9877,7 @@ impl App {
             }
             View::RecurringIssues => crate::views::recurring_issues::view(&self.recurring_rows),
             View::Inbox => crate::views::inbox::view(&self.inbox),
+            View::Shortcuts => crate::views::shortcuts::view(),
             View::SessionArchive => crate::views::session_archive::view(&self.session_archive),
             View::Settings => match self.settings_form.as_ref() {
                 Some(form) => settings::view(
@@ -9936,7 +9938,6 @@ impl App {
             .unwrap_or(false);
         let status = status_bar::view(
             self.pending_sync_count,
-            self.show_help,
             self.config_error.as_deref(),
             self.last_sync_error.as_deref(),
             self.sync_in_progress,
@@ -10449,6 +10450,9 @@ fn breadcrumb(
     if *view == View::Settings {
         return vec![Crumb::plain("Settings")];
     }
+    if *view == View::Shortcuts {
+        return vec![Crumb::plain("Shortcuts")];
+    }
     if *view == View::SessionArchive {
         return vec![Crumb::plain("Session archive")];
     }
@@ -10516,7 +10520,7 @@ fn breadcrumb(
             }
             crumbs.push(Crumb::plain(tab.label()));
         }
-        View::MyIssues | View::Inbox | View::Dashboard(_) | View::Settings | View::SessionArchive => {}
+        View::MyIssues | View::Inbox | View::Dashboard(_) | View::Settings | View::SessionArchive | View::Shortcuts => {}
     }
     crumbs
 }

@@ -65,6 +65,8 @@ pub enum PaletteNav {
     Settings,
     /// Open or focus the Session archive Tab (`Message::OpenSessionArchive`).
     SessionArchive,
+    /// Open or focus the Shortcuts Tab (`Message::OpenShortcuts`).
+    Shortcuts,
     /// Open the changelog (`Message::OpenWhatsNew`).
     WhatsNew,
     /// Collapse or expand the teams sidebar (`Message::ToggleSidebar`).
@@ -121,6 +123,7 @@ impl PaletteNav {
             | PaletteNav::ShowTerminalHere(_)
             | PaletteNav::Settings
             | PaletteNav::SessionArchive
+            | PaletteNav::Shortcuts
             | PaletteNav::WhatsNew
             | PaletteNav::ToggleSidebar
             | PaletteNav::MoveSidebar(_)
@@ -541,6 +544,13 @@ fn push_views(needle: &str, data: &PaletteData, rows: &mut Vec<PaletteRow>) {
             primary: "Settings".to_string(),
             secondary: "Shortcut: ,".to_string(),
             nav: PaletteNav::Settings,
+        });
+    }
+    if !needle.is_empty() && name_matches(needle, "Shortcuts") {
+        rows.push(PaletteRow {
+            primary: "Shortcuts".to_string(),
+            secondary: "Shortcut: ?".to_string(),
+            nav: PaletteNav::Shortcuts,
         });
     }
     // Typed for, not listed by default: the empty palette stays views + teams.
@@ -1226,6 +1236,12 @@ mod tests {
         };
         assert!(hide(true));
         assert!(!hide(false));
+    }
+
+    #[test]
+    fn shortcuts_command_is_found_by_name() {
+        let rows = palette_results("shortcut", &PaletteData::default());
+        assert!(rows.iter().any(|r| r.nav == PaletteNav::Shortcuts));
     }
 
     #[test]

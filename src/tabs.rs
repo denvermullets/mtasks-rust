@@ -58,13 +58,15 @@ pub enum TabKey {
     Settings,
     /// The Session archive (Claude usage): one cross-team Tab, no Terminal panel.
     SessionArchive,
+    /// The Shortcuts page.
+    Shortcuts,
 }
 
 impl TabKey {
     /// A cross-team page (My Issues, Inbox, a Dashboard). Issues opened from
     /// one stay in that Tab.
     pub fn is_cross_team(&self) -> bool {
-        matches!(self, TabKey::MyIssues | TabKey::Inbox | TabKey::Dashboard(_) | TabKey::Settings | TabKey::SessionArchive)
+        matches!(self, TabKey::MyIssues | TabKey::Inbox | TabKey::Dashboard(_) | TabKey::Settings | TabKey::SessionArchive | TabKey::Shortcuts)
     }
 }
 
