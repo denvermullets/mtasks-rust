@@ -550,6 +550,8 @@ pub enum Message {
 
     // Settings
     OpenSettings,
+    /// Open or focus the Session archive Tab.
+    OpenSessionArchive,
     /// Open the "What's new" modal (the bundled changelog).
     OpenWhatsNew,
     SettingsBaseUrlChanged(String),
@@ -964,6 +966,8 @@ pub enum View {
     Dashboard(String),
     /// The Settings page: its own Tab (`TabKey::Settings`), not team-scoped.
     Settings,
+    /// The Session archive: its own Tab (`TabKey::SessionArchive`), not team-scoped.
+    SessionArchive,
     /// One issue's dependency map (JRST-442): the Dependencies or Hierarchy
     /// tab, `depth` levels of blockers each way. Opened from the issue
     /// detail, and parked per Tab like `IssueDetail`.
@@ -1341,6 +1345,8 @@ pub struct App {
     search_view: View,
     project_form: Option<projects_view::ProjectFormState>,
     settings_form: Option<settings::SettingsFormState>,
+    /// The Session archive Tab's state (a placeholder until its tickets land).
+    session_archive: crate::views::session_archive::SessionArchiveState,
     label_form: Option<labels_view::LabelFormState>,
     csv_import: Option<csv_import::CsvImportState>,
     show_help: bool,
@@ -1458,6 +1464,7 @@ impl App {
             PaletteNav::Tab(i) => return self.update(Message::Tab(TabMessage::Focus(i))),
             PaletteNav::Terminal { id, .. } => return self.reveal_terminal(id),
             PaletteNav::Settings => return self.update(Message::OpenSettings),
+            PaletteNav::SessionArchive => return self.update(Message::OpenSessionArchive),
             PaletteNav::WhatsNew => return self.update(Message::OpenWhatsNew),
             PaletteNav::RestartToUpdate => return self.update(Message::RestartNowClicked),
             PaletteNav::ToggleSidebar => return self.update(Message::ToggleSidebar),
@@ -4449,6 +4456,7 @@ impl App {
             search_view: View::Board,
             project_form: None,
             settings_form: None,
+            session_archive: Default::default(),
             label_form: None,
             csv_import: None,
             show_help: false,
@@ -7903,6 +7911,7 @@ impl App {
             }
 
             Message::OpenSettings => return self.open_settings_tab(),
+            Message::OpenSessionArchive => return self.open_session_archive_tab(),
 
             Message::SettingsSectionSelected(section) => {
                 if let Some(ref mut form) = self.settings_form {
@@ -9610,6 +9619,7 @@ impl App {
                     | View::DependencyMap { .. }
                     | View::ProjectDependencyMap { .. }
                     | View::Settings
+                    | View::SessionArchive
             ),
             search,
             self.search_enabled(),
@@ -9866,6 +9876,7 @@ impl App {
             }
             View::RecurringIssues => crate::views::recurring_issues::view(&self.recurring_rows),
             View::Inbox => crate::views::inbox::view(&self.inbox),
+            View::SessionArchive => crate::views::session_archive::view(&self.session_archive),
             View::Settings => match self.settings_form.as_ref() {
                 Some(form) => settings::view(
                     form,
@@ -10438,6 +10449,9 @@ fn breadcrumb(
     if *view == View::Settings {
         return vec![Crumb::plain("Settings")];
     }
+    if *view == View::SessionArchive {
+        return vec![Crumb::plain("Session archive")];
+    }
     if matches!(view, View::Dashboard(_)) {
         return vec![Crumb::plain("Dashboards")];
     }
@@ -10502,7 +10516,7 @@ fn breadcrumb(
             }
             crumbs.push(Crumb::plain(tab.label()));
         }
-        View::MyIssues | View::Inbox | View::Dashboard(_) | View::Settings => {}
+        View::MyIssues | View::Inbox | View::Dashboard(_) | View::Settings | View::SessionArchive => {}
     }
     crumbs
 }

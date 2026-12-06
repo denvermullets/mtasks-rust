@@ -90,6 +90,7 @@ pub(crate) fn to_parts(key: &TabKey) -> (&'static str, Option<&str>) {
         TabKey::MyIssues => ("my_issues", None),
         TabKey::Inbox => ("inbox", None),
         TabKey::Settings => ("settings", None),
+        TabKey::SessionArchive => ("session_archive", None),
         TabKey::Dashboard(id) => ("dashboard", Some(id)),
     }
 }
@@ -100,6 +101,7 @@ pub(crate) fn from_parts(kind: &str, ref_id: Option<String>) -> Option<TabKey> {
         ("my_issues", _) => Some(TabKey::MyIssues),
         ("inbox", _) => Some(TabKey::Inbox),
         ("settings", _) => Some(TabKey::Settings),
+        ("session_archive", _) => Some(TabKey::SessionArchive),
         ("dashboard", Some(id)) => Some(TabKey::Dashboard(id)),
         _ => None,
     }
@@ -128,6 +130,7 @@ mod tests {
             TabKey::Inbox,
             TabKey::Dashboard("d1".into()),
             TabKey::Settings,
+            TabKey::SessionArchive,
         ]
     }
 
