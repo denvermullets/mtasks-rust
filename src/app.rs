@@ -4925,6 +4925,8 @@ impl App {
             close_requests,
             // Cmd+Q, Dock Quit and AppleScript quit (see `quit.rs`).
             Subscription::run(crate::quit::terminate_requests).map(|_| Message::QuitRequested),
+            // Native menu item clicks (see `menu_bar.rs`).
+            Subscription::run(crate::menu_bar::clicks),
             opens,
             resizes,
             self.terminals.subscription(modal_open),
@@ -8789,6 +8791,7 @@ impl App {
             Message::InstallTerminateHook => {
                 crate::quit::install_terminate_hook();
                 crate::emoji_palette::install();
+                crate::menu_bar::install();
             }
             Message::SyncNow => return self.drive_sync(SchedEvent::ManualSync),
 
