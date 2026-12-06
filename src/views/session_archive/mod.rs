@@ -9,6 +9,7 @@
 mod breakdown;
 mod calendar;
 mod chart;
+mod detail;
 mod list;
 pub mod fmt;
 mod ui;
@@ -18,7 +19,7 @@ use iced::widget::{column, container, row, text_input};
 use iced::{Alignment, Element, Length, Task};
 
 use crate::app::Message;
-use crate::db::claude_archive_queries::{self as q, ArchiveQuery, BreakdownBy, BreakdownRow, Period, Range, Series, SessionRow, Split, Totals};
+use crate::db::claude_archive_queries::{self as q, ArchiveQuery, BreakdownBy, BreakdownRow, Period, Range, Series, SessionDetail, SessionRow, Split, Totals};
 use crate::theme as t;
 use crate::views::text;
 
@@ -80,6 +81,17 @@ pub struct Overview {
     pub search: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+struct DetailState {
+    session_id: String,
+    data: Option<SessionDetail>,
+    error: Option<String>,
+}
+
+fn scroll_id() -> iced::widget::Id {
+    iced::widget::Id::new("session-archive")
+}
+
 /// What the Session archive Tab keeps while it is open.
 #[derive(Debug, Clone, Default)]
 pub struct SessionArchiveState {
@@ -92,6 +104,10 @@ pub struct SessionArchiveState {
     menu: Option<FilterMenu>,
     /// The picked bar / day / week; narrows everything but the chart itself.
     period: Option<Period>,
+    /// The session whose detail replaces the page, with its data once loaded.
+    detail: Option<DetailState>,
+    /// The page's scroll offset while the list shows, to restore on "back".
+    scroll_y: f32,
     search: String,
     /// How many list rows are drawn; "Show more" raises it.
     shown: usize,
@@ -116,6 +132,11 @@ pub enum ArchiveMsg {
     /// Pick a bar, day or week; picking the picked one clears it.
     PickPeriod(Period),
     ClearPeriod,
+    /// Open a session's detail in place.
+    OpenSession(String),
+    CloseDetail,
+    DetailLoaded(String, Result<Option<Box<SessionDetail>>, String>),
+    Scrolled(f32),
     Search(String),
     ShowMore,
     ListLoaded(u64, Result<Vec<SessionRow>, String>),
@@ -177,6 +198,25 @@ impl SessionArchiveState {
         )
     }
 
+    /// Show `session_id`'s detail in place of the page, loading it off the
+    /// UI thread. The entry point for "open this session" (the list rows, and
+    /// `Message::OpenSessionInArchive` from elsewhere in the app).
+    pub fn open_session(&mut self, session_id: String) -> Task<Message> {
+        self.detail = Some(DetailState { session_id: session_id.clone(), data: None, error: None });
+        let id = session_id.clone();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let conn = crate::db::connection::open().map_err(|e| e.to_string())?;
+                    q::session_detail(&conn, &session_id).map(|d| d.map(Box::new)).map_err(|e| e.to_string())
+                })
+                .await
+                .map_err(|e| e.to_string())?
+            },
+            move |r| Message::Archive(ArchiveMsg::DetailLoaded(id.clone(), r)),
+        )
+    }
+
     pub fn update(&mut self, msg: ArchiveMsg) -> Task<Message> {
         match msg {
             ArchiveMsg::Loaded(generation, result) => {
@@ -230,6 +270,26 @@ impl SessionArchiveState {
                 self.period = None;
                 self.shown = list::PAGE;
                 self.reload()
+            }
+            ArchiveMsg::OpenSession(id) => self.open_session(id),
+            ArchiveMsg::CloseDetail => {
+                self.detail = None;
+                iced::widget::operation::scroll_to(scroll_id(), iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: self.scroll_y })
+            }
+            ArchiveMsg::DetailLoaded(id, result) => {
+                if let Some(d) = self.detail.as_mut().filter(|d| d.session_id == id) {
+                    match result {
+                        Ok(data) => d.data = data.map(|b| *b),
+                        Err(e) => d.error = Some(e),
+                    }
+                }
+                Task::none()
+            }
+            ArchiveMsg::Scrolled(y) => {
+                if self.detail.is_none() {
+                    self.scroll_y = y;
+                }
+                Task::none()
             }
             ArchiveMsg::Search(text) => {
                 self.search = text;
@@ -444,17 +504,27 @@ fn chart_card<'a>(o: &'a Overview, metric: Metric, split: Split, mode: Mode, per
 
 /// The Session archive page.
 pub fn view<'a>(state: &'a SessionArchiveState) -> Element<'a, Message> {
+    if let Some(d) = &state.detail {
+        let page = detail::view(&d.session_id, d.data.as_ref(), d.error.as_deref());
+        return page_scroll(page, false);
+    }
     let body: Element<'a, Message> = match (&state.overview, &state.error) {
         (_, Some(e)) => text(format!("Couldn't read the archive: {e}")).size(12).color(t::text_muted()).into(),
         (None, _) => text("Loading\u{2026}").size(12).color(t::text_muted()).into(),
         (Some(o), _) => column![filters_view(state, o), period_chip(state.period), totals_view(&o.totals), chart_card(o, state.metric, state.split, state.mode, state.period), breakdown::view(&o.by_model, &o.by_folder, state.metric), sessions_view(state, o)].spacing(14).into(),
     };
     let content = column![row![text("Session archive").size(18).color(t::text_strong()), iced::widget::Space::new().width(Length::Fill), range_chips(state.range)].align_y(Alignment::Center), body].spacing(12);
-    container(crate::views::scrollbar::scrollable(container(content).padding(16)).height(Length::Fill))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::Start)
-        .into()
+    page_scroll(content.into(), true)
+}
+
+/// The page's single scrollable. `track` reports the offset so "back" from a
+/// detail can restore it.
+fn page_scroll<'a>(content: Element<'a, Message>, track: bool) -> Element<'a, Message> {
+    let mut sc = crate::views::scrollbar::scrollable(container(content).padding(16)).id(scroll_id()).height(Length::Fill);
+    if track {
+        sc = sc.on_scroll(|v| Message::Archive(ArchiveMsg::Scrolled(v.absolute_offset().y)));
+    }
+    container(sc).width(Length::Fill).height(Length::Fill).align_x(Alignment::Start).into()
 }
 
 #[cfg(test)]
@@ -546,6 +616,30 @@ mod tests {
         let _ = s.update(ArchiveMsg::ClearPeriod);
         assert_eq!((s.query().period, s.generation), (None, 3));
         assert_eq!(period_label(Period::Week(day)), "Week of Nov 30");
+    }
+
+    #[test]
+    fn opening_a_session_shows_its_detail_and_back_keeps_the_inputs() {
+        let mut s = SessionArchiveState::default();
+        let _ = s.update(ArchiveMsg::SetRange(Range::Days7));
+        let _ = s.update(ArchiveMsg::Search("x".into()));
+        let _ = s.update(ArchiveMsg::Scrolled(120.0));
+        let _ = s.open_session("abc".into());
+        assert_eq!(s.detail.as_ref().map(|d| d.session_id.as_str()), Some("abc"));
+        let _ = s.update(ArchiveMsg::Scrolled(0.0)); // ignored while the detail shows
+        let _ = s.update(ArchiveMsg::CloseDetail);
+        assert!(s.detail.is_none());
+        assert_eq!((s.range, s.search.as_str(), s.scroll_y), (Range::Days7, "x", 120.0));
+    }
+
+    #[test]
+    fn a_detail_for_another_session_is_ignored() {
+        let mut s = SessionArchiveState::default();
+        let _ = s.open_session("abc".into());
+        let _ = s.update(ArchiveMsg::DetailLoaded("old".into(), Err("boom".into())));
+        assert!(s.detail.as_ref().unwrap().error.is_none());
+        let _ = s.update(ArchiveMsg::DetailLoaded("abc".into(), Ok(None)));
+        assert!(s.detail.as_ref().unwrap().data.is_none());
     }
 
     #[test]

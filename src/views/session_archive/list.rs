@@ -1,7 +1,7 @@
 //! The session list: newest first, one row per past session in the window.
 
 use chrono::{DateTime, Local};
-use iced::widget::{column, container, row, Column};
+use iced::widget::{button, column, container, row, Column};
 use iced::{Alignment, Element, Length};
 
 use crate::app::Message;
@@ -45,7 +45,12 @@ fn session_row<'a>(r: &'a SessionRow) -> Element<'a, Message> {
     ]
     .spacing(8)
     .align_y(Alignment::Center);
-    container(cells).padding([4, 6]).width(Length::Fill).into()
+    button(cells)
+        .padding([4, 6])
+        .width(Length::Fill)
+        .on_press(Message::Archive(ArchiveMsg::OpenSession(r.session_id.clone())))
+        .style(ui::plain)
+        .into()
 }
 
 fn header<'a>() -> Element<'a, Message> {

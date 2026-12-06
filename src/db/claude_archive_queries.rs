@@ -183,6 +183,36 @@ impl Row {
     }
 }
 
+fn map_row(r: &rusqlite::Row) -> Result<Row> {
+    let hour: String = r.get(3)?;
+    Ok(Row {
+        session_id: r.get(0)?,
+        agent_id: r.get(1)?,
+        model: r.get(2)?,
+        hour: NaiveDateTime::parse_from_str(&hour, TS).unwrap_or_default(),
+        input: r.get(4)?,
+        output: r.get(5)?,
+        cache_write_5m: r.get(6)?,
+        cache_write_1h: r.get(7)?,
+        cache_read: r.get(8)?,
+        requests: r.get(9)?,
+        folder: r.get(10)?,
+    })
+}
+
+/// Every bucket of one session, ignoring range and filters.
+fn load_session(conn: &Connection, session_id: &str) -> Result<Vec<Row>> {
+    let mut stmt = conn.prepare(
+        "SELECT b.session_id, b.agent_id, b.model, b.hour, b.input_tokens, b.output_tokens,
+                b.cache_write_5m_tokens, b.cache_write_1h_tokens, b.cache_read_tokens, b.requests,
+                COALESCE(s.cwd, '')
+         FROM claude_token_buckets b LEFT JOIN claude_sessions s ON s.session_id = b.session_id
+         WHERE b.session_id = ?1 ORDER BY b.hour",
+    )?;
+    let rows = stmt.query_map([session_id], map_row)?;
+    rows.collect()
+}
+
 /// Load every bucket matching the range (and period), folder and model.
 fn load(conn: &Connection, q: &ArchiveQuery, with_period: bool) -> Result<Vec<Row>> {
     let mut sql = String::from(
@@ -211,22 +241,7 @@ fn load(conn: &Connection, q: &ArchiveQuery, with_period: bool) -> Result<Vec<Ro
         args.push(m.clone().into());
     }
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params_from_iter(args), |r| {
-        let hour: String = r.get(3)?;
-        Ok(Row {
-            session_id: r.get(0)?,
-            agent_id: r.get(1)?,
-            model: r.get(2)?,
-            hour: NaiveDateTime::parse_from_str(&hour, TS).unwrap_or_default(),
-            input: r.get(4)?,
-            output: r.get(5)?,
-            cache_write_5m: r.get(6)?,
-            cache_write_1h: r.get(7)?,
-            cache_read: r.get(8)?,
-            requests: r.get(9)?,
-            folder: r.get(10)?,
-        })
-    })?;
+    let rows = stmt.query_map(params_from_iter(args), map_row)?;
     rows.collect()
 }
 
@@ -563,6 +578,47 @@ fn optional<T>(r: Result<T>) -> Result<Option<T>> {
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// One model's tokens by type, over a whole session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelUsage {
+    pub model: String,
+    pub usage: Usage,
+}
+
+/// A session's detail: its stored meta and its tokens by model and type
+/// (all threads together), priced at read time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionDetail {
+    pub session: crate::db::claude_archive::ClaudeSession,
+    /// Biggest first.
+    pub by_model: Vec<ModelUsage>,
+    pub total: Usage,
+}
+
+/// The detail of one session, or `None` when it is neither in
+/// `claude_sessions` nor has any buckets.
+pub fn session_detail(conn: &Connection, session_id: &str) -> Result<Option<SessionDetail>> {
+    session_detail_with(conn, session_id, &message_cost)
+}
+
+pub fn session_detail_with(conn: &Connection, session_id: &str, price: Pricer) -> Result<Option<SessionDetail>> {
+    let rows = load_session(conn, session_id)?;
+    let stored = crate::db::claude_archive::get_session(conn, session_id)?;
+    if stored.is_none() && rows.is_empty() {
+        return Ok(None);
+    }
+    let session = stored.unwrap_or_else(|| crate::db::claude_archive::ClaudeSession { session_id: session_id.to_string(), ..Default::default() });
+    let mut total = Usage::default();
+    let mut models: BTreeMap<String, Usage> = BTreeMap::new();
+    for r in &rows {
+        total.add(r, price);
+        models.entry(r.model.clone()).or_default().add(r, price);
+    }
+    let mut by_model: Vec<ModelUsage> = models.into_iter().map(|(model, usage)| ModelUsage { model, usage }).collect();
+    by_model.sort_by(|a, b| b.usage.total_tokens().cmp(&a.usage.total_tokens()).then_with(|| a.model.cmp(&b.model)));
+    Ok(Some(SessionDetail { session, by_model, total }))
 }
 
 #[cfg(test)]
@@ -1069,5 +1125,26 @@ mod tests {
         assert_eq!(ids(&qq), ["new"]);
         let row = &session_list(&c, &qq).unwrap()[0];
         assert_eq!(row.usage.total_tokens(), 10_500); // Opus tokens filtered out
+    }
+
+    #[test]
+    fn session_detail_prices_tokens_by_model_and_ignores_the_window() {
+        let mut c = mem();
+        session(&c, "a", "/work/api");
+        put(
+            &mut c,
+            vec![
+                bucket("a", None, OPUS, "2020-01-01T10:00:00Z", 5, 1),
+                bucket("a", Some("x"), HAIKU, "2020-01-01T11:00:00Z", 7, 0),
+                bucket("a", None, "mystery", "2020-01-01T11:00:00Z", 2, 0),
+                bucket("b", None, OPUS, "2020-01-01T10:00:00Z", 100, 0),
+            ],
+        );
+        let d = session_detail(&c, "a").unwrap().unwrap();
+        assert_eq!(d.session.cwd.as_deref(), Some("/work/api"));
+        assert_eq!(d.total.total_tokens(), 15);
+        assert_eq!(d.by_model.iter().map(|m| m.model.as_str()).collect::<Vec<_>>(), [HAIKU, OPUS, "mystery"]);
+        assert!(d.by_model[2].usage.has_unpriced() && d.total.has_unpriced());
+        assert!(session_detail(&c, "nope").unwrap().is_none());
     }
 }
