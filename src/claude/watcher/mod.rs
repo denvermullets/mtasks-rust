@@ -206,6 +206,9 @@ pub struct Watcher {
     /// The app's Terminals and their foreground pids, as last sent.
     terminals: Vec<TerminalFg>,
     usage: usage_feed::UsageFeed,
+    /// Files whose new lines the tail handed to the archive, with the session
+    /// that tails them.
+    fed: HashMap<PathBuf, String>,
     /// Imports transcripts into the Session archive (none until `with_archive`).
     archive: Option<Importer>,
     /// When the sessions folder was last read, on the caller's clock.
@@ -222,6 +225,7 @@ impl Watcher {
             shown_subs: Default::default(),
             terminals: Vec::new(),
             usage: usage_feed::UsageFeed::new(),
+            fed: HashMap::new(),
             archive: None,
             last_scan: Duration::ZERO,
             next_due: Duration::ZERO,
@@ -322,6 +326,8 @@ impl Watcher {
         // After the sessions and the on-screen tails: the archive never
         // delays a live-session event.
         if let Some(archive) = &mut self.archive {
+            self.fed.retain(|_, id| self.open.contains_key(id));
+            archive.set_tailed(self.fed.keys());
             events.extend(archive.tick(now).into_iter().map(Event::BackfillProgress));
         }
         events
@@ -373,12 +379,18 @@ impl Watcher {
     /// and gauge figures are made by the `OpenSession` itself; the archive
     /// import takes the same lines here instead of reading the file again.
     ///
-    /// The archive does not take them (yet): its import is cursor-based (saved
-    /// byte offsets, a restart resumes where it stopped) while a tail always
-    /// starts from the top of the file, so feeding the archive from here would
-    /// double count after every launch. The archive reads on-screen sessions
-    /// itself, filtered and at most once a minute from its own cursor.
-    fn on_new_lines(&mut self, _lines: &NewLines) {}
+    /// The archive takes the lines too, but only those at or beyond its own
+    /// saved cursor for the file (a tail starts at the top of the file on
+    /// every launch, the cursor is persisted, so nothing counts twice). A
+    /// file it could not take lines from is left to its own periodic read.
+    fn on_new_lines(&mut self, lines: &NewLines) {
+        let Some(archive) = &mut self.archive else { return };
+        if !lines.restarted && archive.take_lines(lines.path, lines.range.clone(), lines.bytes) {
+            self.fed.insert(lines.path.to_path_buf(), lines.session_id.to_string());
+        } else {
+            self.fed.remove(lines.path);
+        }
+    }
 
     /// The main transcript of `session_id`: live sessions know it already;
     /// an ended one (a pinned pane) is looked for by its id.

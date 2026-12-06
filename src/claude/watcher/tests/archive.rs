@@ -123,3 +123,51 @@ fn flush_now_writes_pending_buckets_and_acknowledges() {
     assert!(ack.wait(Duration::from_millis(10)));
     assert_eq!(count(&conn(&fx), "claude_token_buckets"), 1);
 }
+
+fn requests(fx: &Fixture, id: &str) -> i64 {
+    db::list_buckets(&conn(fx), id).unwrap().iter().filter(|b| b.agent_id.is_none()).map(|b| b.requests).sum()
+}
+
+#[test]
+fn a_session_on_screen_is_read_once_and_the_archive_still_gets_its_lines() {
+    let fx = Fixture::new();
+    fx.run_session(10, "sess-a", "busy");
+    let main = transcript(&fx, "sess-a");
+    append(&main, &[msg("m1", "2026-12-01T10:00:00Z", 10, 1), msg("m2", "2026-12-01T10:00:05Z", 10, 1)]);
+    let mut w = archived_watcher(&fx);
+    fx.show(&mut w, &["sess-a"], secs(0));
+    w.tick(secs(0));
+    // The archive's own periodic read left the tailed file alone.
+    assert_eq!(w.archive.as_ref().unwrap().stats().bytes_read, 0);
+    w.archive.as_mut().unwrap().flush_pending();
+    assert_eq!(requests(&fx, "sess-a"), 2);
+
+    append(&main, &[msg("m3", "2026-12-01T10:00:09Z", 10, 1)]);
+    w.tick(secs(1));
+    w.archive.as_mut().unwrap().flush_pending();
+    assert_eq!(requests(&fx, "sess-a"), 3);
+    assert_eq!(w.archive.as_ref().unwrap().stats().bytes_read, 0, "still never read twice");
+}
+
+#[test]
+fn relaunching_with_a_session_on_screen_does_not_count_its_old_lines_again() {
+    let fx = Fixture::new();
+    fx.run_session(10, "sess-a", "busy");
+    let main = transcript(&fx, "sess-a");
+    append(&main, &[msg("m1", "2026-12-01T10:00:00Z", 10, 1), msg("m2", "2026-12-01T10:00:05Z", 10, 1)]);
+    {
+        let mut w = archived_watcher(&fx);
+        fx.show(&mut w, &["sess-a"], secs(0));
+        w.tick(secs(0));
+        w.archive.as_mut().unwrap().flush_pending();
+    }
+    assert_eq!(requests(&fx, "sess-a"), 2);
+
+    // A new run: the tail starts at the top of the file, the cursor is stored.
+    append(&main, &[msg("m3", "2026-12-01T10:00:09Z", 10, 1)]);
+    let mut w = archived_watcher(&fx);
+    fx.show(&mut w, &["sess-a"], secs(0));
+    w.tick(secs(0));
+    w.archive.as_mut().unwrap().flush_pending();
+    assert_eq!(requests(&fx, "sess-a"), 3, "m1 and m2 once, m3 once");
+}

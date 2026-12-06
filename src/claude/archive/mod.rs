@@ -177,6 +177,9 @@ pub struct Importer {
     launch_scanned: bool,
     chunk: u64,
     stats: Stats,
+    /// Files the watcher's tail is feeding through `take_lines`: the
+    /// periodic read leaves them alone.
+    tailed: std::collections::HashSet<PathBuf>,
 }
 
 /// Counters, so tests (and the curious) can see what the importer did.
@@ -212,6 +215,7 @@ impl Importer {
             launch_scanned: false,
             chunk: BACKFILL_CHUNK,
             stats: Stats::default(),
+            tailed: Default::default(),
         }
     }
 
@@ -224,6 +228,13 @@ impl Importer {
             self.read_due = now;
         }
         self.live = next;
+    }
+
+    /// The files the watcher's tail is reading right now and feeding here;
+    /// the periodic live read skips them (one read, not two).
+    pub fn set_tailed<'a>(&mut self, files: impl Iterator<Item = &'a PathBuf>) {
+        self.tailed.clear();
+        self.tailed.extend(files.cloned());
     }
 
     /// Reads at most about `bytes` of the backlog per chunk (tests use small ones).
@@ -259,7 +270,7 @@ impl Importer {
             self.flush_due = Some(now + FLUSH_EVERY);
         }
         if now >= self.read_due && !self.live.is_empty() {
-            self.read_live();
+            self.read_live(true);
             self.read_due = now + LIVE_READ;
         }
         let mut events = Vec::new();
@@ -300,7 +311,7 @@ impl Importer {
     /// Reads every live session's transcript (and Subagents') to its end into
     /// the pending buckets. Touches no database table apart from reading
     /// cursors once.
-    fn read_live(&mut self) {
+    fn read_live(&mut self, skip_tailed: bool) {
         let mut pending = std::mem::take(&mut self.pending);
         let live_ids: Vec<String> = self.live.iter().map(|l| l.0.clone()).collect();
         let files: Vec<PathBuf> = self
@@ -308,6 +319,7 @@ impl Importer {
             .iter()
             .filter_map(|l| l.1.as_deref())
             .flat_map(|main| source::session_files(&self.projects, main))
+            .filter(|f| !(skip_tailed && self.tailed.contains(f)))
             .collect();
         for file in files {
             while self.import_file(&file, &mut pending, SLICE, &live_ids) == Step::More {}
@@ -524,7 +536,68 @@ impl Importer {
             }
             want = want.saturating_mul(2);
         };
-        let consumed = complete_len(&buf);
+        let read_to = start + buf.len() as u64;
+        self.ingest(&src, path, &state, start, &buf, mtime, pending, live_ids);
+        if read_to < len { Step::More } else { Step::Done }
+    }
+
+    /// Takes the complete lines the watcher's tail already read from `path`
+    /// (bytes `range` of the file; `bytes` ends at a line boundary) so a file
+    /// on screen is read once, not twice. Only the part at or beyond the
+    /// archive's own cursor counts: the tail starts at the top of the file on
+    /// every launch, the cursor is persisted. `false` means the lines were not
+    /// taken (a gap before them, a rewritten file, no database) and the
+    /// archive's own read must cover this file.
+    pub fn take_lines(&mut self, path: &Path, range: std::ops::Range<u64>, bytes: &[u8]) -> bool {
+        let Some(src) = source::classify(&self.projects, path) else { return false };
+        if bytes.len() as u64 != range.end - range.start || !self.ensure_loaded() {
+            return false;
+        }
+        let state = self.files.get(path).cloned().unwrap_or_default();
+        if state.hash.is_empty() {
+            // Never imported: only a read from the top can start it.
+            if range.start != 0 {
+                return false;
+            }
+        } else {
+            if state.offset < range.start {
+                return false;
+            }
+            // Once per run: is it still the file the cursor was saved for?
+            if !state.seeded {
+                let len = std::fs::metadata(path).map_or(0, |m| m.len());
+                if self.rewritten(path, &state, len) {
+                    return false;
+                }
+            }
+            if state.offset >= range.end {
+                return true;
+            }
+        }
+        let start = state.offset.max(range.start);
+        let mtime = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
+        let live_ids: Vec<String> = self.live.iter().map(|l| l.0.clone()).collect();
+        let mut pending = std::mem::take(&mut self.pending);
+        self.ingest(&src, path, &state, start, &bytes[(start - range.start) as usize..], mtime, &mut pending, &live_ids);
+        self.pending = pending;
+        true
+    }
+
+    /// Imports `buf`, the bytes of `path` from `start` on, into `pending`:
+    /// its complete lines count, a partial last line is left for next time.
+    #[allow(clippy::too_many_arguments)]
+    fn ingest(
+        &mut self,
+        src: &Source,
+        path: &Path,
+        state: &FileState,
+        start: u64,
+        buf: &[u8],
+        mtime: Option<std::time::SystemTime>,
+        pending: &mut Pending,
+        live_ids: &[String],
+    ) {
+        let consumed = complete_len(buf);
         let read_to = start + buf.len() as u64;
         let ended = !live_ids.contains(&src.session_id);
 
@@ -612,7 +685,6 @@ impl Importer {
         if self.files.insert(path.to_path_buf(), new_state).is_none() {
             self.index.entry(src.thread()).or_default().push(path.to_path_buf());
         }
-        if read_to < len { Step::More } else { Step::Done }
     }
 
     /// Puts the session (or Subagent) row of a thread as it stands now into
@@ -684,7 +756,7 @@ impl Importer {
     /// Reads every live session to its end and writes everything pending
     /// now (Clean quit).
     pub fn flush_now(&mut self) {
-        self.read_live();
+        self.read_live(false);
         self.flush_pending();
     }
 

@@ -154,10 +154,12 @@ impl OpenSession {
         let mut usage_seen = false;
         if let Some(polled) = self.main.as_mut().and_then(FileTail::poll) {
             more |= polled.more;
+            let main_path = self.main.as_ref().map(FileTail::path).expect("polled");
             tap(&NewLines {
                 session_id: &self.session_id,
-                agent_id: None,
-                fed: &polled.fed,
+                path: main_path,
+                range: polled.range.clone(),
+                bytes: &polled.bytes,
                 restarted: polled.restarted,
             });
             restarted = polled.restarted;
@@ -253,8 +255,9 @@ impl OpenSession {
                 more |= polled.more;
                 tap(&NewLines {
                     session_id: &self.session_id,
-                    agent_id: Some(&id),
-                    fed: &polled.fed,
+                    path: sub.tail.path(),
+                    range: polled.range.clone(),
+                    bytes: &polled.bytes,
                     restarted: polled.restarted,
                 });
                 self.tally.ingest(&polled.fed);
