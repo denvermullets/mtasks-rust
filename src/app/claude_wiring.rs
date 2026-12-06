@@ -26,11 +26,11 @@ impl App {
                 // Whatever was decided before it started.
                 self.claude_sent_terminals.clear();
                 self.claude_sent_screen = None;
-                self.claude_sync();
+                return self.claude_sync();
             }
             Output::Event(Event::SessionsChanged { live, .. }) => {
                 self.claude_live = live;
-                self.claude_sync();
+                return self.claude_sync();
             }
             Output::Event(Event::UsageChanged(state)) => self.claude_usage = state,
             Output::Event(Event::GaugesChanged(gauges)) => self.claude_gauges.set(gauges),
@@ -58,7 +58,7 @@ impl App {
     /// `SetTerminals` and `SetScreen` if they changed, and let the panes
     /// follow. Cheap (a `tcgetpgrp` per Terminal), and called only after a
     /// message that can change focus or a foreground program.
-    pub(super) fn claude_sync(&mut self) {
+    pub(super) fn claude_sync(&mut self) -> Task<super::Message> {
         let active = self.active_tab_id();
         let terminals = self.terminals.claude_terminals(active, &self.parked_tabs);
         let now_ms = chrono::Utc::now().timestamp_millis();
@@ -68,6 +68,45 @@ impl App {
             self.claude_send(Command::SetTerminals(terminals));
         }
         self.claude_sync_screen();
+        self.claude_load_archived()
+    }
+
+    /// A pinned pane whose session this run never saw (it ended while the
+    /// app was closed) loads its card from the Session archive: one read per
+    /// id, on a worker thread, never on the UI thread.
+    fn claude_load_archived(&mut self) -> Task<super::Message> {
+        let (panes, _) = self.terminals.claude_screen();
+        let pinned: Vec<String> = panes
+            .into_iter()
+            .filter_map(|p| match p {
+                crate::terminal::pane_tree::ClaudePane::Pinned(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        let wanted = self.claude_panes.archive_wanted(pinned.iter().map(String::as_str));
+        Task::batch(wanted.into_iter().map(|id| {
+            Task::perform(
+                async move {
+                    let row = crate::db::connection::open()
+                        .and_then(|c| crate::db::claude_archive::get_session(&c, &id))
+                        .ok()
+                        .flatten();
+                    (id, row)
+                },
+                |(id, row)| super::Message::ClaudeArchived(id, row.map(Box::new)),
+            )
+        }))
+    }
+
+    /// The archive's answer for a pinned pane's session.
+    pub(super) fn claude_archived(
+        &mut self,
+        id: String,
+        row: Option<Box<crate::db::claude_archive::ClaudeSession>>,
+    ) -> Task<super::Message> {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        self.claude_panes.archive_loaded(&id, row.as_deref(), now_ms);
+        Task::none()
     }
 
     /// `SetScreen`: the sessions the visible Claude panes show, and whether

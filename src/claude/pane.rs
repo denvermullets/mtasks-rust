@@ -8,7 +8,9 @@
 //! last-known card of that session is kept by id so the pane can go on
 //! showing it after it ends.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+use crate::db::claude_archive::ClaudeSession;
 
 use super::watcher::{LiveSession, Status, TabRef, TerminalFg, TerminalPlace, TerminalRef};
 
@@ -24,6 +26,9 @@ pub struct Card {
     /// When we saw the session end (epoch ms); `None` while it is live.
     /// An ended card is frozen: the gauge strip reads `is_frozen`.
     pub ended_at_ms: Option<i64>,
+    /// The session's first prompt, known only for a card loaded from the
+    /// Session archive.
+    pub first_prompt: Option<String>,
 }
 
 impl Card {
@@ -35,6 +40,25 @@ impl Card {
             status: s.status.clone(),
             status_updated_at: s.status_updated_at,
             ended_at_ms: None,
+            first_prompt: None,
+        }
+    }
+
+    /// An ended card made from the Session archive's row (a pinned pane
+    /// restored after relaunch). Its end time is the archive's, else the
+    /// session's start, else `now_ms`.
+    pub fn from_archive(s: &ClaudeSession, now_ms: i64) -> Card {
+        let ms = |t: &Option<String>| {
+            t.as_deref().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp_millis())
+        };
+        Card {
+            session_id: s.session_id.clone(),
+            name: s.title.clone(),
+            cwd: s.cwd.clone(),
+            status: None,
+            status_updated_at: None,
+            ended_at_ms: Some(ms(&s.ended_at).or_else(|| ms(&s.started_at)).unwrap_or(now_ms)),
+            first_prompt: s.first_prompt.clone(),
         }
     }
 
@@ -47,12 +71,15 @@ impl Card {
         !self.is_live()
     }
 
-    /// The session's name; failing that its folder (shortened with `~`),
-    /// failing that the start of its id. (The first prompt joins the chain
-    /// once transcripts are read.)
+    /// The session's name; failing that its first prompt (archive cards),
+    /// failing that its folder (shortened with `~`), failing that the start
+    /// of its id.
     pub fn title(&self, home: Option<&str>) -> String {
         if let Some(name) = self.name.as_deref().filter(|n| !n.trim().is_empty()) {
             return name.to_string();
+        }
+        if let Some(p) = self.first_prompt.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            return p.lines().next().unwrap_or(p).chars().take(80).collect();
         }
         if let Some(cwd) = self.cwd.as_deref().filter(|c| !c.is_empty()) {
             return shorten_home(cwd, home);
@@ -161,6 +188,8 @@ const ENDED_KEPT: usize = 32;
 pub struct ClaudePanes {
     follow: HashMap<TabRef, Follow>,
     cards: HashMap<String, Card>,
+    /// Ids whose archive row was asked for (once each, answered or not).
+    archive_asked: HashSet<String>,
     /// Bumped on every change a pane shows, so the app can tell (and a
     /// drilled-in Subagent view can reset when the session changes).
     generation: u64,
@@ -223,8 +252,34 @@ impl ClaudePanes {
             ended.sort();
             for (_, id) in &ended[..ended.len() - ENDED_KEPT] {
                 self.cards.remove(id);
+                self.archive_asked.remove(id);
             }
         }
+    }
+
+    /// Of the pinned ids a pane shows, those with no card yet and not asked
+    /// for before: the caller loads each from the Session archive (off the UI
+    /// thread) and answers with `archive_loaded`. Each id is returned once.
+    pub fn archive_wanted<'a>(&mut self, pinned: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+        let mut want = Vec::new();
+        for id in pinned {
+            if !self.cards.contains_key(id) && self.archive_asked.insert(id.to_string()) {
+                want.push(id.to_string());
+            }
+        }
+        want
+    }
+
+    /// The archive's answer for `session_id`. Keeps an ended card; a card
+    /// seen live meanwhile wins. Returns whether a pane shows something new.
+    pub fn archive_loaded(&mut self, session_id: &str, row: Option<&ClaudeSession>, now_ms: i64) -> bool {
+        let Some(row) = row else { return false };
+        if self.cards.contains_key(session_id) {
+            return false;
+        }
+        self.cards.insert(session_id.to_string(), Card::from_archive(row, now_ms));
+        self.generation += 1;
+        true
     }
 
     /// The tab's following pane's content.
@@ -347,6 +402,52 @@ mod tests {
             FollowingView::Session { card, .. } => Some(card.session_id),
             FollowingView::NoSession => None,
         }
+    }
+
+    fn archived(id: &str) -> ClaudeSession {
+        ClaudeSession {
+            session_id: id.into(),
+            cwd: Some("/work/api".into()),
+            title: Some("Fix login".into()),
+            first_prompt: Some("please fix\nmore".into()),
+            started_at: Some("2026-12-01T10:00:00.000Z".into()),
+            ended_at: Some("2026-12-01T11:05:00.000Z".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_unknown_pinned_id_is_asked_for_once_and_becomes_an_ended_card() {
+        let mut p = ClaudePanes::default();
+        assert_eq!(p.archive_wanted(["a", "a", "b"]), vec!["a".to_string(), "b".to_string()]);
+        assert!(p.archive_wanted(["a"]).is_empty(), "never asked twice");
+        assert!(p.archive_loaded("a", Some(&archived("a")), 5));
+        let c = p.card("a").unwrap();
+        assert!(c.is_frozen());
+        assert_eq!(c.title(None), "Fix login");
+        assert_eq!(c.ended_at_ms, Some(1_796_123_100_000));
+        assert!(!p.archive_loaded("b", None, 5), "not in the archive: nothing to show");
+        assert!(p.card("b").is_none());
+    }
+
+    #[test]
+    fn a_session_seen_live_is_not_asked_for_nor_overwritten() {
+        let mut p = ClaudePanes::default();
+        p.sync(&[], &[session("s1", 10, None)], 0);
+        assert!(p.archive_wanted(["s1"]).is_empty());
+        assert!(!p.archive_loaded("s1", Some(&archived("s1")), 5));
+        assert!(p.card("s1").unwrap().is_live());
+    }
+
+    #[test]
+    fn an_archive_card_without_a_name_uses_the_first_prompt_then_the_folder() {
+        let mut row = archived("a");
+        row.title = None;
+        assert_eq!(Card::from_archive(&row, 0).title(None), "please fix");
+        row.first_prompt = None;
+        assert_eq!(Card::from_archive(&row, 0).title(None), "/work/api");
+        row.ended_at = None;
+        assert_eq!(Card::from_archive(&row, 0).ended_at_ms, Some(1_796_119_200_000));
     }
 
     #[test]
