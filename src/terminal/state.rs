@@ -1308,7 +1308,7 @@ impl TerminalState {
     ) -> Vec<crate::palette_results::SearchableSession> {
         use crate::palette_results::{SearchableSession, SessionGroup};
         let Some(scope) = scope else { return Vec::new() };
-        let g = crate::claude::pane::pick_groups(
+        let g = crate::claude::panel::pick_groups(
             live,
             scope.tab.uuid(),
             |t| {
@@ -1320,7 +1320,7 @@ impl TerminalState {
             },
             home,
         );
-        let to = |rows: Vec<crate::claude::pane::PickRow>, group| {
+        let to = |rows: Vec<crate::claude::panel::PickRow>, group| {
             rows.into_iter()
                 .map(move |r| SearchableSession {
                     session_id: r.session_id,
@@ -1427,7 +1427,7 @@ impl TerminalState {
         &self,
         scope: Option<&Scope>,
         other_tabs: &[(TabId, String)],
-        claude: crate::claude::pane::Feed<'_>,
+        claude: crate::claude::panel::Feed<'_>,
     ) -> Option<Element<'_, Message>> {
         let scope = scope?;
         if !self.panel.visible {
@@ -1546,21 +1546,21 @@ impl TerminalState {
         &self,
         mode: &ClaudeMode,
         scope: &Scope,
-        feed: crate::claude::pane::Feed<'_>,
-    ) -> crate::views::claude_pane::ClaudePaneView {
-        use crate::claude::pane::FollowingView;
-        use crate::views::claude_pane::{ClaudePaneView, SessionHeader, Subject};
-        let header = |card: &crate::claude::pane::Card| SessionHeader {
+        feed: crate::claude::panel::Feed<'_>,
+    ) -> crate::views::claude_panel::ClaudePanelView {
+        use crate::claude::panel::FollowingView;
+        use crate::views::claude_panel::{ClaudePanelView, SessionHeader, Subject};
+        let header = |card: &crate::claude::panel::Card| SessionHeader {
             session_id: card.session_id.clone(),
             title: card.title(feed.home),
             status: card.status_text(feed.now_ms),
             frozen: card.is_frozen(),
             last_from: None,
-            transcript: crate::views::claude_pane::transcript::TranscriptView::new(feed.transcripts, &card.session_id),
+            transcript: crate::views::claude_panel::transcript::TranscriptView::new(feed.transcripts, &card.session_id),
             gauges: feed.gauges.panel(&card.session_id),
         };
         let (pinned, subject) = match mode {
-            ClaudeMode::Following => match feed.panes.following(scope.tab.uuid()) {
+            ClaudeMode::Following => match feed.ui.following(scope.tab.uuid()) {
                 FollowingView::NoSession => (false, Subject::NoSession),
                 FollowingView::Session { card, last_from } => {
                     let mut h = header(&card);
@@ -1574,7 +1574,7 @@ impl TerminalState {
                     (false, Subject::Session(h))
                 }
             },
-            ClaudeMode::Pinned(id) => match feed.panes.card(id) {
+            ClaudeMode::Pinned(id) => match feed.ui.card(id) {
                 Some(card) => (true, Subject::Session(header(card))),
                 // Not seen since the app started (restored pin of a session
                 // that has ended): still shown, as ended, never unpinned.
@@ -1583,10 +1583,10 @@ impl TerminalState {
                     Subject::Session(SessionHeader {
                         session_id: id.clone(),
                         title: id.chars().take(8).collect(),
-                        status: crate::claude::pane::ended_text(None),
+                        status: crate::claude::panel::ended_text(None),
                         frozen: true,
                         last_from: None,
-                        transcript: crate::views::claude_pane::transcript::TranscriptView::new(feed.transcripts, id),
+                        transcript: crate::views::claude_panel::transcript::TranscriptView::new(feed.transcripts, id),
                         gauges: feed.gauges.panel(id),
                     }),
                 ),
@@ -1594,7 +1594,7 @@ impl TerminalState {
         };
         // The picker is open on request, and always in the empty state.
         let picker = (self.claude_picker || matches!(subject, Subject::NoSession)).then(|| {
-            crate::claude::pane::pick_groups(
+            crate::claude::panel::pick_groups(
                 feed.live,
                 scope.tab.uuid(),
                 |t| {
@@ -1607,7 +1607,7 @@ impl TerminalState {
                 feed.home,
             )
         });
-        ClaudePaneView { pinned, subject, picker }
+        ClaudePanelView { pinned, subject, picker }
     }
 
     pub fn subscription(&self, modal_open: bool) -> Subscription<Message> {
@@ -2769,7 +2769,7 @@ mod tests {
         t.restore_panel(&panel("single", [Some("k1"), None, None, None]));
         t.sync(None);
         assert!(!t.panel_showing(None));
-        assert!(t.panel_view(None, &[], crate::claude::pane::Feed { live: &[], panes: &Default::default(), now_ms: 0, home: None, gauges: &Default::default(), transcripts: &Default::default() }).is_none());
+        assert!(t.panel_view(None, &[], crate::claude::panel::Feed { live: &[], ui: &Default::default(), now_ms: 0, home: None, gauges: &Default::default(), transcripts: &Default::default() }).is_none());
         assert!(!t.takes_keys(false));
     }
 

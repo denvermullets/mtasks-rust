@@ -1,4 +1,4 @@
-//! A session's Transcript as the Claude pane draws it (project 348): turns
+//! A session's Transcript as the Claude panel draws it (project 348): turns
 //! under each prompt, with time and duration, and compact step rows (think,
 //! search, read, edit +/-, bash exit, Subagent). Read-only.
 //!
@@ -30,13 +30,13 @@ pub enum Msg {
     ShowEarlier(String),
     /// The scroll area moved: the absolute offset, and whether it is at the end.
     Scrolled { session_id: String, offset: f32, at_bottom: bool },
-    /// A Subagent row: open its Transcript in this pane.
+    /// A Subagent row: open its Transcript in this panel.
     Drill { session_id: String, agent_id: String },
     /// "Back to session".
     Back(String),
 }
 
-/// Everything the pane's Transcript draws for one session.
+/// Everything the panel's Transcript draws for one session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TranscriptView {
     pub session_id: String,
@@ -82,7 +82,7 @@ pub fn scroll_id(session_id: &str) -> iced::widget::Id {
     iced::widget::Id::from(format!("claude-transcript-{session_id}"))
 }
 
-/// The pane's Transcript.
+/// The panel's Transcript.
 /// `narrow`: Subagent rows drop the model (see `super::is_narrow`).
 pub fn view<'a>(v: &TranscriptView, narrow: bool) -> Element<'a, Message> {
     if let Some(d) = &v.drill {
@@ -171,7 +171,7 @@ fn compact_tokens(n: u64) -> String {
 
 /// A Transcript from its rows: the newest turns (plus any the reader
 /// revealed) in a scroll area that reports where it is.
-/// Subagent rows are plain here (no drill-in): only the pane can open one.
+/// Subagent rows are plain here (no drill-in): only the panel can open one.
 pub fn transcript<'a>(session_id: &str, rows: &HeldRows, scroll: &ScrollUi) -> Element<'a, Message> {
     transcript_with(session_id, rows, scroll, false, false)
 }
@@ -324,10 +324,10 @@ fn time_text(time: Option<DateTime<Utc>>) -> String {
 
 /// "40s", "12m 40s", "1h 05m".
 pub fn duration_text(ms: u64) -> String {
-    crate::claude::pane::elapsed((ms / 1000) as i64)
+    crate::claude::panel::elapsed((ms / 1000) as i64)
 }
 
-/// The last parts of a path, so the file name stays visible in a narrow pane.
+/// The last parts of a path, so the file name stays visible in a narrow panel.
 fn short_path(path: &str) -> String {
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     if parts.len() <= 3 {
@@ -397,7 +397,7 @@ fn step_row<'a>(session_id: Option<&str>, r: &Row, narrow: bool) -> Element<'a, 
                 SubagentStatus::Finished => t::priority_low(),
             };
             line = line.push(dot(status));
-            // Picking a linked Subagent opens its Transcript in this pane.
+            // Picking a linked Subagent opens its Transcript in this panel.
             if let (Some(agent_id), Some(session_id)) = (&s.agent_id, session_id) {
                 line = line.push(text("\u{203A}").size(13).color(t::text_muted()));
                 return button(line)

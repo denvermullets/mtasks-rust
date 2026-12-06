@@ -5,9 +5,9 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-/// The sessions folder while any Claude pane is open.
+/// The sessions folder while any Claude panel is open.
 pub const PANE_OPEN: Duration = Duration::from_secs(2);
-/// The sessions folder with no Claude pane open.
+/// The sessions folder with no Claude panel open.
 pub const NO_PANE: Duration = Duration::from_secs(10);
 /// Everything, while the window is unfocused; also live sessions nobody is
 /// looking at (read for the archive only).
@@ -19,22 +19,22 @@ pub const VISIBLE_SESSION: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Screen {
     pub window_focused: bool,
-    pub any_claude_pane: bool,
-    /// Session ids shown in a Claude pane right now.
+    pub any_claude_panel: bool,
+    /// Session ids shown in a Claude panel right now.
     pub sessions_on_screen: BTreeSet<String>,
 }
 
 impl Default for Screen {
     fn default() -> Self {
-        // A freshly launched app has focus and no Claude pane.
-        Screen { window_focused: true, any_claude_pane: false, sessions_on_screen: BTreeSet::new() }
+        // A freshly launched app has focus and no Claude panel.
+        Screen { window_focused: true, any_claude_panel: false, sessions_on_screen: BTreeSet::new() }
     }
 }
 
 impl Screen {
     /// How often to list `sessions/` (and check the Usage file).
     pub fn sessions_interval(&self) -> Duration {
-        match (self.window_focused, self.any_claude_pane) {
+        match (self.window_focused, self.any_claude_panel) {
             (false, _) => HIDDEN,
             (true, true) => PANE_OPEN,
             (true, false) => NO_PANE,
@@ -57,7 +57,7 @@ mod tests {
     use super::*;
 
     fn screen(focused: bool, pane: bool) -> Screen {
-        Screen { window_focused: focused, any_claude_pane: pane, ..Screen::default() }
+        Screen { window_focused: focused, any_claude_panel: pane, ..Screen::default() }
     }
 
     #[test]

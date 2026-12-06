@@ -556,7 +556,7 @@ pub struct PanelView<'a> {
     /// Whether the menu's "Show Claude panel" row is offered.
     pub claude_panel: crate::palette_results::ClaudePanelCommand,
     /// The Claude panel's content, while it is open.
-    pub claude_view: Option<crate::views::claude_pane::ClaudePaneView>,
+    pub claude_view: Option<crate::views::claude_panel::ClaudePanelView>,
     /// The Claude panel's width.
     pub claude_width: f32,
     /// The Tab has no Terminal in its strip.
@@ -1377,11 +1377,11 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
 /// With `resizable`, a divider on its left edge (inside `width`) drags the
 /// width and a double click resets it.
 fn claude_column<'a>(
-    view: crate::views::claude_pane::ClaudePaneView,
+    view: crate::views::claude_panel::ClaudePanelView,
     width: f32,
     resizable: bool,
 ) -> Element<'a, Message> {
-    let inner = container(crate::views::claude_pane::body(view))
+    let inner = container(crate::views::claude_panel::body(view))
         .padding(crate::terminal::panel::PANE_PADDING)
         .width(Length::Fill)
         .height(Length::Fill)

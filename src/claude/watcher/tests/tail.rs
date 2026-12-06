@@ -31,7 +31,7 @@ impl Fixture {
         w.command(
             Command::SetScreen {
                 sessions_on_screen: ids.iter().map(|s| s.to_string()).collect(),
-                any_claude_pane: !ids.is_empty(),
+                any_claude_panel: !ids.is_empty(),
             },
             now,
         );

@@ -9,7 +9,7 @@ use iced::Task;
 
 use super::App;
 use crate::claude::watcher::{Command, Event, Output};
-use crate::views::claude_pane::transcript;
+use crate::views::claude_panel::transcript;
 
 impl App {
     /// Tells the running watcher something; dropped until it has started.
@@ -71,7 +71,7 @@ impl App {
         let Some((key, keep_end)) = self.claude_transcripts.apply(rows) else { return Task::none() };
         if key.agent_id.is_none() {
             if let Some(prompt) = self.claude_transcripts.first_prompt(&key.session_id).map(str::to_string) {
-                self.claude_panes.set_first_prompt(&key.session_id, &prompt);
+                self.claude_panel_ui.set_first_prompt(&key.session_id, &prompt);
             }
         }
         if keep_end {
@@ -114,10 +114,10 @@ impl App {
     }
 
     /// What `panel_view` needs to draw the Claude panel.
-    pub(super) fn claude_feed(&self) -> crate::claude::pane::Feed<'_> {
-        crate::claude::pane::Feed {
+    pub(super) fn claude_feed(&self) -> crate::claude::panel::Feed<'_> {
+        crate::claude::panel::Feed {
             live: &self.claude_live,
-            panes: &self.claude_panes,
+            ui: &self.claude_panel_ui,
             now_ms: chrono::Utc::now().timestamp_millis(),
             home: self.user_home.as_deref(),
             transcripts: &self.claude_transcripts,
@@ -133,7 +133,7 @@ impl App {
         let active = self.active_tab_id();
         let terminals = self.terminals.claude_terminals(active, &self.parked_tabs);
         let now_ms = chrono::Utc::now().timestamp_millis();
-        self.claude_panes.sync(&terminals, &self.claude_live, now_ms);
+        self.claude_panel_ui.sync(&terminals, &self.claude_live, now_ms);
         if terminals != self.claude_sent_terminals {
             self.claude_sent_terminals = terminals.clone();
             self.claude_send(Command::SetTerminals(terminals));
@@ -154,7 +154,7 @@ impl App {
         // longer kept" instead of an empty Transcript: one look per session.
         let ended: Vec<String> = pinned
             .iter()
-            .filter(|id| self.claude_panes.card(id).is_some_and(|c| c.is_frozen()))
+            .filter(|id| self.claude_panel_ui.card(id).is_some_and(|c| c.is_frozen()))
             .filter(|id| self.claude_transcripts.needs_file_check(id))
             .cloned()
             .collect();
@@ -173,7 +173,7 @@ impl App {
                 |(id, gone)| super::Message::ClaudeFileGone(id, gone),
             )
         });
-        let wanted = self.claude_panes.archive_wanted(pinned.as_deref());
+        let wanted = self.claude_panel_ui.archive_wanted(pinned.as_deref());
         Task::batch(checks.chain(wanted.into_iter().map(|id| {
             Task::perform(
                 async move {
@@ -195,7 +195,7 @@ impl App {
         row: Option<Box<crate::db::claude_archive::ClaudeSession>>,
     ) -> Task<super::Message> {
         let now_ms = chrono::Utc::now().timestamp_millis();
-        self.claude_panes.archive_loaded(&id, row.as_deref(), now_ms);
+        self.claude_panel_ui.archive_loaded(&id, row.as_deref(), now_ms);
         Task::none()
     }
 
@@ -218,8 +218,8 @@ impl App {
         let session: Option<String> = match shown {
             Some(ClaudeMode::Pinned(id)) => Some(id),
             Some(ClaudeMode::Following) => {
-                self.active_tab_id().and_then(|tab| match self.claude_panes.following(tab.uuid()) {
-                    crate::claude::pane::FollowingView::Session { card, .. } => Some(card.session_id),
+                self.active_tab_id().and_then(|tab| match self.claude_panel_ui.following(tab.uuid()) {
+                    crate::claude::panel::FollowingView::Session { card, .. } => Some(card.session_id),
                     _ => None,
                 })
             }
@@ -237,7 +237,7 @@ impl App {
         let screen = (sessions, any);
         if self.claude_sent_screen.as_ref() != Some(&screen) {
             self.claude_sent_screen = Some(screen.clone());
-            self.claude_send(Command::SetScreen { sessions_on_screen: screen.0, any_claude_pane: screen.1 });
+            self.claude_send(Command::SetScreen { sessions_on_screen: screen.0, any_claude_panel: screen.1 });
         }
     }
 }

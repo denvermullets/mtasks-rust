@@ -615,7 +615,7 @@ pub enum Message {
     /// The Usage bar's one-shot wakeup (generation it was scheduled under).
     ClaudeUsageWake(u64),
     /// The reader acted on a Claude panel's Transcript.
-    ClaudeTranscript(crate::views::claude_pane::transcript::Msg),
+    ClaudeTranscript(crate::views::claude_panel::transcript::Msg),
     /// Any updater input: a task result or a UI action, fed to the machine by
     /// `App::apply_updater_event`.
     Updater(crate::updater::machine::Event),
@@ -1437,8 +1437,8 @@ pub struct App {
     /// Where Claude Code's files are; the one injected source for the watcher,
     /// the Session archive and Settings → Usage.
     claude_paths: crate::claude::ClaudePaths,
-    /// Which session each Claude panel shows (see `claude::pane`).
-    claude_panes: crate::claude::pane::ClaudePanes,
+    /// Which session each Claude panel shows (see `claude::panel`).
+    claude_panel_ui: crate::claude::panel::ClaudePanelUi,
     /// Transcript rows held for the sessions the Claude panel shows.
     claude_transcripts: crate::claude::held::Transcripts,
     /// The Terminal state last sent to the watcher; sent again only on change.
@@ -4627,7 +4627,7 @@ impl App {
             claude_flush_ack: None,
             user_home: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()),
             claude_paths: claude_paths.clone(),
-            claude_panes: Default::default(),
+            claude_panel_ui: Default::default(),
             claude_transcripts: Default::default(),
             claude_sent_terminals: Vec::new(),
             claude_sent_screen: None,

@@ -23,7 +23,7 @@ use crate::claude::kept::{self, Kept};
 use crate::db::claude_archive_queries::{self as q, ArchiveQuery, BreakdownBy, BreakdownRow, Period, Range, Series, SessionDetail, SessionRow, Split, Totals};
 use crate::claude::held::{Key, Transcripts};
 use crate::theme as t;
-use crate::views::claude_pane::transcript;
+use crate::views::claude_panel::transcript;
 use crate::views::text;
 
 /// What the chart's y-axis (and the calendar, breakdowns) measure.

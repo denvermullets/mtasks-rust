@@ -1,4 +1,4 @@
-//! The Claude pane's gauge strip (JRST-725): Context %, Cache hit % and the
+//! The Claude panel's gauge strip (JRST-725): Context %, Cache hit % and the
 //! estimated cost, always visible under the header. A click toggles the
 //! gauge's detail in place above the Transcript. An ended session's gauges
 //! (`SessionHeader.frozen`) keep their last figures, drawn muted.

@@ -1,4 +1,4 @@
-//! The app's copy of the Claude pane gauges (project 348): the last figures
+//! The app's copy of the Claude panel gauges (project 348): the last figures
 //! the watcher sent per session, and which gauge detail is open. Both are
 //! keyed by session id, so a `/clear` (new session id) starts clean.
 

@@ -1,11 +1,11 @@
-//! What Claude panes show (project 348): which session a following pane
+//! What Claude panels show (project 348): which session a following panel
 //! tracks, the last-known card of every session seen, and the text of a
-//! pane's header. Pure data, no Iced: the app feeds it the watcher's live
+//! panel's header. Pure data, no Iced: the app feeds it the watcher's live
 //! sessions and the Terminals' foreground pids, and the view reads it.
 //!
-//! A *following* pane is per tab (a tab has at most one), so its subject is
-//! kept per tab. A *pinned* pane holds a session id in the pane tree; the
-//! last-known card of that session is kept by id so the pane can go on
+//! A *following* panel is per tab (a tab has at most one), so its subject is
+//! kept per tab. A *pinned* panel holds a session id in the pane tree; the
+//! last-known card of that session is kept by id so the panel can go on
 //! showing it after it ends.
 
 use std::collections::{HashMap, HashSet};
@@ -14,7 +14,7 @@ use crate::db::claude_archive::ClaudeSession;
 
 use super::watcher::{LiveSession, Status, TabRef, TerminalFg, TerminalPlace, TerminalRef};
 
-/// The last-known state of one Claude session: what a pane's header shows.
+/// The last-known state of one Claude session: what a panel's header shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Card {
     pub session_id: String,
@@ -45,7 +45,7 @@ impl Card {
         }
     }
 
-    /// An ended card made from the Session archive's row (a pinned pane
+    /// An ended card made from the Session archive's row (a pinned panel
     /// restored after relaunch). Its end time is the archive's, else the
     /// session's start, else `now_ms`.
     pub fn from_archive(s: &ClaudeSession, now_ms: i64) -> Card {
@@ -159,7 +159,7 @@ pub fn shorten_home(path: &str, home: Option<&str>) -> String {
     }
 }
 
-/// What a following pane shows now.
+/// What a following panel shows now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FollowingView {
     /// The tab has had no Claude session in a Terminal yet.
@@ -173,7 +173,7 @@ pub enum FollowingView {
     },
 }
 
-/// A tab's following pane's subject.
+/// A tab's following panel's subject.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Follow {
     session_id: String,
@@ -183,23 +183,23 @@ struct Follow {
     focused_runs_it: bool,
 }
 
-/// How many ended sessions' cards are kept for pinned panes to go on showing.
+/// How many ended sessions' cards are kept for pinned panels to go on showing.
 const ENDED_KEPT: usize = 32;
 
 #[derive(Debug, Default)]
-pub struct ClaudePanes {
+pub struct ClaudePanelUi {
     follow: HashMap<TabRef, Follow>,
     cards: HashMap<String, Card>,
     /// Ids whose archive row was asked for (once each, answered or not).
     archive_asked: HashSet<String>,
-    /// Bumped on every change a pane shows, so the app can tell (and a
+    /// Bumped on every change a panel shows, so the app can tell (and a
     /// drilled-in Subagent view can reset when the session changes).
     generation: u64,
 }
 
-impl ClaudePanes {
+impl ClaudePanelUi {
     /// Takes in the watcher's live list and the Terminals' state. Returns
-    /// whether anything a pane shows changed.
+    /// whether anything a panel shows changed.
     pub fn sync(&mut self, terminals: &[TerminalFg], live: &[LiveSession], now_ms: i64) -> bool {
         let before = (self.cards.clone(), self.follow.clone());
         for s in live {
@@ -261,7 +261,7 @@ impl ClaudePanes {
         }
     }
 
-    /// Of the pinned ids a pane shows, those with no card yet and not asked
+    /// Of the pinned ids a panel shows, those with no card yet and not asked
     /// for before: the caller loads each from the Session archive (off the UI
     /// thread) and answers with `archive_loaded`. Each id is returned once.
     pub fn archive_wanted<'a>(&mut self, pinned: impl IntoIterator<Item = &'a str>) -> Vec<String> {
@@ -275,7 +275,7 @@ impl ClaudePanes {
     }
 
     /// The archive's answer for `session_id`. Keeps an ended card; a card
-    /// seen live meanwhile wins. Returns whether a pane shows something new.
+    /// seen live meanwhile wins. Returns whether a panel shows something new.
     pub fn archive_loaded(&mut self, session_id: &str, row: Option<&ClaudeSession>, now_ms: i64) -> bool {
         let Some(row) = row else { return false };
         if self.cards.contains_key(session_id) {
@@ -286,7 +286,7 @@ impl ClaudePanes {
         true
     }
 
-    /// The tab's following pane's content.
+    /// The tab's following panel's content.
     pub fn following(&self, tab: TabRef) -> FollowingView {
         let Some(f) = self.follow.get(&tab) else { return FollowingView::NoSession };
         let Some(card) = self.cards.get(&f.session_id).cloned() else { return FollowingView::NoSession };
@@ -371,14 +371,14 @@ pub fn pick_groups(
     groups
 }
 
-/// What `panel_view` needs to draw Claude panes.
+/// What `panel_view` needs to draw Claude panels.
 #[derive(Clone, Copy)]
 pub struct Feed<'a> {
     pub live: &'a [LiveSession],
-    pub panes: &'a ClaudePanes,
+    pub ui: &'a ClaudePanelUi,
     pub now_ms: i64,
     pub home: Option<&'a str>,
-    /// Transcript rows held for the sessions panes show.
+    /// Transcript rows held for the sessions panels show.
     pub transcripts: &'a super::held::Transcripts,
     pub gauges: &'a crate::claude::gauge_store::GaugeStore,
 }
@@ -410,7 +410,7 @@ mod tests {
         }
     }
 
-    fn shown(p: &ClaudePanes, t: TabRef) -> Option<String> {
+    fn shown(p: &ClaudePanelUi, t: TabRef) -> Option<String> {
         match p.following(t) {
             FollowingView::Session { card, .. } => Some(card.session_id),
             FollowingView::NoSession => None,
@@ -431,7 +431,7 @@ mod tests {
 
     #[test]
     fn an_unknown_pinned_id_is_asked_for_once_and_becomes_an_ended_card() {
-        let mut p = ClaudePanes::default();
+        let mut p = ClaudePanelUi::default();
         assert_eq!(p.archive_wanted(["a", "a", "b"]), vec!["a".to_string(), "b".to_string()]);
         assert!(p.archive_wanted(["a"]).is_empty(), "never asked twice");
         assert!(p.archive_loaded("a", Some(&archived("a")), 5));
@@ -445,7 +445,7 @@ mod tests {
 
     #[test]
     fn a_session_seen_live_is_not_asked_for_nor_overwritten() {
-        let mut p = ClaudePanes::default();
+        let mut p = ClaudePanelUi::default();
         p.sync(&[], &[session("s1", 10, None)], 0);
         assert!(p.archive_wanted(["s1"]).is_empty());
         assert!(!p.archive_loaded("s1", Some(&archived("s1")), 5));
@@ -467,7 +467,7 @@ mod tests {
     fn follows_the_focused_terminal_in_its_own_tab_only() {
         let (a, b) = (tab(1), tab(2));
         let live = [session("s1", 10, Some((a, 1))), session("s2", 20, Some((b, 5)))];
-        let mut p = ClaudePanes::default();
+        let mut p = ClaudePanelUi::default();
         let terms = [fg(a, 1, Some(10), true), fg(a, 2, None, false), fg(b, 5, Some(20), true)];
         assert!(p.sync(&terms, &live, 0));
         assert_eq!(shown(&p, a).as_deref(), Some("s1"));
@@ -478,7 +478,7 @@ mod tests {
     fn focusing_another_claude_terminal_in_the_tab_switches() {
         let a = tab(1);
         let live = [session("s1", 10, Some((a, 1))), session("s2", 20, Some((a, 2)))];
-        let mut p = ClaudePanes::default();
+        let mut p = ClaudePanelUi::default();
         p.sync(&[fg(a, 1, Some(10), true), fg(a, 2, Some(20), false)], &live, 0);
         assert_eq!(shown(&p, a).as_deref(), Some("s1"));
         p.sync(&[fg(a, 1, Some(10), false), fg(a, 2, Some(20), true)], &live, 0);
@@ -489,7 +489,7 @@ mod tests {
     fn a_session_in_another_tabs_terminal_never_switches_this_tab() {
         let (a, b) = (tab(1), tab(2));
         let live = [session("s2", 20, Some((b, 5)))];
-        let mut p = ClaudePanes::default();
+        let mut p = ClaudePanelUi::default();
         p.sync(&[fg(a, 1, None, true), fg(b, 5, Some(20), true)], &live, 0);
         assert_eq!(shown(&p, a), None);
     }
@@ -497,7 +497,7 @@ mod tests {
     #[test]
     fn a_tab_with_no_claude_terminal_has_no_session() {
         let a = tab(1);
-        let mut p = ClaudePanes::default();
+        let mut p = ClaudePanelUi::default();
         p.sync(&[fg(a, 1, None, true)], &[], 0);
         assert_eq!(p.following(a), FollowingView::NoSession);
     }
@@ -506,7 +506,7 @@ mod tests {
     fn focusing_a_non_claude_terminal_keeps_the_last_session_and_says_where_from() {
         let a = tab(1);
         let live = [session("s1", 10, Some((a, 1)))];
-        let mut p = ClaudePanes::default();
+        let mut p = ClaudePanelUi::default();
         p.sync(&[fg(a, 1, Some(10), true), fg(a, 2, None, false)], &live, 0);
         assert!(matches!(p.following(a), FollowingView::Session { last_from: None, .. }));
         p.sync(&[fg(a, 1, Some(10), false), fg(a, 2, None, true)], &live, 0);
@@ -523,20 +523,20 @@ mod tests {
     fn clear_in_the_followed_terminal_jumps_to_the_new_session() {
         let a = tab(1);
         let terms = [fg(a, 1, Some(10), true)];
-        let mut p = ClaudePanes::default();
+        let mut p = ClaudePanelUi::default();
         p.sync(&terms, &[session("s1", 10, Some((a, 1)))], 0);
         // /clear: the same process now runs another session id.
         p.sync(&terms, &[session("s2", 10, Some((a, 1)))], 5);
         assert_eq!(shown(&p, a).as_deref(), Some("s2"));
         // A Subagent drill-in is keyed by the session id it was opened on, so
-        // it no longer matches and the pane is back on the main view.
+        // it no longer matches and the panel is back on the main view.
         assert_eq!(p.card("s1").map(|c| c.is_frozen()), Some(true));
     }
 
     #[test]
-    fn the_pane_jumps_even_while_another_terminal_has_focus() {
+    fn the_panel_jumps_even_while_another_terminal_has_focus() {
         let a = tab(1);
-        let mut p = ClaudePanes::default();
+        let mut p = ClaudePanelUi::default();
         let before = [fg(a, 1, Some(10), true), fg(a, 2, None, false)];
         p.sync(&before, &[session("s1", 10, Some((a, 1)))], 0);
         let after = [fg(a, 1, Some(10), false), fg(a, 2, None, true)];
@@ -548,7 +548,7 @@ mod tests {
     fn an_ended_session_keeps_its_card_frozen_with_the_end_time() {
         let a = tab(1);
         let terms = [fg(a, 1, Some(10), true)];
-        let mut p = ClaudePanes::default();
+        let mut p = ClaudePanelUi::default();
         p.sync(&terms, &[session("s1", 10, Some((a, 1)))], 1_000);
         p.sync(&terms, &[], 2_000);
         let card = p.card("s1").expect("kept after it ended");
@@ -580,7 +580,7 @@ mod tests {
         let a = tab(1);
         let live = [session("s1", 10, Some((a, 1)))];
         let terms = [fg(a, 1, Some(10), true)];
-        let mut p = ClaudePanes::default();
+        let mut p = ClaudePanelUi::default();
         assert!(p.sync(&terms, &live, 0));
         assert!(!p.sync(&terms, &live, 5));
     }

@@ -332,11 +332,11 @@ fn reads_between(fx: &Fixture, w: &mut Watcher, from: u64, to: u64) -> Vec<u64> 
 }
 
 fn screen_cmd(pane: bool) -> Command {
-    Command::SetScreen { sessions_on_screen: vec![], any_claude_pane: pane }
+    Command::SetScreen { sessions_on_screen: vec![], any_claude_panel: pane }
 }
 
 #[test]
-fn with_no_claude_pane_the_folder_is_read_every_10_seconds() {
+fn with_no_claude_panel_the_folder_is_read_every_10_seconds() {
     let fx = Fixture::new();
     fx.run_session(11, "sess-a", "idle");
     let mut w = fx.watcher();
@@ -344,7 +344,7 @@ fn with_no_claude_pane_the_folder_is_read_every_10_seconds() {
 }
 
 #[test]
-fn with_a_claude_pane_open_it_is_read_every_2_seconds() {
+fn with_a_claude_panel_open_it_is_read_every_2_seconds() {
     let fx = Fixture::new();
     fx.run_session(11, "sess-a", "idle");
     let mut w = fx.watcher();
@@ -354,7 +354,7 @@ fn with_a_claude_pane_open_it_is_read_every_2_seconds() {
 }
 
 #[test]
-fn closing_the_last_claude_pane_slows_back_to_10_seconds() {
+fn closing_the_last_claude_panel_slows_back_to_10_seconds() {
     let fx = Fixture::new();
     fx.run_session(11, "sess-a", "idle");
     let mut w = fx.watcher();
@@ -389,7 +389,7 @@ fn regaining_focus_catches_up_at_once() {
 }
 
 #[test]
-fn opening_a_claude_pane_reads_soon_rather_than_after_the_old_interval() {
+fn opening_a_claude_panel_reads_soon_rather_than_after_the_old_interval() {
     let fx = Fixture::new();
     fx.run_session(11, "sess-a", "idle");
     let mut w = fx.watcher();

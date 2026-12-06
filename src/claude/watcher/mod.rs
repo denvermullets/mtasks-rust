@@ -145,9 +145,9 @@ pub enum Event {
 pub enum Command {
     /// The window gained or lost focus. Gaining it catches up at once.
     SetWindowFocus(bool),
-    /// What Claude panes show: the sessions on screen, and whether any
-    /// Claude pane is open at all.
-    SetScreen { sessions_on_screen: Vec<String>, any_claude_pane: bool },
+    /// What Claude panels show: the sessions on screen, and whether any
+    /// Claude panel is open at all.
+    SetScreen { sessions_on_screen: Vec<String>, any_claude_panel: bool },
     /// Every app Terminal's foreground pid, with the tab it is in (ADR 0004).
     /// Replaces the previous list; send it whenever a Terminal's foreground,
     /// tab or focus changes. A changed attribution is reported by the very
@@ -275,9 +275,9 @@ impl Watcher {
                 return;
             }
             Command::SetWindowFocus(focused) => self.screen.window_focused = focused,
-            Command::SetScreen { sessions_on_screen, any_claude_pane } => {
+            Command::SetScreen { sessions_on_screen, any_claude_panel } => {
                 self.screen.sessions_on_screen = sessions_on_screen.into_iter().collect();
-                self.screen.any_claude_pane = any_claude_pane;
+                self.screen.any_claude_panel = any_claude_panel;
             }
         }
         self.sync_open(&was, now);

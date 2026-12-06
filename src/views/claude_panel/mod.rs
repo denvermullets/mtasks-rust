@@ -1,14 +1,14 @@
 //! The Claude panel's view (project 348): a header (Claude mark, session
 //! name, status, Following/Pinned chip), the empty and ended states, and a
 //! body slot for the Transcript (`transcript_slot`, filled by JRST-713). The
-//! strings are prepared by `TerminalState::panel_view` from `claude::pane`,
+//! strings are prepared by `TerminalState::panel_view` from `claude::panel`,
 //! so this module only lays them out.
 
 use iced::widget::{button, column, container, row, Space};
 use iced::{Alignment, Element, Length, Theme};
 
 use crate::app::Message;
-use crate::claude::pane::{PickGroups, PickRow};
+use crate::claude::panel::{PickGroups, PickRow};
 use crate::terminal::TerminalMessage;
 use crate::theme as t;
 use crate::views::text;
@@ -18,17 +18,17 @@ mod gauges;
 
 /// Everything the Claude panel draws.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ClaudePaneView {
+pub struct ClaudePanelView {
     pub pinned: bool,
     pub subject: Subject,
     /// The pin picker's sessions, when it is open (always in the empty state).
     pub picker: Option<PickGroups>,
 }
 
-/// What the pane is showing.
+/// What the panel is showing.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Subject {
-    /// A following pane in a tab that has had no Claude session yet.
+    /// A following panel in a tab that has had no Claude session yet.
     NoSession,
     Session(SessionHeader),
 }
@@ -41,27 +41,27 @@ pub struct SessionHeader {
     pub title: String,
     /// "Working · 12m 40s", "Idle", "Waiting" or "Ended · 14:32".
     pub status: String,
-    /// The session ended: the pane keeps it, its gauges and Transcript
+    /// The session ended: the panel keeps it, its gauges and Transcript
     /// frozen. The gauge strip (JRST-725) reads this.
     pub frozen: bool,
-    /// A following pane whose focused Terminal runs no Claude (or whose
+    /// A following panel whose focused Terminal runs no Claude (or whose
     /// session ended): the Terminal the session was last seen in.
     pub last_from: Option<String>,
-    /// The session's Transcript (rows held while a pane shows them).
+    /// The session's Transcript (rows held while a panel shows them).
     pub transcript: transcript::TranscriptView,
     /// The gauge strip's figures and open detail (JRST-725).
     pub gauges: crate::claude::gauge_store::GaugePanel,
 }
 
 /// What the Claude panel draws.
-pub fn body<'a>(pane: ClaudePaneView) -> Element<'a, Message> {
+pub fn body<'a>(pane: ClaudePanelView) -> Element<'a, Message> {
     // A press anywhere in the panel that no button took marks it focused.
     iced::widget::mouse_area(content(pane))
         .on_press(Message::Terminal(TerminalMessage::FocusClaudePanel))
         .into()
 }
 
-fn content<'a>(pane: ClaudePaneView) -> Element<'a, Message> {
+fn content<'a>(pane: ClaudePanelView) -> Element<'a, Message> {
     let pinned = pane.pinned;
     let picker = pane.picker.map(picker_list);
     match pane.subject {
@@ -90,7 +90,7 @@ fn content<'a>(pane: ClaudePaneView) -> Element<'a, Message> {
     }
 }
 
-/// The pin picker: live sessions in three groups. A row pins the pane.
+/// The pin picker: live sessions in three groups. A row pins the panel.
 fn picker_list<'a>(groups: PickGroups) -> Element<'a, Message> {
     if groups.is_empty() {
         return text("No live Claude sessions").size(11).color(t::text_muted()).into();
@@ -132,7 +132,7 @@ fn picker_row<'a>(r: PickRow) -> Element<'a, Message> {
         .into()
 }
 
-/// What a following pane with no session says.
+/// What a following panel with no session says.
 pub const EMPTY_TEXT: &str = "No Claude session yet \u{2014} run `claude` in a Terminal, or pin one";
 
 /// "Following · last from <Terminal>" when the session shown isn't in the
@@ -191,7 +191,7 @@ fn close_button<'a>() -> Element<'a, Message> {
         .into()
 }
 
-/// Opens the pin picker (a pinned pane can be re-pinned to another session).
+/// Opens the pin picker (a pinned panel can be re-pinned to another session).
 fn pick_button<'a>() -> Element<'a, Message> {
     button(text("Pick\u{2026}").size(11))
         .padding([1, 6])
@@ -244,7 +244,7 @@ fn header<'a>(h: &SessionHeader, chip: Element<'a, Message>) -> Element<'a, Mess
 
 /// Under the header: the gauge strip (JRST-725), then the session's Transcript.
 ///
-/// Built inside `responsive`, so the pane's own width reaches the layout
+/// Built inside `responsive`, so the panel's own width reaches the layout
 /// with no message and no timer: iced re-runs it only when the width changes.
 pub fn transcript_slot<'a>(session: &SessionHeader) -> Element<'a, Message> {
     let session = session.clone();
@@ -258,10 +258,10 @@ pub fn transcript_slot<'a>(session: &SessionHeader) -> Element<'a, Message> {
     .into()
 }
 
-/// Below this pane width (px) the pane uses its narrow layout (a side Dock).
+/// Below this panel width (px) the panel uses its narrow layout (a side Dock).
 pub const NARROW_BELOW: f32 = 340.0;
 
-/// The one layout decision: is a pane this wide narrow?
+/// The one layout decision: is a panel this wide narrow?
 pub fn is_narrow(width: f32) -> bool {
     width < NARROW_BELOW
 }

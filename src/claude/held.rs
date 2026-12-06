@@ -1,4 +1,4 @@
-//! The Transcript rows the Claude panes hold (project 348): compact rows per
+//! The Transcript rows the Claude panels hold (project 348): compact rows per
 //! session (and per drilled-in Subagent), kept only while a pane shows them.
 //! The watcher sends rows only for sessions in `SetScreen`; this store takes
 //! them in, and `retain` lets go of everything no pane shows any more.

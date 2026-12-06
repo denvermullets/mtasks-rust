@@ -39,7 +39,7 @@ pub mod figures;
 pub mod held;
 pub mod kept;
 pub mod gauge_store;
-pub mod pane;
+pub mod panel;
 pub mod price;
 pub mod transcript;
 pub mod transcript_path;

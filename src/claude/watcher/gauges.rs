@@ -21,7 +21,7 @@ pub struct ContextHints {
     pub settings_model: Option<std::sync::Arc<str>>,
 }
 
-/// The figures the Claude pane's gauge strip shows.
+/// The figures the Claude panel's gauge strip shows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Gauges {
     pub session_id: String,
