@@ -70,6 +70,10 @@ pub enum Split {
     /// Main thread vs Subagents (default).
     #[default]
     SessionVsSubagent,
+    /// One segment per model id.
+    Model,
+    /// One segment per session folder.
+    Folder,
 }
 
 /// The one input every archive query takes.
@@ -324,6 +328,8 @@ pub struct Series {
 fn split_key(split: Split, r: &Row) -> String {
     match split {
         Split::SessionVsSubagent => (if r.is_subagent() { "Subagent" } else { "Session" }).to_string(),
+        Split::Model => r.model.clone(),
+        Split::Folder => r.folder.clone(),
     }
 }
 
@@ -351,13 +357,14 @@ pub fn series_with(conn: &Connection, q: &ArchiveQuery, price: Pricer) -> Result
     for r in &rows {
         *weight.entry(split_key(q.split, r)).or_default() += r.tokens();
     }
-    let mut keys: Vec<String> = match q.split {
+    let keys: Vec<String> = match q.split {
         Split::SessionVsSubagent => vec!["Session".into(), "Subagent".into()],
+        Split::Model | Split::Folder => {
+            let mut k: Vec<String> = weight.keys().cloned().collect();
+            k.sort_by(|a, b| weight[b].cmp(&weight[a]).then(a.cmp(b)));
+            k
+        }
     };
-    if q.split != Split::SessionVsSubagent {
-        keys = weight.keys().cloned().collect();
-        keys.sort_by(|a, b| weight[b].cmp(&weight[a]).then(a.cmp(b)));
-    }
 
     let mut buckets = Vec::new();
     let mut d = first;
@@ -377,6 +384,58 @@ pub fn series_with(conn: &Connection, q: &ArchiveQuery, price: Pricer) -> Result
         buckets[i].parts[ki].add(r, price);
     }
     Ok(Series { weekly, keys, buckets })
+}
+
+/// What a breakdown groups by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BreakdownBy {
+    Model,
+    Folder,
+}
+
+/// One breakdown bar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BreakdownRow {
+    /// Model id, or folder path (`""` = sessions with no known folder).
+    pub key: String,
+    pub sessions: usize,
+    pub usage: Usage,
+}
+
+/// Totals grouped by model or folder over the window (range, period and
+/// filters), biggest first. The rows' usage sums to [`totals`]'s.
+pub fn breakdown(conn: &Connection, q: &ArchiveQuery, by: BreakdownBy) -> Result<Vec<BreakdownRow>> {
+    breakdown_with(conn, q, by, &message_cost)
+}
+
+pub fn breakdown_with(conn: &Connection, q: &ArchiveQuery, by: BreakdownBy, price: Pricer) -> Result<Vec<BreakdownRow>> {
+    let rows = load(conn, q, true)?;
+    let mut groups: BTreeMap<String, (HashSet<&str>, Usage)> = BTreeMap::new();
+    for r in &rows {
+        let key = match by {
+            BreakdownBy::Model => r.model.clone(),
+            BreakdownBy::Folder => r.folder.clone(),
+        };
+        let g = groups.entry(key).or_default();
+        g.0.insert(r.session_id.as_str());
+        g.1.add(r, price);
+    }
+    let mut out: Vec<BreakdownRow> =
+        groups.into_iter().map(|(key, (s, usage))| BreakdownRow { key, sessions: s.len(), usage }).collect();
+    out.sort_by(|a, b| b.usage.total_tokens().cmp(&a.usage.total_tokens()).then_with(|| a.key.cmp(&b.key)));
+    Ok(out)
+}
+
+/// Distinct folders and models with tokens in the range (ignoring the
+/// folder/model filters and the period), for the filter pickers. Sorted.
+pub fn filter_options(conn: &Connection, q: &ArchiveQuery) -> Result<(Vec<String>, Vec<String>)> {
+    let mut wide = q.clone();
+    wide.folder = None;
+    wide.model = None;
+    let rows = load(conn, &wide, false)?;
+    let folders: BTreeSet<_> = rows.iter().map(|r| r.folder.clone()).collect();
+    let models: BTreeSet<_> = rows.iter().map(|r| r.model.clone()).collect();
+    Ok((folders.into_iter().collect(), models.into_iter().collect()))
 }
 
 #[cfg(test)]
@@ -615,5 +674,146 @@ mod tests {
         let last = s.buckets.last().unwrap();
         assert_eq!((last.parts[0].total_tokens(), last.parts[1].total_tokens()), (5, 7));
         assert_eq!(last.total.total_tokens(), 12);
+    }
+
+    const HAIKU: &str = "claude-haiku-4-5";
+
+    fn mixed(c: &mut Connection) {
+        session(c, "a", "/work/api");
+        session(c, "b", "/work/web");
+        put(
+            c,
+            vec![
+                bucket("a", None, OPUS, "2026-12-09T10:00:00Z", 100, 0),
+                bucket("a", Some("x"), HAIKU, "2026-12-09T10:00:00Z", 30, 0),
+                bucket("a", None, OPUS, "2026-12-08T10:00:00Z", 1, 0),
+                bucket("b", None, HAIKU, "2026-12-09T10:00:00Z", 10, 0),
+                bucket("b", None, OPUS, "2026-12-08T10:00:00Z", 2, 0),
+            ],
+        );
+    }
+
+    fn part_sums(s: &Series) -> Vec<(String, u64)> {
+        s.keys
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (k.clone(), s.buckets.iter().map(|b| b.parts[i].total_tokens()).sum()))
+            .collect()
+    }
+
+    #[test]
+    fn model_split_stacks_by_model_biggest_first() {
+        let mut c = mem();
+        mixed(&mut c);
+        let mut qq = q();
+        qq.split = Split::Model;
+        let s = series(&c, &qq).unwrap();
+        assert_eq!(part_sums(&s), [(OPUS.to_string(), 103), (HAIKU.to_string(), 40)]);
+        let last = s.buckets.last().unwrap();
+        assert_eq!((last.parts[0].total_tokens(), last.parts[1].total_tokens()), (100, 40));
+        let prev = &s.buckets[s.buckets.len() - 2];
+        assert_eq!((prev.parts[0].total_tokens(), prev.parts[1].total_tokens()), (3, 0));
+    }
+
+    #[test]
+    fn folder_split_stacks_by_session_folder() {
+        let mut c = mem();
+        mixed(&mut c);
+        put(&mut c, vec![bucket("orphan", None, OPUS, "2026-12-09T10:00:00Z", 5, 0)]);
+        let mut qq = q();
+        qq.split = Split::Folder;
+        let s = series(&c, &qq).unwrap();
+        assert_eq!(
+            part_sums(&s),
+            [("/work/api".to_string(), 131), ("/work/web".to_string(), 12), ("".to_string(), 5)]
+        );
+    }
+
+    #[test]
+    fn session_vs_subagent_split_totals_match_the_other_splits() {
+        let mut c = mem();
+        mixed(&mut c);
+        let mut qq = q();
+        let grand = |s: &Series| s.buckets.iter().map(|b| b.total.total_tokens()).sum::<u64>();
+        let base = grand(&series(&c, &qq).unwrap());
+        for sp in [Split::Model, Split::Folder] {
+            qq.split = sp;
+            assert_eq!(grand(&series(&c, &qq).unwrap()), base);
+        }
+        assert_eq!(base, 143);
+    }
+
+    #[test]
+    fn breakdowns_by_model_and_folder_sum_to_the_totals() {
+        let mut c = mem();
+        mixed(&mut c);
+        let qq = q();
+        let t = totals(&c, &qq).unwrap();
+        for by in [BreakdownBy::Model, BreakdownBy::Folder] {
+            let rows = breakdown(&c, &qq, by).unwrap();
+            assert_eq!(rows.iter().map(|r| r.usage.total_tokens()).sum::<u64>(), t.usage.total_tokens());
+            let usd: f64 = rows.iter().map(|r| r.usage.usd()).sum();
+            assert!((usd - t.usage.usd()).abs() < 1e-9);
+        }
+        let models = breakdown(&c, &qq, BreakdownBy::Model).unwrap();
+        assert_eq!(models.iter().map(|r| (r.key.as_str(), r.sessions)).collect::<Vec<_>>(), [(OPUS, 2), (HAIKU, 2)]);
+        let folders = breakdown(&c, &qq, BreakdownBy::Folder).unwrap();
+        assert_eq!(folders[0].key, "/work/api");
+        assert_eq!(folders[0].usage.total_tokens(), 131);
+    }
+
+    #[test]
+    fn breakdowns_respect_the_period() {
+        let mut c = mem();
+        mixed(&mut c);
+        let mut qq = q();
+        qq.period = Some(Period::Day(day("2026-12-08")));
+        let rows = breakdown(&c, &qq, BreakdownBy::Model).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].usage.total_tokens(), 3);
+    }
+
+    #[test]
+    fn folder_filter_narrows_totals_series_and_breakdowns() {
+        let mut c = mem();
+        mixed(&mut c);
+        let mut qq = q();
+        qq.folder = Some("/work/web".into());
+        let t = totals(&c, &qq).unwrap();
+        assert_eq!((t.sessions, t.usage.total_tokens()), (1, 12));
+        let s = series(&c, &qq).unwrap();
+        assert_eq!(s.buckets.iter().map(|b| b.total.total_tokens()).sum::<u64>(), 12);
+        let rows = breakdown(&c, &qq, BreakdownBy::Model).unwrap();
+        assert_eq!(rows.iter().map(|r| r.usage.total_tokens()).sum::<u64>(), 12);
+        let rows = breakdown(&c, &qq, BreakdownBy::Folder).unwrap();
+        assert_eq!(rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["/work/web"]);
+    }
+
+    #[test]
+    fn model_filter_narrows_totals_series_and_breakdowns() {
+        let mut c = mem();
+        mixed(&mut c);
+        let mut qq = q();
+        qq.model = Some(HAIKU.into());
+        let t = totals(&c, &qq).unwrap();
+        assert_eq!((t.sessions, t.subagents, t.usage.total_tokens()), (2, 1, 40));
+        let s = series(&c, &qq).unwrap();
+        assert_eq!(s.buckets.iter().map(|b| b.total.total_tokens()).sum::<u64>(), 40);
+        let rows = breakdown(&c, &qq, BreakdownBy::Folder).unwrap();
+        assert_eq!(rows.iter().map(|r| r.usage.total_tokens()).sum::<u64>(), 40);
+        qq.folder = Some("/work/api".into());
+        assert_eq!(totals(&c, &qq).unwrap().usage.total_tokens(), 30);
+    }
+
+    #[test]
+    fn filter_options_list_what_the_range_holds_ignoring_filters() {
+        let mut c = mem();
+        mixed(&mut c);
+        put(&mut c, vec![bucket("a", None, "old-model", "2026-01-01T10:00:00Z", 1, 0)]);
+        let mut qq = q();
+        qq.folder = Some("/work/web".into());
+        let (folders, models) = filter_options(&c, &qq).unwrap();
+        assert_eq!(folders, ["/work/api", "/work/web"]);
+        assert_eq!(models, [HAIKU, OPUS]);
     }
 }
