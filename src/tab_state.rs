@@ -203,9 +203,11 @@ impl ParkedTab {
 pub fn panel_scope(tab: TabId, key: &TabKey) -> Option<Scope> {
     match key {
         TabKey::Team(id) => Some(Scope::new(tab, id.as_str(), None)),
-        TabKey::MyIssues | TabKey::Inbox | TabKey::Dashboard(_) | TabKey::Settings => {
+        TabKey::MyIssues | TabKey::Inbox | TabKey::Dashboard(_) | TabKey::Settings | TabKey::Shortcuts => {
             Some(Scope::new(tab, Scope::NO_TEAM, None))
         }
+        // The Session archive has no Terminal panel.
+        TabKey::SessionArchive => None,
     }
 }
 
@@ -277,7 +279,7 @@ pub fn scroll_keys(view: &View, list_mode: bool, lanes: usize) -> Vec<ScrollKey>
         View::Dashboard(_) => vec![ScrollKey::Dashboard],
         View::Inbox => vec![ScrollKey::Inbox],
         // One short page, and only one Settings Tab: not tracked.
-        View::Settings => vec![],
+        View::Settings | View::SessionArchive | View::Shortcuts => vec![],
         View::ProjectList => vec![ScrollKey::Projects],
         View::Roadmap => vec![ScrollKey::Roadmap],
         View::RecurringIssues => vec![ScrollKey::RecurringIssues],
@@ -427,6 +429,8 @@ pub fn label(
         TabKey::MyIssues => "My Issues".to_string(),
         TabKey::Inbox => "Inbox".to_string(),
         TabKey::Settings => "Settings".to_string(),
+        TabKey::SessionArchive => "Session archive".to_string(),
+        TabKey::Shortcuts => "Shortcuts".to_string(),
         TabKey::Dashboard(id) => dashboard(id).unwrap_or_else(|| "Dashboard".to_string()),
     }
 }
@@ -438,6 +442,8 @@ pub fn cross_team_key(view: &View) -> Option<TabKey> {
         View::MyIssues => Some(TabKey::MyIssues),
         View::Inbox => Some(TabKey::Inbox),
         View::Settings => Some(TabKey::Settings),
+        View::SessionArchive => Some(TabKey::SessionArchive),
+        View::Shortcuts => Some(TabKey::Shortcuts),
         View::Dashboard(id) => Some(TabKey::Dashboard(id.clone())),
         _ => None,
     }
@@ -450,6 +456,8 @@ pub fn root_view(key: &TabKey) -> View {
         TabKey::MyIssues => View::MyIssues,
         TabKey::Inbox => View::Inbox,
         TabKey::Settings => View::Settings,
+        TabKey::SessionArchive => View::SessionArchive,
+        TabKey::Shortcuts => View::Shortcuts,
         TabKey::Dashboard(id) => View::Dashboard(id.clone()),
     }
 }
@@ -655,6 +663,21 @@ mod tests {
         let forgotten = parked.forget(tid(&team("a"))).unwrap();
         assert_eq!(forgotten.panel.unwrap().tree, stored("columns", "k").tree);
         assert!(parked.take(tid(&team("a"))).is_none());
+    }
+
+    #[test]
+    fn the_session_archive_tab_is_cross_team_with_no_panel() {
+        assert!(TabKey::SessionArchive.is_cross_team());
+        assert_eq!(panel_scope(Scope::tab_n(3), &TabKey::SessionArchive), None);
+        assert_eq!(cross_team_key(&View::SessionArchive), Some(TabKey::SessionArchive));
+        assert_eq!(root_view(&TabKey::SessionArchive), View::SessionArchive);
+    }
+
+    #[test]
+    fn the_shortcuts_tab_is_cross_team() {
+        assert!(TabKey::Shortcuts.is_cross_team());
+        assert_eq!(cross_team_key(&View::Shortcuts), Some(TabKey::Shortcuts));
+        assert_eq!(root_view(&TabKey::Shortcuts), View::Shortcuts);
     }
 
     #[test]

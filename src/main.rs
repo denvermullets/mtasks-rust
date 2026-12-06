@@ -34,6 +34,7 @@ mod saved_view;
 mod schedule_summary;
 mod scroll;
 mod search_match;
+mod shortcuts;
 mod sidebar_layout;
 mod sync;
 mod tab_state;
