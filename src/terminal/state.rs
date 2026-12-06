@@ -3169,6 +3169,21 @@ mod tests {
     }
 
     #[test]
+    fn a_claude_pane_is_not_a_row_or_a_count_in_the_terminal_list() {
+        let mut t = TerminalState::new();
+        let one = open_sh(&mut t, 1);
+        t.panel.show(one);
+        t.panel.visible = true;
+        t.panel.show_claude((800.0, 200.0), Dock::Bottom);
+        assert!(t.panel.tree.following_position().is_some());
+        t.refresh_list(&tabs(&[1]), Some(Scope::tab_n(1)), std::time::Instant::now());
+        assert_eq!(rows(&t), vec![one]);
+        assert_eq!(t.list().counts.idle, 1);
+        assert_eq!(t.list().first_needing_you(), None);
+        finish(&mut t);
+    }
+
+    #[test]
     fn a_terminal_that_needs_you_moves_in_and_out_of_needs_you() {
         let mut t = TerminalState::new();
         let (one, two) = (open_sh(&mut t, 1), open_sh(&mut t, 1));
