@@ -202,7 +202,7 @@ pub fn compaction_events(meta: &SessionMeta) -> Vec<CompactionEvent> {
 mod tests {
     use super::super::context::usage;
     use super::*;
-    use crate::claude::transcript::TranscriptReader;
+    use crate::claude::transcript::reader::TranscriptReader;
 
     fn lines(text: &str) -> Vec<Value> {
         TranscriptReader::new().feed(text.as_bytes()).lines

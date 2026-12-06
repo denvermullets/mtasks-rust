@@ -1,5 +1,6 @@
 //! Context figures (pure): Used, Autocompact buffer and Free from the last main-thread usage.
 
+#[cfg(test)]
 use crate::claude::transcript::UsageRecord;
 
 /// Tokens Claude Code keeps back for the compaction summary (20k output + 13k margin).
@@ -72,6 +73,7 @@ pub struct ContextFigures {
 
 /// Figures from `usage` (deduped, file order). Sidechain records are ignored. `None` until
 /// the main thread has a response.
+#[cfg(test)]
 pub fn context_figures(usage: &[UsageRecord], window: ContextWindow) -> Option<ContextFigures> {
     let last = usage.iter().rev().find(|u| !u.sidechain)?;
     Some(figures_for(last.context_total(), window))

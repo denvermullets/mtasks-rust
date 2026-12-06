@@ -11,10 +11,6 @@
 //! All queries take one [`ArchiveQuery`]. Buckets are stored in UTC hours;
 //! `tz_offset_secs` shifts them to local days.
 
-// The Session archive view tickets are the callers; until they land, only
-// tests use these.
-#![allow(dead_code)]
-
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Timelike, Utc};
@@ -1217,9 +1213,6 @@ mod tests {
     fn range_period_and_filters_narrow_the_list() {
         let mut c = mem();
         listed(&mut c);
-        let ids = |qq: &ArchiveQuery| {
-            session_list(&c, qq).unwrap().into_iter().map(|r| r.session_id).collect::<Vec<_>>()
-        };
         let mut qq = q();
         put(&mut c, vec![bucket("ancient", None, OPUS, "2026-09-01T10:00:00Z", 1, 0)]);
         let ids = |qq: &ArchiveQuery| {

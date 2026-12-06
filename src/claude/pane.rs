@@ -310,11 +310,6 @@ impl ClaudePanes {
     pub fn card(&self, session_id: &str) -> Option<&Card> {
         self.cards.get(session_id)
     }
-
-    /// Changes whenever something a pane shows changed.
-    pub fn generation(&self) -> u64 {
-        self.generation
-    }
 }
 
 /// One live session in a picker (the pin picker, the command palette).

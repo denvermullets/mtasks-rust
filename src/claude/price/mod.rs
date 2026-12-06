@@ -16,10 +16,6 @@ pub struct Rates {
     pub cache_read: f64,
 }
 
-impl Rates {
-    pub const ZERO: Rates = r(0.0, 0.0, 0.0, 0.0, 0.0);
-}
-
 const fn r(input: f64, output: f64, w5: f64, w1h: f64, read: f64) -> Rates {
     Rates {
         input,
@@ -137,6 +133,7 @@ pub enum Resolution {
 
 impl Resolution {
     /// True when the row came from a bare alias (flagged in the UI).
+    #[cfg(test)]
     pub fn is_aliased(&self) -> bool {
         matches!(
             self,

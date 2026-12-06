@@ -5,7 +5,7 @@
 //! Does file I/O: call it off the UI thread. The Claude home folder is a
 //! parameter so tests never read the real `~/.claude`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::watcher::transcript_path;
 
@@ -69,6 +69,7 @@ pub fn days_text(days_left: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn home(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("mtasks-kept-{tag}-{}", std::process::id()));

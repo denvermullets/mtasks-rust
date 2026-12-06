@@ -27,8 +27,8 @@ mod tests;
 pub use probe::{ProcessProbe, SystemProbe};
 pub use runner::{stream, CommandSender, Output};
 pub use crate::claude::usage::reading::UsageState;
-pub use gauges::{GaugeDetail, Gauges, ModelCost};
-pub use open::{SubagentChange, SubagentGauges, SubagentInfo, SubagentRef, SubagentsChanged, TranscriptRows};
+pub use gauges::Gauges;
+pub use open::{SubagentGauges, SubagentRef, SubagentsChanged, TranscriptRows};
 pub use session::Status;
 pub use tail::NewLines;
 pub use terminals::{SessionClass, TabRef, TerminalFg, TerminalPlace, TerminalRef};
@@ -290,6 +290,7 @@ impl Watcher {
 
     /// The live session in the focused Terminal of tab `tab`, if that
     /// Terminal is running Claude (as of the last read).
+    #[cfg(test)]
     pub fn focused_session(&self, tab: &TabRef) -> Option<LiveSession> {
         let focused = self.terminals.iter().find(|t| t.tab == *tab && t.focused_in_tab)?;
         let place = TerminalPlace { tab: focused.tab, terminal: focused.terminal };

@@ -2,6 +2,7 @@
 
 use super::tail::{at, prompt, rows_events};
 use super::*;
+use crate::claude::watcher::open::SubagentChange;
 use crate::claude::transcript::rows::{Row, Step};
 
 const AGENT_CALL: &str = r#"{"type":"assistant","timestamp":"2026-12-01T10:00:02Z","message":{"id":"m2","content":[{"type":"tool_use","id":"toolu_B","name":"Agent","input":{"description":"survey the code","prompt":"x"}}]}}"#;

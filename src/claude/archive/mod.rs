@@ -233,6 +233,7 @@ impl Importer {
         self
     }
 
+    #[cfg(test)]
     pub fn stats(&self) -> Stats {
         self.stats
     }

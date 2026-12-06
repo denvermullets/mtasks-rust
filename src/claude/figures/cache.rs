@@ -82,6 +82,7 @@ impl CacheFigures {
 }
 
 /// Cache figures over a list of deduped usage records in file order.
+#[cfg(test)]
 pub fn cache_figures(usage: &[UsageRecord]) -> CacheFigures {
     let mut f = CacheFigures::default();
     for u in usage {

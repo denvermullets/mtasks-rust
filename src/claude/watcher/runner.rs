@@ -37,12 +37,6 @@ pub fn stream() -> impl Stream<Item = Output> {
     })
 }
 
-/// A watcher for `config` as a stream. Never ends.
-#[allow(dead_code)]
-pub fn run(config: WatcherConfig) -> impl Stream<Item = Output> {
-    run_with(move || Watcher::new(config.clone()))
-}
-
 fn run_with(make: impl FnOnce() -> Watcher + Send + 'static) -> impl Stream<Item = Output> {
     iced::stream::channel(16, move |mut out: mpsc::Sender<Output>| async move {
         let (tx, mut commands) = mpsc::unbounded();

@@ -82,6 +82,7 @@ pub struct Delta {
 }
 
 /// A prompt with the steps taken under it.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Turn {
     /// `None` for steps that precede any prompt.
@@ -93,6 +94,7 @@ pub struct Turn {
 }
 
 /// Group a flat row list into turns.
+#[cfg(test)]
 pub fn group_turns(rows: &[Row]) -> Vec<Turn> {
     let mut turns: Vec<Turn> = Vec::new();
     for row in rows {
@@ -149,6 +151,7 @@ impl RowBuilder {
         Self { sidechain: true, ..Self::default() }
     }
 
+    #[cfg(test)]
     pub fn rows(&self) -> &[Row] {
         &self.rows
     }

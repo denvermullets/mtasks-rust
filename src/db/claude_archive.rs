@@ -1,10 +1,6 @@
 //! The Session archive's local tables: Claude sessions and their Subagents.
 //! Local to this device only; nothing here is ever enqueued for Data sync.
 
-// The Claude watcher's archive import and the Session archive view (other
-// tickets) are the callers; until they land, only tests use these.
-#![allow(dead_code)]
-
 use rusqlite::{params, Connection, OptionalExtension, Result, Row};
 
 /// One Claude session. Optional fields are `None` until the transcript
@@ -94,6 +90,7 @@ pub fn get_session(conn: &Connection, session_id: &str) -> Result<Option<ClaudeS
 }
 
 /// Every session, newest start first (sessions without a start last).
+#[cfg(test)]
 pub fn list_sessions(conn: &Connection) -> Result<Vec<ClaudeSession>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {SESSION_COLS} FROM claude_sessions
@@ -172,6 +169,7 @@ pub struct ImportCursor {
 /// Write a batch of bucket deltas (added onto any existing bucket with the
 /// same key) and the cursors of the files they came from, in one transaction:
 /// all of it commits or none of it does.
+#[cfg(test)]
 pub fn write_batch(conn: &mut Connection, deltas: &[TokenBucket], cursors: &[ImportCursor]) -> Result<()> {
     write_flush(conn, &Flush { buckets: deltas.to_vec(), cursors: cursors.to_vec(), ..Flush::default() })
 }
@@ -256,6 +254,7 @@ pub fn write_flush(conn: &mut Connection, flush: &Flush) -> Result<()> {
 }
 
 /// Every bucket of a session (main thread and Subagents), oldest hour first.
+#[cfg(test)]
 pub fn list_buckets(conn: &Connection, session_id: &str) -> Result<Vec<TokenBucket>> {
     let mut stmt = conn.prepare(
         "SELECT session_id, agent_id, model, hour, input_tokens, output_tokens,
@@ -291,6 +290,7 @@ pub fn delete_buckets(conn: &Connection, session_id: &str, agent_id: Option<&str
     )
 }
 
+#[cfg(test)]
 pub fn get_cursor(conn: &Connection, path: &str) -> Result<Option<ImportCursor>> {
     conn.query_row(
         "SELECT path, byte_offset, size, prefix_hash FROM claude_import_cursors WHERE path = ?1",
