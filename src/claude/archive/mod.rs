@@ -20,8 +20,10 @@ mod source;
 mod tests;
 #[cfg(test)]
 mod tests_end;
+#[cfg(test)]
+mod tests_scan;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,6 +57,9 @@ const SEED_TAIL: u64 = 64 * 1024;
 /// While a session has no first prompt yet, lines of the first part of its
 /// file are parsed even without usage, to find it.
 const PROMPT_SEARCH: u64 = 1024 * 1024;
+/// How often `projects/` is scanned for files changed outside the watcher's
+/// live sessions (and at launch).
+pub const SCAN_EVERY: Duration = Duration::from_secs(5 * 60);
 const NEVER: Duration = Duration::MAX;
 
 /// Where a file got to, mirrored from its stored cursor.
@@ -137,6 +142,20 @@ pub struct Importer {
     live: Vec<(String, Option<PathBuf>)>,
     read_due: Duration,
     flush_due: Option<Duration>,
+    /// When `projects/` is next scanned (`Some(ZERO)`: at launch).
+    scan_due: Duration,
+    /// Files a scan found changed, not yet imported (newest first).
+    queue: VecDeque<PathBuf>,
+    stats: Stats,
+}
+
+/// Counters, so tests (and the curious) can see what the importer did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Transcript files opened for reading.
+    pub files_opened: u64,
+    /// Database transactions that committed.
+    pub writes: u64,
 }
 
 impl Importer {
@@ -153,6 +172,9 @@ impl Importer {
             live: Vec::new(),
             read_due: Duration::ZERO,
             flush_due: None,
+            scan_due: Duration::ZERO,
+            queue: VecDeque::new(),
+            stats: Stats::default(),
         }
     }
 
@@ -167,6 +189,10 @@ impl Importer {
         self.live = next;
     }
 
+    pub fn stats(&self) -> Stats {
+        self.stats
+    }
+
     /// When the importer next has something to do, on the watcher's clock
     /// (`Duration::MAX` when idle).
     pub fn next_due(&self) -> Duration {
@@ -177,6 +203,7 @@ impl Importer {
         if !self.pending.is_empty() {
             due = due.min(self.flush_due.unwrap_or(Duration::ZERO));
         }
+        due = due.min(if self.queue.is_empty() { self.scan_due } else { Duration::ZERO });
         due
     }
 
@@ -190,6 +217,11 @@ impl Importer {
             self.read_live();
             self.read_due = now + LIVE_READ;
         }
+        if now >= self.scan_due {
+            self.scan();
+            self.scan_due = now + SCAN_EVERY;
+        }
+        self.import_queue(u64::MAX);
         if self.flush_due.is_some_and(|due| now >= due) {
             self.flush_pending();
             self.flush_due = Some(now + FLUSH_EVERY);
@@ -214,6 +246,73 @@ impl Importer {
         self.pending = pending;
     }
 
+    /// Scans `projects/` and queues every transcript file whose size or
+    /// modified time differs from its cursor (newest first). Only `stat`s:
+    /// nothing is opened, nothing written. Live sessions' files are left to
+    /// the live path, which owns their pending data.
+    fn scan(&mut self) {
+        if !self.ensure_loaded() {
+            return;
+        }
+        let live: Vec<&str> = self.live.iter().map(|l| l.0.as_str()).collect();
+        let mut found: Vec<(std::time::SystemTime, PathBuf)> = source::walk(&self.projects)
+            .into_iter()
+            .filter(|p| source::classify(&self.projects, p).is_some_and(|s| !live.contains(&s.session_id.as_str())))
+            .filter_map(|p| self.changed_since_cursor(&p).map(|m| (m, p)))
+            .collect();
+        found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        self.queue = found.into_iter().map(|f| f.1).collect();
+    }
+
+    /// The modified time of `path` if it differs from its cursor, `None`
+    /// when it is unchanged (or gone).
+    fn changed_since_cursor(&self, path: &Path) -> Option<std::time::SystemTime> {
+        let md = std::fs::metadata(path).ok()?;
+        let mtime = md.modified().ok();
+        match self.files.get(path) {
+            Some(s) if !s.hash.is_empty() && md.len() == s.size && s.mtime.is_none_or(|m| Some(m) == mtime) => None,
+            _ => Some(mtime.unwrap_or(std::time::UNIX_EPOCH)),
+        }
+    }
+
+    /// Imports queued files, one transaction per file (slice), until about
+    /// `budget` bytes have been read.
+    fn import_queue(&mut self, budget: u64) {
+        let mut left = budget;
+        while left > 0 {
+            let Some(path) = self.queue.pop_front() else { break };
+            let live_ids: Vec<String> = self.live.iter().map(|l| l.0.clone()).collect();
+            let before = self.files.get(&path).cloned();
+            let mut local = Pending::default();
+            let step = self.import_file(&path, &mut local, SLICE.min(left), &live_ids);
+            left = left.saturating_sub(SLICE);
+            if step == Step::Failed {
+                self.queue.push_front(path);
+                break;
+            }
+            if !self.flush(&mut local) {
+                // Not stored: forget what was read so it is read again.
+                self.restore(&path, before);
+                self.queue.push_front(path);
+                break;
+            }
+            if step == Step::More {
+                self.queue.push_front(path);
+            }
+        }
+    }
+
+    /// Puts a file's read state back after its data could not be stored.
+    fn restore(&mut self, path: &Path, before: Option<FileState>) {
+        match before {
+            Some(s) => self.files.insert(path.to_path_buf(), s),
+            None => self.files.remove(path),
+        };
+        if let Some(src) = source::classify(&self.projects, path) {
+            self.threads.remove(&src.thread());
+        }
+    }
+
     /// Writes everything pending in one transaction. On failure the pending
     /// data is kept and tried again at the next flush.
     pub fn flush_pending(&mut self) {
@@ -230,6 +329,7 @@ impl Importer {
         let Some(conn) = self.conn() else { return false };
         match db::write_flush(conn, &flush) {
             Ok(()) => {
+                self.stats.writes += 1;
                 *pending = Pending::default();
                 true
             }
@@ -335,6 +435,7 @@ impl Importer {
         let remaining = len.saturating_sub(start);
         let mut want = budget.min(remaining).max(1);
         let buf = loop {
+            self.stats.files_opened += 1;
             let Ok(buf) = source::read_range(path, start, want) else { return Step::Skipped };
             if complete_len(&buf) > 0 || buf.len() as u64 >= remaining || want >= remaining {
                 break buf;

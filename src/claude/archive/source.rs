@@ -81,6 +81,27 @@ pub fn thread_files(src: &Source) -> Vec<PathBuf> {
     found
 }
 
+/// Every transcript file under `projects/` (main files, Subagent files and
+/// their folded copies): readdir only, no file is opened.
+pub fn walk(projects: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let list = |dir: &Path| -> Vec<std::fs::DirEntry> {
+        std::fs::read_dir(dir).into_iter().flatten().flatten().collect()
+    };
+    for folder in list(projects) {
+        for entry in list(&folder.path()) {
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(t) if t.is_dir() => out.extend(list(&path.join("subagents")).into_iter().map(|e| e.path())),
+                Ok(_) => out.push(path),
+                Err(_) => {}
+            }
+        }
+    }
+    out.retain(|p| classify(projects, p).is_some());
+    out
+}
+
 /// Every transcript file of the session whose main file is `main`: the main
 /// thread's files and each Subagent's, sorted by path.
 pub fn session_files(projects: &Path, main: &Path) -> Vec<PathBuf> {

@@ -58,6 +58,17 @@ fn ending_a_session_flushes_its_final_buckets_and_end_time() {
 }
 
 #[test]
+fn a_transcript_with_no_pid_file_is_imported_by_the_first_scan() {
+    let fx = Fixture::new();
+    append(&transcript(&fx, "outside"), &[msg("m1", "2026-12-01T10:00:00Z", 10, 1)]);
+    let mut w = archived_watcher(&fx);
+    w.tick(secs(0));
+    let c = conn(&fx);
+    assert!(db::get_session(&c, "outside").unwrap().is_some());
+    assert_eq!(db::list_buckets(&c, "outside").unwrap()[0].requests, 1);
+}
+
+#[test]
 fn flush_now_writes_pending_buckets_and_acknowledges() {
     let fx = Fixture::new();
     fx.run_session(10, "sess-c", "busy");
