@@ -33,6 +33,7 @@
 //! menu-owned shortcut, and `Entry::Separator`. No other code changes.
 
 use crate::app::{Message, TabMessage, View};
+use crate::terminal::TerminalMessage;
 use iced::futures::stream::BoxStream;
 use iced::futures::StreamExt;
 
@@ -89,6 +90,17 @@ pub struct Menu {
 
 /// The app's menus, in menu-bar order (after the app and Edit menus, before Window).
 pub static MENUS: &[Menu] = &[
+    // Items send what the strip's + button and actions menu send, for the focused Pane.
+    // A message that does not apply (Split at four Panes, Unsplit with one, no Terminal) is a no-op.
+    Menu {
+        title: "Terminal",
+        entries: &[
+            Entry::item("New Terminal", || Message::Terminal(TerminalMessage::New)),
+            Entry::item("Split", || Message::Terminal(TerminalMessage::Split)),
+            Entry::item("Unsplit", || Message::Terminal(TerminalMessage::Unsplit)),
+            Entry::item("Close Pane", || Message::Terminal(TerminalMessage::CloseFocusedPane)),
+        ],
+    },
     // Every shortcut here is keys.rs's (Cmd+], Cmd+[, Cmd+P, Cmd+K, Shift+I), so no item owns a key.
     Menu {
         title: "Go",
@@ -351,6 +363,15 @@ mod tests {
         assert!(matches!(click("Go", "Previous Tab"), Message::Tab(TabMessage::Cycle(-1))));
         assert!(matches!(click("Go", "Next Needs-you Terminal"), Message::GoToNextNeedsYouTerminal));
         assert!(matches!(click("Go", "Command Palette\u{2026}"), Message::OpenCommandPalette));
+    }
+
+    #[test]
+    fn terminal_menu_items_send_the_strips_messages() {
+        use crate::terminal::TerminalMessage as T;
+        assert!(matches!(click("Terminal", "New Terminal"), Message::Terminal(T::New)));
+        assert!(matches!(click("Terminal", "Split"), Message::Terminal(T::Split)));
+        assert!(matches!(click("Terminal", "Unsplit"), Message::Terminal(T::Unsplit)));
+        assert!(matches!(click("Terminal", "Close Pane"), Message::Terminal(T::CloseFocusedPane)));
     }
 
     #[test]

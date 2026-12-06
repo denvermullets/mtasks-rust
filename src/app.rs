@@ -6049,6 +6049,12 @@ impl App {
             }
 
             Message::Tab(m) => return self.update_tab(m),
+            Message::Terminal(crate::terminal::TerminalMessage::CloseFocusedPane) => {
+                let scope = self.panel_scope();
+                if let Some(m) = self.terminals.close_focused_pane_message(scope.as_ref()) {
+                    return self.update(Message::Terminal(m));
+                }
+            }
             Message::Terminal(crate::terminal::TerminalMessage::Close(id))
                 if self.terminals.close_needs_confirm(id) =>
             {
