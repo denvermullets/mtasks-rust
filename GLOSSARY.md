@@ -134,7 +134,7 @@ An interactive shell session that runs on a Host. Its contents never reach the s
 _Avoid_: Console, shell, agent session
 
 **Host**:
-The Mac whose Terminals run on it, whether or not the desktop app is open. Other devices reach its Terminals only by connecting to it directly, never through the server.
+The Mac whose Terminals run on it. Once the user allows it, its Terminals keep running in the background while the desktop app is closed; otherwise they stop when the app quits. Other devices reach its Terminals only by connecting to it directly, never through the server.
 _Avoid_: Server (that's the JAIT Rails app), daemon, machine
 
 **Open**:
@@ -142,7 +142,7 @@ The state of a Terminal whose shell is still alive, even if it's sitting at a pr
 _Avoid_: Running, active
 
 **Busy**:
-The state of an open Terminal with a program other than the shell in the foreground. Closing a busy Terminal asks first; quitting the app doesn't, since its Terminals keep running on the Host.
+The state of an open Terminal with a program other than the shell in the foreground. Closing a busy Terminal asks first. Quitting the app asks only when the user hasn't allowed Terminals to run in the background; otherwise they keep running on the Host.
 _Avoid_: Running, active
 
 **Working**:
