@@ -1079,6 +1079,8 @@ impl TerminalState {
                     }
                     Route::ToggleSidebar => return Task::done(Message::ToggleSidebar),
                     Route::NextNeedsYou => return Task::done(Message::GoToNextNeedsYouTerminal),
+                    Route::ToggleClaudePanel => return self.update(TerminalMessage::ToggleClaudePanel, scope),
+                    Route::OpenSessionArchive => return Task::done(Message::OpenSessionArchive),
                     Route::Send(key) => {
                         if let Some(id) = self.focused_terminal() {
                             self.terminals.send_key(id, key);
