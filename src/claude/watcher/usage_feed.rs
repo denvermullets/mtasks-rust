@@ -60,6 +60,15 @@ impl UsageFeed {
         Some(state)
     }
 
+    /// The model's context window as the status line last reported it.
+    pub fn context_window_size(&self) -> Option<u64> {
+        match &self.content {
+            Some(FileContent::NoPlan { context_window_size })
+            | Some(FileContent::Windows { context_window_size, .. }) => *context_window_size,
+            None => None,
+        }
+    }
+
     /// Reads the Usage file only when its stamp changed.
     fn refresh_file(&mut self, config: &WatcherConfig) {
         let path = usage_file_path(&config.app_data);

@@ -2,6 +2,7 @@
 //! into rows, its Subagents are discovered and followed, only for as long as
 //! something shows it (dropping the `OpenSession` drops the rows).
 
+use super::gauges::GaugeState;
 use super::tail::{stamp, FileTail, NewLines, Stamp};
 use super::Event;
 use crate::claude::transcript::rows::{Delta, Row, RowBuilder};
@@ -102,6 +103,7 @@ pub(super) struct OpenSession {
     subs: BTreeMap<String, SubFile>,
     subs_stamp: Option<Stamp>,
     views: BTreeMap<String, SubView>,
+    gauges: GaugeState,
 }
 
 impl OpenSession {
@@ -116,6 +118,7 @@ impl OpenSession {
             subs: BTreeMap::new(),
             subs_stamp: None,
             views: BTreeMap::new(),
+            gauges: GaugeState::default(),
         }
     }
 
@@ -129,6 +132,7 @@ impl OpenSession {
         &mut self,
         path: Option<PathBuf>,
         shown_subs: &BTreeSet<String>,
+        window_size: Option<u64>,
         tap: &mut dyn FnMut(&NewLines),
     ) -> (Vec<Event>, bool) {
         let mut events = Vec::new();
@@ -138,6 +142,7 @@ impl OpenSession {
         }
         let mut delta = Delta::default();
         let mut restarted = false;
+        let mut usage_seen = false;
         if let Some(polled) = self.main.as_mut().and_then(FileTail::poll) {
             more |= polled.more;
             tap(&NewLines {
@@ -153,7 +158,9 @@ impl OpenSession {
                 self.tally = SessionTally::default();
                 self.subs.clear();
                 self.subs_stamp = None;
+                self.gauges = GaugeState::default();
             }
+            usage_seen = self.gauges.ingest(&polled.fed);
             self.tally.ingest(&polled.fed);
             delta = self.builder.feed(&polled.fed.lines);
         }
@@ -177,6 +184,11 @@ impl OpenSession {
                 session_id: self.session_id.clone(),
                 changes,
             }));
+        }
+        if usage_seen {
+            if let Some(g) = self.gauges.changed(&self.session_id, window_size) {
+                events.push(Event::GaugesChanged(g));
+            }
         }
         more |= self.poll_views(shown_subs, &mut events);
         (events, more)

@@ -10,6 +10,7 @@
 //! Terminal. `*.key` files and `lsof` are never touched.
 
 mod cadence;
+mod gauges;
 mod open;
 mod probe;
 mod runner;
@@ -26,6 +27,7 @@ mod tests;
 pub use probe::{ProcessProbe, SystemProbe};
 pub use runner::{stream, CommandSender, Output};
 pub use crate::claude::usage::reading::UsageState;
+pub use gauges::Gauges;
 pub use open::{SubagentChange, SubagentInfo, SubagentRef, SubagentsChanged, TranscriptRows};
 pub use session::Status;
 pub use tail::NewLines;
@@ -124,6 +126,9 @@ pub enum Event {
     TranscriptRows(TranscriptRows),
     /// A Subagent of a session on screen started or finished.
     SubagentsChanged(SubagentsChanged),
+    /// Context, Cache hit and estimated cost of a session on screen changed.
+    /// Only sent when a figure differs from the last one sent.
+    GaugesChanged(Gauges),
 }
 
 /// What the app tells the watcher.
@@ -280,13 +285,14 @@ impl Watcher {
             // Out of the map while it reads, so the tap may borrow `self`.
             let Some(mut session) = self.open.remove(&id) else { continue };
             let path = self.transcript_for(&id);
+            let window_size = self.usage.context_window_size();
             let shown: std::collections::BTreeSet<String> = self
                 .shown_subs
                 .iter()
                 .filter(|r| r.session_id == id)
                 .map(|r| r.agent_id.clone())
                 .collect();
-            let (mut got, more) = session.poll(path, &shown, &mut |lines| self.on_new_lines(lines));
+            let (mut got, more) = session.poll(path, &shown, window_size, &mut |lines| self.on_new_lines(lines));
             session.next_read = if more { now } else { now + self.screen.transcript_interval(&id) };
             events.append(&mut got);
             self.open.insert(id, session);
