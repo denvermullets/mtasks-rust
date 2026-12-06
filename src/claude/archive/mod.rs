@@ -19,6 +19,8 @@ mod source;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_backfill;
+#[cfg(test)]
 mod tests_end;
 #[cfg(test)]
 mod tests_scan;
@@ -53,6 +55,8 @@ pub const FLUSH_EVERY: Duration = Duration::from_secs(5 * 60);
 pub const SLICE: u64 = 8 * 1024 * 1024;
 /// How far back from a cursor a restarted import re-reads to re-learn which
 /// `message.id`s it has seen (a response can straddle two flushes).
+/// The least read from a file at a time, however small a chunk's budget.
+const MIN_SLICE: u64 = 64 * 1024;
 const SEED_TAIL: u64 = 64 * 1024;
 /// While a session has no first prompt yet, lines of the first part of its
 /// file are parsed even without usage, to find it.
@@ -60,7 +64,19 @@ const PROMPT_SEARCH: u64 = 1024 * 1024;
 /// How often `projects/` is scanned for files changed outside the watcher's
 /// live sessions (and at launch).
 pub const SCAN_EVERY: Duration = Duration::from_secs(5 * 60);
+/// Backfill reads about this many bytes per chunk...
+pub const BACKFILL_CHUNK: u64 = 16 * 1024 * 1024;
+/// ...then yields this long, so it never holds a core.
+pub const BACKFILL_GAP: Duration = Duration::from_millis(400);
 const NEVER: Duration = Duration::MAX;
+
+/// How far the launch backfill has got, in files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackfillProgress {
+    pub done: usize,
+    pub total: usize,
+}
+
 
 /// Where a file got to, mirrored from its stored cursor.
 #[derive(Debug, Clone, Default)]
@@ -146,6 +162,13 @@ pub struct Importer {
     scan_due: Duration,
     /// Files a scan found changed, not yet imported (newest first).
     queue: VecDeque<PathBuf>,
+    /// When the next chunk of the queue may run.
+    queue_due: Duration,
+    /// The launch scan's progress (`None` once finished, or for later scans).
+    backfill: Option<BackfillProgress>,
+    /// Whether the launch scan has run (only it reports progress).
+    launch_scanned: bool,
+    chunk: u64,
     stats: Stats,
 }
 
@@ -154,6 +177,8 @@ pub struct Importer {
 pub struct Stats {
     /// Transcript files opened for reading.
     pub files_opened: u64,
+    /// Bytes read from transcript files.
+    pub bytes_read: u64,
     /// Database transactions that committed.
     pub writes: u64,
 }
@@ -174,6 +199,10 @@ impl Importer {
             flush_due: None,
             scan_due: Duration::ZERO,
             queue: VecDeque::new(),
+            queue_due: Duration::ZERO,
+            backfill: None,
+            launch_scanned: false,
+            chunk: BACKFILL_CHUNK,
             stats: Stats::default(),
         }
     }
@@ -187,6 +216,13 @@ impl Importer {
             self.read_due = now;
         }
         self.live = next;
+    }
+
+    /// Reads at most about `bytes` of the backlog per chunk (tests use small ones).
+    #[cfg(test)]
+    pub(crate) fn with_chunk(mut self, bytes: u64) -> Self {
+        self.chunk = bytes;
+        self
     }
 
     pub fn stats(&self) -> Stats {
@@ -203,13 +239,13 @@ impl Importer {
         if !self.pending.is_empty() {
             due = due.min(self.flush_due.unwrap_or(Duration::ZERO));
         }
-        due = due.min(if self.queue.is_empty() { self.scan_due } else { Duration::ZERO });
+        due = due.min(if self.queue.is_empty() { self.scan_due } else { self.queue_due });
         due
     }
 
     /// Does whatever is due at `now`: reads live sessions' new bytes, and
     /// writes the pending buckets when a flush is due.
-    pub fn tick(&mut self, now: Duration) {
+    pub fn tick(&mut self, now: Duration) -> Vec<BackfillProgress> {
         if self.flush_due.is_none() {
             self.flush_due = Some(now + FLUSH_EVERY);
         }
@@ -217,15 +253,39 @@ impl Importer {
             self.read_live();
             self.read_due = now + LIVE_READ;
         }
+        let mut events = Vec::new();
         if now >= self.scan_due {
             self.scan();
             self.scan_due = now + SCAN_EVERY;
+            if !self.launch_scanned {
+                self.launch_scanned = true;
+                if !self.queue.is_empty() {
+                    let total = self.queue.len();
+                    self.backfill = Some(BackfillProgress { done: 0, total });
+                    events.push(BackfillProgress { done: 0, total });
+                }
+            }
         }
-        self.import_queue(u64::MAX);
+        if !self.queue.is_empty() && now >= self.queue_due {
+            let before = self.queue.len();
+            self.import_queue(self.chunk);
+            self.queue_due = now + BACKFILL_GAP;
+            if let Some(p) = &mut self.backfill {
+                // A file still in progress stays at the front of the queue.
+                p.done = p.total.saturating_sub(self.queue.len());
+                if self.queue.len() != before || self.queue.is_empty() {
+                    events.push(*p);
+                }
+                if self.queue.is_empty() {
+                    self.backfill = None;
+                }
+            }
+        }
         if self.flush_due.is_some_and(|due| now >= due) {
             self.flush_pending();
             self.flush_due = Some(now + FLUSH_EVERY);
         }
+        events
     }
 
     /// Reads every live session's transcript (and Subagents') to its end into
@@ -278,14 +338,14 @@ impl Importer {
     /// Imports queued files, one transaction per file (slice), until about
     /// `budget` bytes have been read.
     fn import_queue(&mut self, budget: u64) {
-        let mut left = budget;
-        while left > 0 {
+        let start_bytes = self.stats.bytes_read;
+        while self.stats.bytes_read - start_bytes < budget {
+            let left = budget - (self.stats.bytes_read - start_bytes);
             let Some(path) = self.queue.pop_front() else { break };
             let live_ids: Vec<String> = self.live.iter().map(|l| l.0.clone()).collect();
             let before = self.files.get(&path).cloned();
             let mut local = Pending::default();
-            let step = self.import_file(&path, &mut local, SLICE.min(left), &live_ids);
-            left = left.saturating_sub(SLICE);
+            let step = self.import_file(&path, &mut local, left, &live_ids);
             if step == Step::Failed {
                 self.queue.push_front(path);
                 break;
@@ -433,10 +493,11 @@ impl Importer {
         }
         let start = state.offset;
         let remaining = len.saturating_sub(start);
-        let mut want = budget.min(remaining).max(1);
+        let mut want = budget.clamp(MIN_SLICE, SLICE).min(remaining).max(1);
         let buf = loop {
             self.stats.files_opened += 1;
             let Ok(buf) = source::read_range(path, start, want) else { return Step::Skipped };
+            self.stats.bytes_read += buf.len() as u64;
             if complete_len(&buf) > 0 || buf.len() as u64 >= remaining || want >= remaining {
                 break buf;
             }

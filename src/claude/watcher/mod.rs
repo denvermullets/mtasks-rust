@@ -33,6 +33,7 @@ pub use session::Status;
 pub use tail::NewLines;
 pub use terminals::{SessionClass, TabRef, TerminalFg, TerminalPlace, TerminalRef};
 
+pub use crate::claude::archive::BackfillProgress;
 use crate::claude::archive::{Importer, Opener};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -115,6 +116,9 @@ pub enum SessionChange {
 /// What the watcher tells the app.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// The Session archive's first backfill got further (files done / total).
+    /// Sent when a chunk finishes a file, never while idle.
+    BackfillProgress(BackfillProgress),
     /// The account's Usage changed (or was read for the first time).
     UsageChanged(UsageState),
     /// Live sessions changed: what changed, and the full list now (by pid).
@@ -313,7 +317,7 @@ impl Watcher {
         // After the sessions and the on-screen tails: the archive never
         // delays a live-session event.
         if let Some(archive) = &mut self.archive {
-            archive.tick(now);
+            events.extend(archive.tick(now).into_iter().map(Event::BackfillProgress));
         }
         events
     }

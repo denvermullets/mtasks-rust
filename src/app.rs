@@ -1410,6 +1410,8 @@ pub struct App {
     /// The account's Usage as the watcher last read it.
     claude_usage: crate::claude::watcher::UsageState,
     /// Set at Clean quit: the watcher marks it when the Session archive is written.
+    /// The Session archive's first backfill while it runs (files done / total).
+    claude_backfill: Option<crate::claude::watcher::BackfillProgress>,
     claude_flush_ack: Option<crate::claude::watcher::FlushAck>,
     /// Where the app runs from; `Disabled` in dev builds (no `.app`).
     install: crate::updater::install::InstallContext,
@@ -4576,6 +4578,7 @@ impl App {
             claude_watcher: None,
             claude_live: Vec::new(),
             claude_usage: crate::claude::watcher::UsageState::NotSetUp,
+            claude_backfill: None,
             claude_flush_ack: None,
             install,
             update_edge: std::sync::Arc::new(crate::updater::edge::HttpEdge::from_env()),

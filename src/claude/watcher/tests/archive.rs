@@ -1,6 +1,7 @@
 //! The Session archive through the watcher: a fixture Claude home, a test DB.
 
 use super::*;
+use crate::claude::archive;
 use crate::claude::archive::fixture::{append, count, msg, opener_in, sub_msg};
 use crate::db::claude_archive as db;
 
@@ -66,6 +67,34 @@ fn a_transcript_with_no_pid_file_is_imported_by_the_first_scan() {
     let c = conn(&fx);
     assert!(db::get_session(&c, "outside").unwrap().is_some());
     assert_eq!(db::list_buckets(&c, "outside").unwrap()[0].requests, 1);
+}
+
+#[test]
+fn live_session_events_come_in_the_same_tick_as_backfill_and_are_not_held_back() {
+    let fx = Fixture::new();
+    for i in 0..30 {
+        append(&transcript(&fx, &format!("old-{i}")), &[msg("m1", "2026-11-01T10:00:00Z", 1, 1)]);
+    }
+    fx.run_session(10, "sess-live", "busy");
+    let mut w = archived_watcher(&fx);
+    let events = w.tick(secs(0));
+    let started = events.iter().position(|e| matches!(e, Event::SessionsChanged { .. }));
+    let progress = events.iter().position(|e| matches!(e, Event::BackfillProgress(_)));
+    assert!(started.is_some() && progress.is_some(), "{events:?}");
+    assert!(started < progress, "the live session is reported first");
+    // Progress ends at done == total (small files: in the first chunk).
+    let mut last = events.iter().rev().find_map(|e| match e {
+        Event::BackfillProgress(p) => Some(*p),
+        _ => None,
+    });
+    for n in 1..40 {
+        for e in w.tick(secs(0) + n * archive::BACKFILL_GAP) {
+            if let Event::BackfillProgress(p) = e {
+                last = Some(p);
+            }
+        }
+    }
+    assert_eq!(last.map(|p| (p.done, p.total)), Some((30, 30)));
 }
 
 #[test]
