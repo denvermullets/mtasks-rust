@@ -359,6 +359,22 @@ mod tests {
     }
 
     #[test]
+    fn an_ended_session_keeps_its_card_frozen_with_the_end_time() {
+        let a = tab(1);
+        let terms = [fg(a, 1, Some(10), true)];
+        let mut p = ClaudePanes::default();
+        p.sync(&terms, &[session("s1", 10, Some((a, 1)))], 1_000);
+        p.sync(&terms, &[], 2_000);
+        let card = p.card("s1").expect("kept after it ended");
+        assert!(card.is_frozen());
+        assert_eq!(card.ended_at_ms, Some(2_000));
+        assert!(card.status_text(9_000).starts_with("Ended"));
+        // Time passing doesn't move the end time.
+        p.sync(&terms, &[], 9_000);
+        assert_eq!(p.card("s1").and_then(|c| c.ended_at_ms), Some(2_000));
+    }
+
+    #[test]
     fn sync_reports_no_change_when_nothing_changed() {
         let a = tab(1);
         let live = [session("s1", 10, Some((a, 1)))];

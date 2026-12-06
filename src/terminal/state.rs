@@ -1480,7 +1480,18 @@ impl TerminalState {
             },
             ClaudePane::Pinned(id) => match feed.panes.card(id) {
                 Some(card) => (true, Subject::Session(header(card))),
-                None => (true, Subject::NoSession),
+                // Not seen since the app started (restored pin of a session
+                // that has ended): still shown, as ended, never unpinned.
+                None => (
+                    true,
+                    Subject::Session(SessionHeader {
+                        session_id: id.clone(),
+                        title: id.chars().take(8).collect(),
+                        status: crate::claude::pane::ended_text(None),
+                        frozen: true,
+                        last_from: None,
+                    }),
+                ),
             },
         };
         ClaudePaneView { slot, pinned, subject }
