@@ -204,19 +204,26 @@ impl PanelState {
         let groups = std::mem::take(&mut self.groups);
         for mut g in groups {
             let focused = g.focused_terminal();
+            // A Claude pane can't be found again by id: follow its position.
+            let mut claude_focus = g.focused;
+            let claude_focused = g.tree.contents().get(g.focused).is_some_and(PaneContent::is_claude);
             while let Some(at) = g.tree.contents().iter().position(|p| match p {
                 PaneContent::Empty => true,
                 PaneContent::Terminal(id) => !keep(*id) || seen.contains(id),
                 PaneContent::Claude(_) => false,
             }) {
-                g.tree.remove_pane_at(at, 0);
+                claude_focus = g.tree.remove_pane_at(at, claude_focus);
             }
             // A split with no Terminal can't be reached from the strip.
             if g.tree.pane_count() < 2 || g.members().next().is_none() {
                 continue;
             }
             seen.extend(g.members());
-            g.focused = focused.and_then(|f| g.tree.position_of_terminal(f)).unwrap_or(0);
+            g.focused = if claude_focused {
+                claude_focus
+            } else {
+                focused.and_then(|f| g.tree.position_of_terminal(f)).unwrap_or(0)
+            };
             self.groups.push(g);
         }
     }
@@ -1147,6 +1154,35 @@ mod tests {
         assert_eq!(p.slots(), [Some(a), None, None, None]);
         assert!(p.groups.is_empty(), "b is alone, so nothing is parked for it");
         let _ = c;
+    }
+
+    #[test]
+    fn claude_panes_survive_storing_and_loading_in_the_tree_and_in_parked_groups() {
+        let (a, b, c) = ids();
+        let key = |id: TerminalId| Some(format!("key{}", id.0));
+        let id_of = |k: &str| k.strip_prefix("key")?.parse().ok().map(TerminalId);
+        let mut p = state("columns", [Some(a), Some(b), None, None]);
+        p.tree.set_pane(1, PaneContent::Claude(ClaudePane::Pinned("sess".into())));
+        p.show_claude(BODY, Dock::Bottom);
+        p.show(c);
+        // a's split (with the pinned pane) is parked; c shows alone.
+        p.tree.set_pane(0, PaneContent::Terminal(c));
+        let back = PanelState::from_stored(&p.to_stored(key), id_of);
+        assert_eq!(back.tree, p.tree);
+        assert_eq!(back.groups, p.groups);
+        assert_eq!(back.groups.len(), 1);
+        assert_eq!(
+            back.groups[0].tree.claude_panes().len() + back.tree.claude_panes().len(),
+            p.groups[0].tree.claude_panes().len() + p.tree.claude_panes().len()
+        );
+    }
+
+    #[test]
+    fn a_stored_panel_of_only_a_claude_pane_loads_with_its_pane() {
+        let id_of = |_: &str| None;
+        let showing = PanelState { tree: PaneTree { root: PaneNode::claude(ClaudePane::Following) }, ..PanelState::default() };
+        let back = PanelState::from_stored(&showing.to_stored(|_| None), id_of);
+        assert_eq!(back.tree.following_position(), Some(0));
     }
 
     #[test]

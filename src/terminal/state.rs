@@ -2852,6 +2852,22 @@ mod tests {
     }
 
     #[test]
+    fn a_claude_pane_stays_open_when_the_tabs_last_terminal_closes() {
+        let mut t = single_k1();
+        let k1 = t.roster.id_of_key("k1").unwrap();
+        let _ = t.update(TerminalMessage::ShowClaudePane, Some(&a()));
+        let _ = t.update(TerminalMessage::CloseConfirmed(k1), Some(&a()));
+        t.sync(Some(&a()));
+        assert!(t.owned_by(&a()).is_empty());
+        assert_eq!(t.panel.tree.following_position(), Some(0));
+        assert_eq!(t.panel.pane_count(), 1);
+        // And it is what gets stored for the Tab.
+        let stored = t.stored_panel();
+        let reloaded = PanelState::from_stored(&stored, |_| None);
+        assert_eq!(reloaded.tree.following_position(), Some(0));
+    }
+
+    #[test]
     fn closing_a_claude_pane_closes_only_the_pane() {
         let mut t = single_k1();
         let _ = t.update(TerminalMessage::ShowClaudePane, Some(&a()));
