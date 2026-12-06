@@ -2,7 +2,7 @@
 //! the events that explain cache misses. Fed deduped usage records (dedupe by `message.id`
 //! happens upstream in the transcript reader); Subagent (sidechain) records are ignored.
 
-use crate::claude::price::cost::{message_cost_parts, UsageRecord as CostRecord};
+use crate::claude::price::cost::{message_cost_parts, CostInput};
 use chrono::{DateTime, Duration, Utc};
 
 use crate::claude::figures::estimate::CompactionEvent;
@@ -44,7 +44,7 @@ impl CacheFigures {
         self.write_1h.tokens += u.cache_write_1h;
         self.input.tokens += u.input;
         self.output.tokens += u.output;
-        match message_cost_parts(&CostRecord::from(u)) {
+        match message_cost_parts(&CostInput::from(u)) {
             Some(p) => {
                 self.cache_read.usd += p.cache_read;
                 self.write_5m.usd += p.cache_write_5m;
@@ -227,7 +227,7 @@ mod tests {
     fn per_type_costs_sum_to_message_cost() {
         let u = rec("claude-haiku-5-5", 50_000, 1_000, 30_000, 30_000, 10_000); // > 100K: high tier
         let f = cache_figures(std::slice::from_ref(&u));
-        let whole = crate::claude::price::cost::message_cost(&CostRecord::from(&u)).usd().unwrap();
+        let whole = crate::claude::price::cost::message_cost(&CostInput::from(&u)).usd().unwrap();
         assert!(close(f.total_usd().unwrap(), whole));
     }
 
@@ -257,7 +257,7 @@ mod tests {
         let mut u = rec(OPUS, 1, 2, 3, 4, 5);
         u.speed = Some("fast".into());
         u.web_search_requests = 2;
-        let c = CostRecord::from(&u);
+        let c = CostInput::from(&u);
         assert_eq!(
             (c.input_tokens, c.output_tokens, c.cache_creation_input_tokens, c.cache_read_input_tokens),
             (1, 2, 7, 5)
@@ -265,7 +265,7 @@ mod tests {
         assert_eq!((c.cache_5m_tokens, c.cache_1h_tokens), (Some(3), Some(4)));
         assert_eq!((c.speed.as_deref(), c.web_search_requests), (Some("fast"), 2));
         u.cache_write_estimated = true;
-        let c = CostRecord::from(&u);
+        let c = CostInput::from(&u);
         assert_eq!((c.cache_5m_tokens, c.cache_1h_tokens), (None, None));
     }
 

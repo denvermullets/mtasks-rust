@@ -16,11 +16,11 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Timelike, Utc};
 use rusqlite::{params_from_iter, types::Value, Connection, Result};
 
-use crate::claude::price::cost::{message_cost, Cost, CostTotal, UsageRecord};
+use crate::claude::price::cost::{message_cost, Cost, CostTotal, CostInput};
 
 /// How a priced bucket becomes a [`Cost`]. Production code passes
 /// `&message_cost`; tests pass another to show history reprices.
-pub type Pricer<'a> = &'a dyn Fn(&UsageRecord) -> Cost;
+pub type Pricer<'a> = &'a dyn Fn(&CostInput) -> Cost;
 
 const TS: &str = "%Y-%m-%dT%H:%M:%SZ";
 
@@ -164,9 +164,9 @@ impl Row {
         (self.input + self.output + self.cache_write_5m + self.cache_write_1h + self.cache_read).max(0) as u64
     }
 
-    fn usage_record(&self) -> UsageRecord {
+    fn usage_record(&self) -> CostInput {
         let (w5, w1h) = (self.cache_write_5m.max(0) as u64, self.cache_write_1h.max(0) as u64);
-        UsageRecord {
+        CostInput {
             model: self.model.clone(),
             input_tokens: self.input.max(0) as u64,
             output_tokens: self.output.max(0) as u64,
@@ -916,7 +916,7 @@ mod tests {
         // Opus 5.5: $4 in + $20 out per MTok.
         assert!((t.usage.usd() - 24.0).abs() < 1e-9);
         // The same stored rows under a different price table: no migration.
-        let doubled = |u: &UsageRecord| match message_cost(u) {
+        let doubled = |u: &CostInput| match message_cost(u) {
             Cost::Priced { usd, estimate, aliased } => Cost::Priced { usd: usd * 2.0, estimate, aliased },
             other => other,
         };
