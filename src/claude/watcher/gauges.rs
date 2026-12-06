@@ -2,7 +2,7 @@
 //! kept up to date from the usage records of its main transcript only.
 //! Subagent usage never reaches these figures.
 
-use crate::claude::figures::cache::CacheFigures;
+use crate::claude::figures::cache::{cache_events, CacheEvent, CacheFigures};
 use crate::claude::figures::context::{context_window, figures_for, ContextFigures};
 use crate::claude::figures::estimate::{
     compaction_events, context_estimate, CompactionEvent, ContextEstimate, PrefixChars,
@@ -38,6 +38,8 @@ pub struct GaugeDetail {
     pub estimate: Option<ContextEstimate>,
     /// Compactions in file order.
     pub compactions: Vec<CompactionEvent>,
+    /// Cache misses (rewrite after idle, drop after compaction).
+    pub cache_events: Vec<CacheEvent>,
 }
 
 #[derive(Default)]
@@ -46,8 +48,9 @@ pub(super) struct GaugeState {
     cost: CostTotal,
     /// Model and context total of the last main-thread response.
     last: Option<(String, u64)>,
-    /// First and last main-thread responses: all `context_estimate` reads.
-    first_last: Vec<UsageRecord>,
+    /// Deduped main-thread responses in file order (the estimate and the
+    /// cache events read them; a few hundred bytes each).
+    main: Vec<UsageRecord>,
     chars: PrefixChars,
     meta: SessionMeta,
     emitted: Option<Gauges>,
@@ -64,8 +67,7 @@ impl GaugeState {
             self.cache.add(u);
             self.cost.add(message_cost(&CostRecord::from(u)));
             self.last = Some((u.model.clone(), u.context_total()));
-            self.first_last.truncate(1);
-            self.first_last.push(u.clone());
+            self.main.push(u.clone());
         }
         any
     }
@@ -73,6 +75,7 @@ impl GaugeState {
     /// The figures if they differ from what was last reported.
     pub fn changed(&mut self, session_id: &str, window_size: Option<u64>) -> Option<Gauges> {
         let (model, used) = self.last.as_ref()?;
+        let compactions = compaction_events(&self.meta);
         let gauges = Gauges {
             session_id: session_id.to_string(),
             context: Some(figures_for(*used, context_window(model, window_size, None))),
@@ -81,8 +84,9 @@ impl GaugeState {
             cost_estimate: self.cost.estimate,
             unpriced_turns: self.cost.unpriced_turns,
             detail: GaugeDetail {
-                estimate: context_estimate(&self.first_last, &self.chars),
-                compactions: compaction_events(&self.meta),
+                estimate: context_estimate(&self.main, &self.chars),
+                cache_events: cache_events(&self.main, &compactions),
+                compactions,
             },
         };
         if self.emitted.as_ref() == Some(&gauges) {

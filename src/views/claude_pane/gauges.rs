@@ -40,7 +40,8 @@ pub fn view<'a>(h: &SessionHeader) -> Element<'a, Message> {
 fn detail<'a>(kind: GaugeKind, panel: &GaugePanel) -> Element<'a, Message> {
     match (kind, panel.figures.as_ref()) {
         (GaugeKind::Context, Some(g)) => context_detail(g),
-        (GaugeKind::Context, None) => text("No response yet").size(12).color(t::text_muted()).into(),
+        (GaugeKind::Cache, Some(g)) => cache_detail(g),
+        (GaugeKind::Context | GaugeKind::Cache, None) => text("No response yet").size(12).color(t::text_muted()).into(),
         _ => Space::new().width(Length::Fill).height(0).into(),
     }
 }
@@ -87,6 +88,70 @@ fn context_detail<'a>(g: &Gauges) -> Element<'a, Message> {
         col = col.push(kv(compaction_when(c.time), compaction_tokens(c.before, c.after), false));
     }
     col.into()
+}
+
+/// The five per-type totals with their estimated cost, then cache misses.
+fn cache_detail<'a>(g: &Gauges) -> Element<'a, Message> {
+    let c = &g.cache;
+    let mut col = column![].spacing(3);
+    for (label, total) in [
+        ("Cache read", c.cache_read),
+        ("Cache write 5m", c.write_5m),
+        ("Cache write 1h", c.write_1h),
+        ("Input", c.input),
+        ("Output", c.output),
+    ] {
+        col = col.push(type_row(label, total.tokens, c.cost_of(total)));
+    }
+    col = col.push(section_label("Events"));
+    if g.detail.cache_events.is_empty() {
+        col = col.push(text("No cache misses").size(12).color(t::text_muted()));
+    }
+    for e in g.detail.cache_events.iter().rev() {
+        col = col.push(
+            row![
+                container(text(cache_event_text(e)).size(12).color(t::text_primary())).width(Length::Fill),
+                text(event_time(e.time)).size(10).color(t::text_faint()),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+    }
+    col.into()
+}
+
+/// One token-type row: tokens, then "~$0.05" or "unavailable".
+fn type_row<'a>(label: &'static str, tokens: u64, usd: Option<f64>) -> Element<'a, Message> {
+    row![
+        container(text(label).size(12).color(t::text_secondary())).width(Length::Fill),
+        text(tokens_text(tokens)).size(12).font(fonts::code()).color(t::text_primary()),
+        container(text(usd_or_unavailable(usd)).size(11).color(t::text_muted())).width(Length::Fixed(96.0)).align_x(Alignment::End),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+pub fn usd_or_unavailable(usd: Option<f64>) -> String {
+    usd.map_or_else(|| "unavailable".to_string(), usd_text)
+}
+
+/// "Rewritten after 6m idle \u{b7} 118k" / "Dropped by compaction \u{b7} 96k".
+pub fn cache_event_text(e: &crate::claude::figures::cache::CacheEvent) -> String {
+    use crate::claude::figures::cache::CacheEventKind;
+    let tokens = tokens_text(e.tokens);
+    match e.kind {
+        CacheEventKind::RewriteAfterIdle { gap, .. } => {
+            let mins = gap.num_minutes();
+            let idle = if mins >= 60 { format!("{}h {}m", mins / 60, mins % 60) } else { format!("{mins}m") };
+            format!("Rewritten after {idle} idle \u{b7} {tokens}")
+        }
+        CacheEventKind::DropAfterCompaction => format!("Dropped by compaction \u{b7} {tokens}"),
+    }
+}
+
+fn event_time(time: Option<chrono::DateTime<chrono::Utc>>) -> String {
+    time.map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default()
 }
 
 fn compaction_when(time: Option<chrono::DateTime<chrono::Utc>>) -> String {
@@ -266,6 +331,21 @@ mod tests {
         assert_eq!(tokens_text(128_400), "128.4k");
         assert_eq!(tokens_text(4_100_000), "4.10M");
         assert_eq!(compaction_tokens(Some(171_200), None), "171.2k \u{2192} ?");
+    }
+
+    #[test]
+    fn cache_events_read_in_words() {
+        use crate::claude::figures::cache::{CacheEvent, CacheEventKind, TTL_5M};
+        let idle = CacheEvent {
+            kind: CacheEventKind::RewriteAfterIdle { gap: chrono::Duration::minutes(6), ttl: TTL_5M },
+            time: None,
+            tokens: 118_000,
+        };
+        assert_eq!(cache_event_text(&idle), "Rewritten after 6m idle \u{b7} 118.0k");
+        let drop = CacheEvent { kind: CacheEventKind::DropAfterCompaction, time: None, tokens: 96_000 };
+        assert_eq!(cache_event_text(&drop), "Dropped by compaction \u{b7} 96.0k");
+        assert_eq!(usd_or_unavailable(None), "unavailable");
+        assert_eq!(usd_or_unavailable(Some(0.054)), "~$0.05");
     }
 
     #[test]

@@ -118,3 +118,18 @@ fn the_detail_carries_the_estimate_and_compactions() {
     assert_eq!(g.detail.compactions.len(), 1);
     assert_eq!((g.detail.compactions[0].before, g.detail.compactions[0].after), (Some(9000), Some(1500)));
 }
+
+#[test]
+fn a_big_write_after_a_long_idle_is_a_cache_event() {
+    let fx = Fixture::new();
+    fx.run_session(11, "sess-a", "idle");
+    let file = fx.transcript("sess-a");
+    fx.append(&file, &(assistant("m1", "2026-12-01T10:00:02Z", 100, 50, 1000, 3000) + "\n"));
+    fx.append(&file, &(assistant("m2", "2026-12-01T10:30:00Z", 10, 20, 20_000, 0) + "\n"));
+    let mut w = fx.watcher();
+    fx.show(&mut w, &["sess-a"], at(0));
+    let events = w.tick(at(0));
+    let g = gauges(&events)[0].clone();
+    assert_eq!(g.detail.cache_events.len(), 1);
+    assert_eq!(g.detail.cache_events[0].tokens, 20_000);
+}
