@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 use chrono::{DateTime, FixedOffset, Local, TimeZone, Utc};
 use crate::claude::usage::reading::{Reading, UsageState, Window};
 use iced::advanced::svg::Handle;
-use iced::widget::{container, row, svg, tooltip};
+use iced::widget::{button, container, row, svg, tooltip};
 use crate::views::text;
 use iced::{Alignment, Border, Color, Element, Length, Theme};
 
@@ -128,6 +128,16 @@ fn usage_line(plan: Option<&str>, reading: &Reading, now_ms: i64, off: FixedOffs
     UsageLine { plan: plan.map(str::to_string), windows }
 }
 
+/// The line when there are no numbers to show.
+fn empty_text(usage: &UsageState) -> Option<&'static str> {
+    match usage {
+        UsageState::NotSetUp => Some("Claude Usage isn't set up"),
+        UsageState::Waiting => Some("Usage appears after Claude's next reply"),
+        UsageState::NoPlan => Some("No plan usage"),
+        UsageState::Reading { .. } => None,
+    }
+}
+
 fn usage_view<'a>(usage: &UsageState, now_ms: i64, off: FixedOffset) -> Element<'a, Message> {
     let sep = || text("\u{2502}").size(TEXT_SIZE).color(t::text_faint());
     let mut line = row![].spacing(8).align_y(Alignment::Center);
@@ -154,7 +164,24 @@ fn usage_view<'a>(usage: &UsageState, now_ms: i64, off: FixedOffset) -> Element<
                 );
             }
         }
-        _ => {}
+        _ => {
+            if let Some(msg) = empty_text(usage) {
+                line = line.push(text(msg).size(TEXT_SIZE).color(t::text_muted()));
+            }
+            if matches!(usage, UsageState::NotSetUp) {
+                line = line.push(
+                    button(text("Set up Usage").size(TEXT_SIZE))
+                        .on_press(Message::SettingsUsageSetUp)
+                        .padding([2, 8])
+                        .style(|_th: &Theme, s| button::Style {
+                            background: Some(iced::Background::Color(t::accent_fill(s))),
+                            text_color: t::on_accent(s),
+                            border: Border { radius: 4.0.into(), ..Default::default() },
+                            ..Default::default()
+                        }),
+                );
+            }
+        }
     }
     container(line).width(Length::Fill).into()
 }
@@ -325,6 +352,13 @@ mod tests {
 
     fn win(pct: f64, resets_at: i64) -> Window {
         Window { used_percentage: pct, resets_at: Some(resets_at) }
+    }
+
+    #[test]
+    fn each_empty_state_has_its_line() {
+        assert_eq!(empty_text(&UsageState::NotSetUp), Some("Claude Usage isn't set up"));
+        assert_eq!(empty_text(&UsageState::Waiting), Some("Usage appears after Claude's next reply"));
+        assert_eq!(empty_text(&UsageState::NoPlan), Some("No plan usage"));
     }
 
     #[test]
