@@ -749,13 +749,6 @@ pub fn footer<'a>(has_team: bool, settings_dot: bool) -> Element<'a, Message> {
                     .width(Length::Fill)
                     .style(plain_row_style),
             )
-            .push(
-                button(text("Session archive").size(13).color(t::text_secondary()))
-                    .on_press(Message::OpenSessionArchive)
-                    .padding([6, 14])
-                    .width(Length::Fill)
-                    .style(plain_row_style),
-            )
             .push(settings_row(settings_dot)),
     )
     .padding([6.0, ROW_INSET])

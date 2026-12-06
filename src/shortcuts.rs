@@ -95,6 +95,7 @@ pub const GROUPS: &[Group] = &[
             s("\u{2318}J", "Focus the Terminal panel, or give the keyboard back"),
             s("\u{2318}\u{21e7}J", "Hide the Terminal panel"),
             s("\u{2318}P", "Go to the next Terminal that Needs you"),
+            s("\u{2318}\u{21e7}U", "Open the Session archive"),
         ],
     },
 ];
@@ -111,6 +112,7 @@ mod tests {
     fn lists_cmd_p_for_the_next_terminal_that_needs_you_and_the_project_properties_key() {
         assert!(has("\u{2318}P", "next Terminal that Needs you"));
         assert!(has("/", "properties"));
+        assert!(has("\u{2318}\u{21e7}U", "Session archive"));
     }
 
     #[test]

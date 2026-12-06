@@ -41,6 +41,7 @@ pub fn handle_key_press(
             "f" | "F" if modifiers.command() => Some(Message::FocusSearch),
             "k" if modifiers.command() => Some(Message::OpenCommandPalette),
             "p" | "P" if modifiers.command() && !modifiers.shift() => Some(Message::GoToNextNeedsYouTerminal),
+            "u" | "U" if modifiers.command() && modifiers.shift() => Some(Message::OpenSessionArchive),
             "w" if modifiers.command() => Some(Message::Tab(TabMessage::CloseActive)),
             "t" if modifiers.command() && !modifiers.shift() => Some(Message::Tab(TabMessage::New)),
             "t" | "T" if modifiers.command() && modifiers.shift() => {
@@ -303,6 +304,27 @@ mod tests {
         assert!(!matches!(
             handle_key_press(Key::Character("P".into()), Modifiers::COMMAND | Modifiers::SHIFT, false, false, true),
             Some(Message::GoToNextNeedsYouTerminal)
+        ));
+    }
+
+    #[test]
+    fn cmd_shift_u_opens_the_session_archive() {
+        let u = || Key::Character("U".into());
+        let mods = Modifiers::COMMAND | Modifiers::SHIFT;
+        assert!(matches!(
+            handle_key_press(u(), mods, false, false, true),
+            Some(Message::OpenSessionArchive)
+        ));
+        assert!(matches!(
+            handle_key_press(Key::Character("u".into()), mods, false, false, false),
+            Some(Message::OpenSessionArchive)
+        ));
+        // Not while a modal or the palette is open; Cmd+U alone is something else.
+        assert!(handle_key_press(u(), mods, true, false, true).is_none());
+        assert!(handle_key_press(u(), mods, true, true, true).is_none());
+        assert!(!matches!(
+            handle_key_press(Key::Character("u".into()), Modifiers::COMMAND, false, false, true),
+            Some(Message::OpenSessionArchive)
         ));
     }
 

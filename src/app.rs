@@ -4921,6 +4921,8 @@ impl App {
             close_requests,
             // Cmd+Q, Dock Quit and AppleScript quit (see `quit.rs`).
             Subscription::run(crate::quit::terminate_requests).map(|_| Message::QuitRequested),
+            // Native menu item clicks (see `menu_bar.rs`).
+            Subscription::run(crate::menu_bar::clicks),
             opens,
             resizes,
             self.terminals.subscription(modal_open),
@@ -6043,6 +6045,12 @@ impl App {
             }
 
             Message::Tab(m) => return self.update_tab(m),
+            Message::Terminal(crate::terminal::TerminalMessage::CloseFocusedPane) => {
+                let scope = self.panel_scope();
+                if let Some(m) = self.terminals.close_focused_pane_message(scope.as_ref()) {
+                    return self.update(Message::Terminal(m));
+                }
+            }
             Message::Terminal(crate::terminal::TerminalMessage::Close(id))
                 if self.terminals.close_needs_confirm(id) =>
             {
@@ -8785,6 +8793,7 @@ impl App {
             Message::InstallTerminateHook => {
                 crate::quit::install_terminate_hook();
                 crate::emoji_palette::install();
+                crate::menu_bar::install();
             }
             Message::SyncNow => return self.drive_sync(SchedEvent::ManualSync),
 

@@ -158,6 +158,11 @@ pub enum TerminalMessage {
     /// The strip menu's "Unsplit": back to one pane showing the focused
     /// Terminal. The others stay open in the strip.
     Unsplit,
+    /// The Terminal menu's "Close Pane": what the focused pane's x sends (its
+    /// Terminal's `Close`). The app resolves it
+    /// (`TerminalState::close_focused_pane_message`); nothing when the panel
+    /// is hidden or the pane is empty.
+    CloseFocusedPane,
     /// The strip's menu button: open or close the menu (dock, folder, unsplit).
     ToggleActionsMenu,
     /// A click outside the open strip menu.
@@ -914,6 +919,8 @@ impl TerminalState {
                 self.panel.unsplit();
                 self.reshow_panes();
             }
+            // Resolved by the app into Close before it gets here.
+            TerminalMessage::CloseFocusedPane => {}
             TerminalMessage::ToggleActionsMenu => self.actions_menu = !self.actions_menu,
             TerminalMessage::CloseActionsMenu => self.actions_menu = false,
             TerminalMessage::CyclePane(delta) => self.panel.cycle_focus(delta),
@@ -1203,6 +1210,15 @@ impl TerminalState {
             (Some(_), true) => F::Terminal,
             (Some(_), false) => F::App,
         }
+    }
+
+    /// What the focused pane's x sends: its Terminal's `Close`. `None` (a
+    /// no-op) with no scope, a hidden panel or an empty pane.
+    pub fn close_focused_pane_message(&self, scope: Option<&Scope>) -> Option<TerminalMessage> {
+        if scope.is_none() || !self.panel.visible {
+            return None;
+        }
+        self.panel.focused_terminal().map(TerminalMessage::Close)
     }
 
     /// Live Claude sessions for the palette, as the active Tab sees them.
@@ -3087,6 +3103,33 @@ mod tests {
             let _ = t.update(TerminalMessage::CloseConfirmed(id(&t, k)), Some(&a()));
         }
         assert_eq!((t.panel.pane_count(), t.panel.slots()), (1, [None; MAX_PANES]));
+    }
+
+    #[test]
+    fn close_pane_menu_targets_the_focused_terminal_and_is_a_no_op_otherwise() {
+        let mut t = grid_of_four();
+        let _ = t.update(TerminalMessage::Focus(2), Some(&a()));
+        let want = t.panel.focused_terminal().unwrap();
+        t.panel.visible = true;
+        assert!(matches!(
+            t.close_focused_pane_message(Some(&a())),
+            Some(TerminalMessage::Close(id)) if id == want
+        ));
+        assert!(t.close_focused_pane_message(None).is_none());
+        t.panel.visible = false;
+        assert!(t.close_focused_pane_message(Some(&a())).is_none());
+    }
+
+    #[test]
+    fn split_at_four_panes_and_unsplit_with_one_change_nothing() {
+        let mut t = grid_of_four();
+        let _ = t.update(TerminalMessage::Split, Some(&a()));
+        assert_eq!(t.panel.pane_count(), 4);
+        let _ = t.update(TerminalMessage::Unsplit, Some(&a()));
+        let before = t.panel.pane_count();
+        let _ = t.update(TerminalMessage::Unsplit, Some(&a()));
+        assert_eq!(t.panel.pane_count(), before);
+        assert_eq!(t.owned_by(&a()).len(), 4);
     }
 
     #[test]

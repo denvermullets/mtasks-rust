@@ -28,6 +28,7 @@ mod keys;
 mod lane_icon;
 mod mcp_prompt;
 mod mentions;
+mod menu_bar;
 mod palette_results;
 mod quit;
 mod saved_view;
