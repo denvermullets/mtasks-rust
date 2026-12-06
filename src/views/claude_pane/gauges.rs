@@ -21,29 +21,33 @@ pub const ARCHIVE_LINK: &str = "See in Session archive";
 pub const COST_UNAVAILABLE: &str = "cost unavailable";
 
 /// The strip, and the open gauge's detail under it.
-pub fn view<'a>(h: &SessionHeader) -> Element<'a, Message> {
+///
+/// `narrow` (a side Dock, see `super::is_narrow`): Context and Cache share a
+/// row with the cost tile below, and details list only their latest event.
+pub fn view<'a>(h: &SessionHeader, narrow: bool) -> Element<'a, Message> {
     let panel = &h.gauges;
     let figures = panel.figures.as_ref();
-    let strip = row![
-        tile(h, GaugeKind::Context, "Context", context_text(figures), context_bar(figures)),
-        tile(h, GaugeKind::Cache, "Cache hit", cache_text(figures), cache_bar(figures)),
-        tile(h, GaugeKind::Cost, "Cost (est.)", cost_text(figures), Vec::new()),
-    ]
-    .spacing(4)
-    .align_y(Alignment::Start);
+    let context = tile(h, GaugeKind::Context, "Context", context_text(figures), context_bar(figures));
+    let cache = tile(h, GaugeKind::Cache, "Cache hit", cache_text(figures), cache_bar(figures));
+    let cost = tile(h, GaugeKind::Cost, "Cost (est.)", cost_text(figures), Vec::new());
+    let strip: Element<'a, Message> = if narrow {
+        column![row![context, cache].spacing(4), cost].spacing(4).into()
+    } else {
+        row![context, cache, cost].spacing(4).align_y(Alignment::Start).into()
+    };
     let mut col = column![strip].spacing(6);
     if let Some(kind) = panel.open {
-        col = col.push(detail_card(detail(kind, panel)));
+        col = col.push(detail_card(detail(kind, panel, narrow)));
     }
     col.into()
 }
 
 /// The open gauge's detail. Context is JRST-736; Cache (JRST-737) and Cost
 /// (JRST-738) are empty until their tickets land.
-fn detail<'a>(kind: GaugeKind, panel: &GaugePanel) -> Element<'a, Message> {
+fn detail<'a>(kind: GaugeKind, panel: &GaugePanel, narrow: bool) -> Element<'a, Message> {
     match (kind, panel.figures.as_ref()) {
-        (GaugeKind::Context, Some(g)) => context_detail(g),
-        (GaugeKind::Cache, Some(g)) => cache_detail(g),
+        (GaugeKind::Context, Some(g)) => context_detail(g, narrow),
+        (GaugeKind::Cache, Some(g)) => cache_detail(g, narrow),
         (GaugeKind::Cost, Some(g)) => cost_detail(g),
         (_, None) => text("No response yet").size(12).color(t::text_muted()).into(),
     }
@@ -65,7 +69,7 @@ fn section_label<'a>(s: &'static str) -> Element<'a, Message> {
 }
 
 /// Used / Buffer / Free (exact), the estimated categories, the compactions.
-fn context_detail<'a>(g: &Gauges) -> Element<'a, Message> {
+fn context_detail<'a>(g: &Gauges, narrow: bool) -> Element<'a, Message> {
     let mut col = column![].spacing(3);
     match g.context {
         Some(c) => {
@@ -87,14 +91,14 @@ fn context_detail<'a>(g: &Gauges) -> Element<'a, Message> {
     if g.detail.compactions.is_empty() {
         col = col.push(text("None").size(12).color(t::text_muted()));
     }
-    for c in &g.detail.compactions {
+    for c in super::visible_events(&g.detail.compactions, narrow) {
         col = col.push(kv(compaction_when(c.time), compaction_tokens(c.before, c.after), false));
     }
     col.into()
 }
 
 /// The five per-type totals with their estimated cost, then cache misses.
-fn cache_detail<'a>(g: &Gauges) -> Element<'a, Message> {
+fn cache_detail<'a>(g: &Gauges, narrow: bool) -> Element<'a, Message> {
     let c = &g.cache;
     let mut col = column![].spacing(3);
     for (label, total) in [
@@ -110,7 +114,7 @@ fn cache_detail<'a>(g: &Gauges) -> Element<'a, Message> {
     if g.detail.cache_events.is_empty() {
         col = col.push(text("No cache misses").size(12).color(t::text_muted()));
     }
-    for e in g.detail.cache_events.iter().rev() {
+    for e in super::visible_events(&g.detail.cache_events, narrow).iter().rev() {
         col = col.push(
             row![
                 container(text(cache_event_text(e)).size(12).color(t::text_primary())).width(Length::Fill),

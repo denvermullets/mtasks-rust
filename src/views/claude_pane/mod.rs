@@ -231,6 +231,50 @@ fn header<'a>(h: &SessionHeader, slot: usize, pinned: bool, chip: Element<'a, Me
 }
 
 /// Under the header: the gauge strip (JRST-725), then the session's Transcript.
+///
+/// Built inside `responsive`, so the pane's own width reaches the layout
+/// with no message and no timer: iced re-runs it only when the width changes.
 pub fn transcript_slot<'a>(session: &SessionHeader) -> Element<'a, Message> {
-    column![gauges::view(session), transcript::view(&session.transcript)].spacing(6).height(Length::Fill).into()
+    let session = session.clone();
+    iced::widget::responsive(move |size| {
+        let narrow = is_narrow(size.width);
+        column![gauges::view(&session, narrow), transcript::view(&session.transcript, narrow)]
+            .spacing(6)
+            .height(Length::Fill)
+            .into()
+    })
+    .into()
+}
+
+/// Below this pane width (px) the pane uses its narrow layout (a side Dock).
+pub const NARROW_BELOW: f32 = 340.0;
+
+/// The one layout decision: is a pane this wide narrow?
+pub fn is_narrow(width: f32) -> bool {
+    width < NARROW_BELOW
+}
+
+/// The items a list detail shows: all of them, or only the latest when narrow.
+pub fn visible_events<T>(items: &[T], narrow: bool) -> &[T] {
+    if narrow { &items[items.len().saturating_sub(1)..] } else { items }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrow_is_below_the_threshold_only() {
+        assert!(is_narrow(NARROW_BELOW - 1.0));
+        assert!(!is_narrow(NARROW_BELOW));
+        assert!(!is_narrow(800.0));
+    }
+
+    #[test]
+    fn narrow_details_keep_only_the_latest_event() {
+        let items = [1, 2, 3];
+        assert_eq!(visible_events(&items, false), &[1, 2, 3]);
+        assert_eq!(visible_events(&items, true), &[3]);
+        assert!(visible_events::<i32>(&[], true).is_empty());
+    }
 }

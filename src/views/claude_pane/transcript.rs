@@ -81,16 +81,17 @@ pub fn scroll_id(session_id: &str) -> iced::widget::Id {
 }
 
 /// The pane's Transcript.
-pub fn view<'a>(v: &TranscriptView) -> Element<'a, Message> {
+/// `narrow`: Subagent rows drop the model (see `super::is_narrow`).
+pub fn view<'a>(v: &TranscriptView, narrow: bool) -> Element<'a, Message> {
     if let Some(d) = &v.drill {
-        return drill_view(&v.session_id, d, &v.ui.sub);
+        return drill_view(&v.session_id, d, &v.ui.sub, narrow);
     }
-    list(&v.session_id, v.rows.get(), v.ui.current())
+    list(&v.session_id, v.rows.get(), v.ui.current(), narrow)
 }
 
-fn list<'a>(session_id: &str, rows: Option<&HeldRows>, scroll: &ScrollUi) -> Element<'a, Message> {
+fn list<'a>(session_id: &str, rows: Option<&HeldRows>, scroll: &ScrollUi, narrow: bool) -> Element<'a, Message> {
     match rows {
-        Some(rows) if !rows.is_empty() => transcript(session_id, rows, scroll),
+        Some(rows) if !rows.is_empty() => transcript_with(session_id, rows, scroll, narrow),
         _ => container(text("No messages yet").size(12).color(t::text_muted()))
             .center_x(Length::Fill)
             .padding(16)
@@ -99,7 +100,7 @@ fn list<'a>(session_id: &str, rows: Option<&HeldRows>, scroll: &ScrollUi) -> Ele
 }
 
 /// A Subagent's Transcript under "Back to session" and its facts.
-fn drill_view<'a>(session_id: &str, d: &DrillView, scroll: &ScrollUi) -> Element<'a, Message> {
+fn drill_view<'a>(session_id: &str, d: &DrillView, scroll: &ScrollUi, narrow: bool) -> Element<'a, Message> {
     let back = button(row![text("\u{2039}").size(14), text("Back to session").size(11)].spacing(4).align_y(Alignment::Center))
         .padding([1, 6])
         .on_press(Message::ClaudeTranscript(Msg::Back(session_id.to_string())))
@@ -110,7 +111,7 @@ fn drill_view<'a>(session_id: &str, d: &DrillView, scroll: &ScrollUi) -> Element
         Some(SubagentStatus::Finished) => ("Done", t::priority_low()),
         _ => ("Working", t::accent()),
     };
-    let model = step.and_then(|s| s.model.clone());
+    let model = step.and_then(|s| s.model.clone()).filter(|_| !narrow);
     let gauges = d.stats.as_ref().map(|g| &g.gauges);
     // Known once it finished (the watcher totals a Subagent's tokens then).
     let tokens = step.and_then(|s| s.tokens);
@@ -146,7 +147,7 @@ fn drill_view<'a>(session_id: &str, d: &DrillView, scroll: &ScrollUi) -> Element
             );
         }
     }
-    iced::widget::column![back, facts, iced::widget::rule::horizontal(1), list(session_id, d.rows.get(), scroll)]
+    iced::widget::column![back, facts, iced::widget::rule::horizontal(1), list(session_id, d.rows.get(), scroll, narrow)]
         .spacing(8)
         .height(Length::Fill)
         .into()
@@ -165,6 +166,10 @@ fn compact_tokens(n: u64) -> String {
 /// A Transcript from its rows: the newest turns (plus any the reader
 /// revealed) in a scroll area that reports where it is.
 pub fn transcript<'a>(session_id: &str, rows: &HeldRows, scroll: &ScrollUi) -> Element<'a, Message> {
+    transcript_with(session_id, rows, scroll, false)
+}
+
+fn transcript_with<'a>(session_id: &str, rows: &HeldRows, scroll: &ScrollUi, narrow: bool) -> Element<'a, Message> {
     let total = rows.turn_count();
     let shown = (INITIAL_TURNS + scroll.extra_turns).min(total);
     let first = total - shown;
@@ -174,7 +179,7 @@ pub fn transcript<'a>(session_id: &str, rows: &HeldRows, scroll: &ScrollUi) -> E
     }
     for i in first..total {
         if let Some(turn) = rows.turn(i) {
-            col = col.push(turn_block(session_id, turn));
+            col = col.push(turn_block(session_id, turn, narrow));
         }
     }
     let id = session_id.to_string();
@@ -249,7 +254,7 @@ fn dot<'a>(colour: Color) -> Element<'a, Message> {
         .into()
 }
 
-fn turn_block<'a>(session_id: &str, turn: TurnSlice<'_>) -> Element<'a, Message> {
+fn turn_block<'a>(session_id: &str, turn: TurnSlice<'_>, narrow: bool) -> Element<'a, Message> {
     let mut col = Column::new().spacing(3);
     if let Some(Row::Prompt { text: prompt, time, duration_ms, .. }) = turn.prompt {
         let took = duration_ms.filter(|d| *d > 0).or_else(|| span_ms(*time, turn.steps));
@@ -282,7 +287,7 @@ fn turn_block<'a>(session_id: &str, turn: TurnSlice<'_>) -> Element<'a, Message>
         );
     }
     for r in &turn.steps[hidden..] {
-        steps = steps.push(step_row(Some(session_id), r));
+        steps = steps.push(step_row(Some(session_id), r, narrow));
     }
     col.push(steps).into()
 }
@@ -316,7 +321,7 @@ fn short_path(path: &str) -> String {
     format!("\u{2026}/{}", parts[parts.len() - 3..].join("/"))
 }
 
-fn step_row<'a>(session_id: Option<&str>, r: &Row) -> Element<'a, Message> {
+fn step_row<'a>(session_id: Option<&str>, r: &Row, narrow: bool) -> Element<'a, Message> {
     let Row::Step { step, .. } = r else { return Space::new().into() };
     let secondary = t::text_secondary();
     let mut line = row![].spacing(6).align_y(Alignment::Center);
@@ -366,7 +371,7 @@ fn step_row<'a>(session_id: Option<&str>, r: &Row) -> Element<'a, Message> {
         Step::Subagent(s) => {
             let name = s.description.clone().unwrap_or_else(|| "Subagent".into());
             line = line.push(sym("\u{273B}", claude_orange())).push(nowrap(name, 12.0, t::text_primary()));
-            if let Some(model) = &s.model {
+            if let Some(model) = s.model.as_ref().filter(|_| !narrow) {
                 line = line.push(text(model.clone()).size(10).color(t::text_faint()));
             }
             if let Some(ms) = s.duration_ms {
