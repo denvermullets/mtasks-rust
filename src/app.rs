@@ -35,6 +35,7 @@ use crate::views::{
 };
 
 mod form_keys;
+mod claude_wiring;
 mod tab_update;
 mod updater_wiring;
 pub use tab_update::{NewTabTarget, TabMessage};
@@ -589,6 +590,8 @@ pub enum Message {
     UpdaterTick,
     /// The Mac woke from sleep.
     UpdaterWoke,
+    /// The Claude watcher's channel: its command sender, then its events.
+    Claude(crate::claude::watcher::Output),
     /// Any updater input: a task result or a UI action, fed to the machine by
     /// `App::apply_updater_event`.
     Updater(crate::updater::machine::Event),
@@ -1388,6 +1391,10 @@ pub struct App {
     /// Self-update state (project 320). Restored from `config.updater` at
     /// launch; saved back after every update (see `apply_updater_event`).
     updater: crate::updater::machine::UpdaterState,
+    /// The Claude watcher's command channel, once it has started (project 348).
+    claude_watcher: Option<crate::claude::watcher::CommandSender>,
+    /// Claude sessions running on this device now, as the watcher last said.
+    claude_live: Vec<crate::claude::watcher::LiveSession>,
     /// Where the app runs from; `Disabled` in dev builds (no `.app`).
     install: crate::updater::install::InstallContext,
     /// The updater's I/O. Tasks hold a clone of the Arc.
@@ -4522,6 +4529,8 @@ impl App {
             next_toast_id: 0,
             sync_paused_auth: false,
             updater,
+            claude_watcher: None,
+            claude_live: Vec::new(),
             install,
             update_edge: std::sync::Arc::new(crate::updater::edge::HttpEdge::from_env()),
             restart_exiting: false,
@@ -4807,6 +4816,7 @@ impl App {
             resizes,
             self.terminals.subscription(modal_open),
             self.updater_subscription(),
+            Subscription::run(crate::claude::watcher::stream).map(Message::Claude),
         ];
         // A form chip holds the keyboard until the mouse is used.
         if self.form_chip_focused() {
@@ -8531,6 +8541,7 @@ impl App {
             Message::UpdateCheckClicked => return self.update_check_clicked(),
             Message::UpdateAutoCheckToggled(on) => return self.update_auto_check_toggled(on),
             Message::UpdaterTick => return self.updater_background(updater_wiring::Trigger::Tick),
+            Message::Claude(output) => return self.claude_output(output),
             Message::UpdaterWoke => return self.updater_background(updater_wiring::Trigger::Woke),
             Message::UpdateDmgClicked => return self.update_dmg_clicked(),
             Message::Updater(event) => return self.apply_updater_event(event),
