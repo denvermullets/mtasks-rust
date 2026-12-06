@@ -1,5 +1,7 @@
 # Terminals use libghostty-vt pinned to a git-main commit with an exact Zig
 
+> Where Terminals run (owner threads inside the app) is superseded by ADR 0007: they move to the Host process. The pins below still stand.
+
 Terminals run on `libghostty-vt` from GitHub main, pinned to commit `3d8befe806d9c0801919b7c0209d4e13be943fd1`, built with Zig exactly 0.17.1, with `portable-pty` 0.9.0 for the PTY. We chose this because a spike (JRST-328) ran a real shell in an Iced 0.13 pane and "felt ok" in hands-on use with `vim` and `claude`, with a plain flood at about 92 MB/s and 62 redraws/s, 0% idle CPU, and under 1 ms from key to published frame. The crates.io release (0.2.2) only builds on Zig 0.15 and fails on 0.17, while main builds on 0.17, so a git pin is the only version that works with the Zig we can install. `iced_term` was rejected because its only Iced 0.13 release (0.6.0) is frozen, and later releases target Iced 0.14. The evidence is in the comments on JRST-325, JRST-326 and JRST-328.
 
 A git-main pin with an exact compiler version is surprising and hard to reverse, so the pins are upgraded together, on purpose: the `libghostty-vt` commit in `Cargo.toml`, Zig in `mise.toml`, and `portable-pty`.

@@ -130,15 +130,19 @@ _Avoid_: Disabled, inactive, stopped
 ### Terminals
 
 **Terminal**:
-An interactive shell session that runs only on this device, and whose contents never reach the server. It belongs to the tab it was started in and stays with that tab wherever the tab goes, until it is moved to another tab or closed (ADR 0004).
+An interactive shell session that runs on a Host. Its contents never reach the server: only that it exists and its state (Needs you, Working, Idle) may. It belongs to the tab it was started in and stays with that tab wherever the tab goes, until it is moved to another tab or closed (ADR 0004).
 _Avoid_: Console, shell, agent session
+
+**Host**:
+The Mac whose Terminals run on it, whether or not the desktop app is open. Other devices reach its Terminals only by connecting to it directly, never through the server.
+_Avoid_: Server (that's the JAIT Rails app), daemon, machine
 
 **Open**:
 The state of a Terminal whose shell is still alive, even if it's sitting at a prompt. A tab counts its open Terminals.
 _Avoid_: Running, active
 
 **Busy**:
-The state of an open Terminal with a program other than the shell in the foreground. Closing a busy Terminal or quitting the app asks first.
+The state of an open Terminal with a program other than the shell in the foreground. Closing a busy Terminal asks first; quitting the app doesn't, since its Terminals keep running on the Host.
 _Avoid_: Running, active
 
 **Working**:
@@ -166,7 +170,7 @@ One slot of the Terminal panel, showing one Terminal or one Claude view of a Cla
 _Avoid_: Split (that's the act of dividing), window, tile
 
 **Needs you**:
-The state of an Open Terminal whose program is waiting on the person: it is blocked on a prompt, failed, finished with a result to read, or asked for a notification. It lasts until the person looks at the Terminal or the program says it moved on. A bare bell doesn't count.
+The state of an Open Terminal whose program is waiting on the person: it is blocked on a prompt, failed, finished with a result to read, or asked for a notification. It lasts until the person looks at the Terminal on any device or the program says it moved on. A bare bell doesn't count.
 _Avoid_: Alert, attention, unread
 
 **Terminals section**:
