@@ -4,13 +4,13 @@
 //! a canvas: at most ~100 bars, no per-frame work, and bars are buttons so
 //! picking one needs no hit-testing.
 
-use iced::widget::{column, container, row, Column, Row, Space};
+use iced::widget::{button, column, container, row, Column, Row, Space};
 use iced::{Alignment, Color, Element, Length};
 
 use crate::app::Message;
-use crate::db::claude_archive_queries::{Series, Split, Usage};
+use crate::db::claude_archive_queries::{Period, Series, Split, Usage};
 use crate::theme as t;
-use crate::views::session_archive::{fmt, ui, Metric};
+use crate::views::session_archive::{fmt, ui, ArchiveMsg, Metric};
 use crate::views::text;
 
 pub const CHART_HEIGHT: f32 = 150.0;
@@ -30,7 +30,7 @@ pub fn series_color(i: usize) -> Color {
 }
 
 /// The stacked bar chart for `series`, with `metric` on the y-axis.
-pub fn view<'a>(series: &Series, metric: Metric) -> Element<'a, Message> {
+pub fn view<'a>(series: &Series, metric: Metric, picked: Option<Period>) -> Element<'a, Message> {
     let value = |u: &Usage| metric.value(u);
     let max = series.buckets.iter().map(|b| value(&b.total)).fold(0.0, f64::max);
     let n = series.buckets.len();
@@ -47,7 +47,15 @@ pub fn view<'a>(series: &Series, metric: Metric) -> Element<'a, Message> {
                 col = col.push(ui::block(Length::Fill, px, series_color(si), 1.0));
             }
         }
-        bars = bars.push(col.height(CHART_HEIGHT));
+        let period = if series.weekly { Period::Week(b.start) } else { Period::Day(b.start) };
+        let on = picked == Some(period);
+        bars = bars.push(
+            button(col.height(CHART_HEIGHT))
+                .padding(0)
+                .width(Length::FillPortion(1))
+                .on_press(Message::Archive(ArchiveMsg::PickPeriod(period)))
+                .style(ui::pick_style(on)),
+        );
         let label = if (n - 1 - i) % every == 0 { b.start.format(if series.weekly { "%b %-d" } else { "%-d" }).to_string() } else { String::new() };
         labels = labels.push(
             container(text(label).size(9).color(t::text_faint()).wrapping(iced::widget::text::Wrapping::None))

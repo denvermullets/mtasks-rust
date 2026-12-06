@@ -18,7 +18,7 @@ use iced::widget::{column, container, row, text_input};
 use iced::{Alignment, Element, Length, Task};
 
 use crate::app::Message;
-use crate::db::claude_archive_queries::{self as q, ArchiveQuery, BreakdownBy, BreakdownRow, Range, Series, SessionRow, Split, Totals};
+use crate::db::claude_archive_queries::{self as q, ArchiveQuery, BreakdownBy, BreakdownRow, Period, Range, Series, SessionRow, Split, Totals};
 use crate::theme as t;
 use crate::views::text;
 
@@ -90,6 +90,8 @@ pub struct SessionArchiveState {
     folder: Option<String>,
     model: Option<String>,
     menu: Option<FilterMenu>,
+    /// The picked bar / day / week; narrows everything but the chart itself.
+    period: Option<Period>,
     search: String,
     /// How many list rows are drawn; "Show more" raises it.
     shown: usize,
@@ -111,6 +113,9 @@ pub enum ArchiveMsg {
     SetMode(Mode),
     /// Open this filter menu, or close the open one with `None`.
     Menu(Option<FilterMenu>),
+    /// Pick a bar, day or week; picking the picked one clears it.
+    PickPeriod(Period),
+    ClearPeriod,
     Search(String),
     ShowMore,
     ListLoaded(u64, Result<Vec<SessionRow>, String>),
@@ -142,6 +147,7 @@ impl SessionArchiveState {
         let mut query = ArchiveQuery::new(Utc::now(), offset);
         query.range = self.range;
         query.split = self.split;
+        query.period = self.period;
         query.folder = self.folder.clone();
         query.model = self.model.clone();
         query.search = Some(self.search.trim().to_string()).filter(|s| !s.is_empty());
@@ -215,6 +221,16 @@ impl SessionArchiveState {
                 }
             }
             ArchiveMsg::SetMode(_) => Task::none(),
+            ArchiveMsg::PickPeriod(p) => {
+                self.period = if self.period == Some(p) { None } else { Some(p) };
+                self.shown = list::PAGE;
+                self.reload()
+            }
+            ArchiveMsg::ClearPeriod => {
+                self.period = None;
+                self.shown = list::PAGE;
+                self.reload()
+            }
             ArchiveMsg::Search(text) => {
                 self.search = text;
                 self.shown = list::PAGE;
@@ -356,6 +372,28 @@ fn sessions_view<'a>(state: &'a SessionArchiveState, o: &'a Overview) -> Element
     column![ui::section_label("Sessions"), list::search_box(&state.search), list::view(&o.list, state.shown.max(list::PAGE))].spacing(6).into()
 }
 
+/// The picked period as a chip with × to clear it.
+fn period_label(p: Period) -> String {
+    match p {
+        Period::Day(d) => d.format("%a %b %-d").to_string(),
+        Period::Week(d) => format!("Week of {}", q::monday_of(d).format("%b %-d")),
+    }
+}
+
+fn period_chip<'a>(period: Option<Period>) -> Element<'a, Message> {
+    let Some(p) = period else {
+        return column![].into();
+    };
+    row![
+        text("Showing").size(11).color(t::text_faint()),
+        ui::chip(format!("{}  \u{00D7}", period_label(p)), true, Message::Archive(ArchiveMsg::ClearPeriod)),
+        text("in totals, breakdowns and the list").size(11).color(t::text_faint()),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .into()
+}
+
 fn split_chips<'a>(current: Split) -> Element<'a, Message> {
     let mut r = row![text("by").size(11).color(t::text_faint())].spacing(2).align_y(Alignment::Center);
     for (sp, label) in [(Split::SessionVsSubagent, "Session vs Subagent"), (Split::Model, "Model"), (Split::Folder, "Folder")] {
@@ -373,16 +411,16 @@ fn metric_chips<'a>(current: Metric) -> Element<'a, Message> {
     .into()
 }
 
-fn chart_card<'a>(o: &'a Overview, metric: Metric, split: Split, mode: Mode) -> Element<'a, Message> {
+fn chart_card<'a>(o: &'a Overview, metric: Metric, split: Split, mode: Mode, period: Option<Period>) -> Element<'a, Message> {
     let mode_chips = row![
         ui::chip("Chart", mode == Mode::Chart, Message::Archive(ArchiveMsg::SetMode(Mode::Chart))),
         ui::chip("Calendar", mode == Mode::Calendar, Message::Archive(ArchiveMsg::SetMode(Mode::Calendar))),
     ]
     .spacing(2);
     let body: Element<'a, Message> = match (mode, &o.daily) {
-        (Mode::Calendar, Some(daily)) => calendar::view(daily, metric),
+        (Mode::Calendar, Some(daily)) => calendar::view(daily, metric, period),
         (Mode::Calendar, None) => text("Loading\u{2026}").size(12).color(t::text_muted()).into(),
-        (Mode::Chart, _) => column![chart::legend(&o.series.keys, split), chart::view(&o.series, metric)].spacing(8).into(),
+        (Mode::Chart, _) => column![chart::legend(&o.series.keys, split), chart::view(&o.series, metric, period)].spacing(8).into(),
     };
     let mut controls = row![mode_chips].spacing(12).align_y(Alignment::Center);
     if mode == Mode::Chart {
@@ -409,7 +447,7 @@ pub fn view<'a>(state: &'a SessionArchiveState) -> Element<'a, Message> {
     let body: Element<'a, Message> = match (&state.overview, &state.error) {
         (_, Some(e)) => text(format!("Couldn't read the archive: {e}")).size(12).color(t::text_muted()).into(),
         (None, _) => text("Loading\u{2026}").size(12).color(t::text_muted()).into(),
-        (Some(o), _) => column![filters_view(state, o), totals_view(&o.totals), chart_card(o, state.metric, state.split, state.mode), breakdown::view(&o.by_model, &o.by_folder, state.metric), sessions_view(state, o)].spacing(14).into(),
+        (Some(o), _) => column![filters_view(state, o), period_chip(state.period), totals_view(&o.totals), chart_card(o, state.metric, state.split, state.mode, state.period), breakdown::view(&o.by_model, &o.by_folder, state.metric), sessions_view(state, o)].spacing(14).into(),
     };
     let content = column![row![text("Session archive").size(18).color(t::text_strong()), iced::widget::Space::new().width(Length::Fill), range_chips(state.range)].align_y(Alignment::Center), body].spacing(12);
     container(crate::views::scrollbar::scrollable(container(content).padding(16)).height(Length::Fill))
@@ -495,6 +533,19 @@ mod tests {
         assert!(s.overview.as_ref().unwrap().list.is_empty());
         let _ = s.update(ArchiveMsg::ListLoaded(2, Ok(vec![row])));
         assert_eq!(s.overview.as_ref().unwrap().list.len(), 1);
+    }
+
+    #[test]
+    fn picking_a_period_narrows_the_query_and_picking_it_again_clears_it() {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        let mut s = SessionArchiveState::default();
+        let _ = s.update(ArchiveMsg::PickPeriod(Period::Day(day)));
+        assert_eq!(s.query().period, Some(Period::Day(day)));
+        let _ = s.update(ArchiveMsg::PickPeriod(Period::Week(day)));
+        assert_eq!(s.query().period, Some(Period::Week(day)));
+        let _ = s.update(ArchiveMsg::ClearPeriod);
+        assert_eq!((s.query().period, s.generation), (None, 3));
+        assert_eq!(period_label(Period::Week(day)), "Week of Nov 30");
     }
 
     #[test]

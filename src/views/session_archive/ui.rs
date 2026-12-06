@@ -83,3 +83,16 @@ pub fn card_style(_theme: &Theme) -> container::Style {
         ..Default::default()
     }
 }
+
+/// Style for something pickable (a bar, a calendar cell): a ring while
+/// picked, a lighter one on hover. Draws no fill, so the content shows.
+pub fn pick_style(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_th, status| {
+        let hovered = matches!(status, button::Status::Hovered);
+        button::Style {
+            background: (on || hovered).then(|| Background::Color(Color { a: if on { 0.16 } else { 0.08 }, ..t::text_primary() })),
+            border: Border { radius: 3.0.into(), width: if on { 1.0 } else { 0.0 }, color: t::text_primary() },
+            ..Default::default()
+        }
+    }
+}

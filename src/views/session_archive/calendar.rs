@@ -4,13 +4,13 @@
 use std::collections::HashMap;
 
 use chrono::{Datelike, Duration, NaiveDate};
-use iced::widget::{column, container, row, Column, Space};
+use iced::widget::{button, column, container, row, Column, Space};
 use iced::{Alignment, Background, Border, Color, Element, Length, Theme};
 
 use crate::app::Message;
-use crate::db::claude_archive_queries::{monday_of, Series};
+use crate::db::claude_archive_queries::{monday_of, Period, Series};
 use crate::theme as t;
-use crate::views::session_archive::{ui, Metric};
+use crate::views::session_archive::{ui, ArchiveMsg, Metric};
 use crate::views::text;
 
 const CELL: f32 = 22.0;
@@ -57,7 +57,7 @@ fn heat(frac: f64) -> Color {
     Color { a: 0.18 + 0.82 * frac.clamp(0.0, 1.0) as f32, ..t::accent() }
 }
 
-pub fn view<'a>(daily: &Series, metric: Metric) -> Element<'a, Message> {
+pub fn view<'a>(daily: &Series, metric: Metric, picked: Option<Period>) -> Element<'a, Message> {
     let weeks = weeks(daily, metric);
     let max = weeks.iter().flat_map(|w| w.days.iter().flatten()).cloned().fold(0.0, f64::max);
     let mut header = row![Space::new().width(52)].spacing(GAP);
@@ -66,13 +66,19 @@ pub fn view<'a>(daily: &Series, metric: Metric) -> Element<'a, Message> {
     }
     let mut grid = Column::new().spacing(GAP).push(header);
     for w in &weeks {
-        let mut r = row![container(text(w.monday.format("%b %-d").to_string()).size(9).color(t::text_faint())).width(52)]
-            .spacing(GAP)
-            .align_y(Alignment::Center);
-        for v in w.days {
+        let week_on = picked == Some(Period::Week(w.monday));
+        let mut r = row![button(text(w.monday.format("%b %-d").to_string()).size(9).color(if week_on { t::text_primary() } else { t::text_faint() }))
+            .width(52)
+            .padding([1, 3])
+            .on_press(Message::Archive(ArchiveMsg::PickPeriod(Period::Week(w.monday))))
+            .style(ui::chip_style(week_on))]
+        .spacing(GAP)
+        .align_y(Alignment::Center);
+        for (i, v) in w.days.into_iter().enumerate() {
+            let day = w.monday + Duration::days(i as i64);
             r = r.push(match v {
                 None => Space::new().width(CELL).height(CELL).into(),
-                Some(v) => cell(heat(if max > 0.0 { v / max } else { 0.0 })),
+                Some(v) => cell(heat(if max > 0.0 { v / max } else { 0.0 }), day, picked == Some(Period::Day(day)) || week_on),
             });
         }
         r = r.push(container(ui::mono(metric.format(w.total), t::text_muted())).width(64).align_x(Alignment::End));
@@ -92,11 +98,17 @@ pub fn view<'a>(daily: &Series, metric: Metric) -> Element<'a, Message> {
     column![grid, scale].spacing(8).into()
 }
 
-fn cell<'a>(c: Color) -> Element<'a, Message> {
-    container(Space::new().width(CELL).height(CELL))
-        .style(move |_th: &Theme| container::Style {
+fn cell<'a>(c: Color, day: NaiveDate, on: bool) -> Element<'a, Message> {
+    button(Space::new().width(CELL).height(CELL))
+        .padding(0)
+        .on_press(Message::Archive(ArchiveMsg::PickPeriod(Period::Day(day))))
+        .style(move |_th: &Theme, st: button::Status| button::Style {
             background: Some(Background::Color(c)),
-            border: Border { radius: 3.0.into(), ..Default::default() },
+            border: Border {
+                radius: 3.0.into(),
+                width: if on || matches!(st, button::Status::Hovered) { 1.5 } else { 0.0 },
+                color: t::text_primary(),
+            },
             ..Default::default()
         })
         .into()
