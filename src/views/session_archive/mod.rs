@@ -6,6 +6,7 @@
 //! search); never per frame. A generation counter drops results of a query
 //! that a newer one has superseded.
 
+mod chart;
 pub mod fmt;
 mod ui;
 
@@ -14,7 +15,7 @@ use iced::widget::{column, container, row, text_input};
 use iced::{Alignment, Element, Length, Task};
 
 use crate::app::Message;
-use crate::db::claude_archive_queries::{self as q, ArchiveQuery, Totals};
+use crate::db::claude_archive_queries::{self as q, ArchiveQuery, Range, Series, Totals};
 use crate::theme as t;
 use crate::views::text;
 
@@ -22,11 +23,13 @@ use crate::views::text;
 #[derive(Debug, Clone)]
 pub struct Overview {
     pub totals: Totals,
+    pub series: Series,
 }
 
 /// What the Session archive Tab keeps while it is open.
 #[derive(Debug, Clone, Default)]
 pub struct SessionArchiveState {
+    range: Range,
     overview: Option<Overview>,
     error: Option<String>,
     /// Bumped per request; a result for an older one is ignored.
@@ -37,18 +40,21 @@ pub struct SessionArchiveState {
 pub enum ArchiveMsg {
     /// A query finished: (generation it was started with, result).
     Loaded(u64, Result<Box<Overview>, String>),
+    SetRange(Range),
 }
 
 /// Run every overview query for `query` (blocking; call off the UI thread).
 pub fn load_overview(conn: &rusqlite::Connection, query: &ArchiveQuery) -> rusqlite::Result<Overview> {
-    Ok(Overview { totals: q::totals(conn, query)? })
+    Ok(Overview { totals: q::totals(conn, query)?, series: q::series(conn, query)? })
 }
 
 impl SessionArchiveState {
     /// The query for the current inputs.
     pub fn query(&self) -> ArchiveQuery {
         let offset = chrono::Local::now().offset().local_minus_utc();
-        ArchiveQuery::new(Utc::now(), offset)
+        let mut query = ArchiveQuery::new(Utc::now(), offset);
+        query.range = self.range;
+        query
     }
 
     /// Start a (re)load for the current inputs, off the UI thread.
@@ -84,6 +90,11 @@ impl SessionArchiveState {
                 }
                 Task::none()
             }
+            ArchiveMsg::SetRange(r) if r != self.range => {
+                self.range = r;
+                self.reload()
+            }
+            ArchiveMsg::SetRange(_) => Task::none(),
         }
     }
 }
@@ -120,14 +131,26 @@ fn totals_view<'a>(tot: &Totals) -> Element<'a, Message> {
     out.into()
 }
 
+fn range_chips<'a>(current: Range) -> Element<'a, Message> {
+    let mut r = row![].spacing(2);
+    for (range, label) in [(Range::Days7, "7d"), (Range::Days30, "30d"), (Range::Days90, "90d"), (Range::All, "All")] {
+        r = r.push(ui::chip(label, current == range, Message::Archive(ArchiveMsg::SetRange(range))));
+    }
+    r.into()
+}
+
+fn chart_card<'a>(o: &'a Overview) -> Element<'a, Message> {
+    column![chart::legend(&o.series.keys), chart::view(&o.series)].spacing(8).into()
+}
+
 /// The Session archive page.
 pub fn view<'a>(state: &'a SessionArchiveState) -> Element<'a, Message> {
     let body: Element<'a, Message> = match (&state.overview, &state.error) {
         (_, Some(e)) => text(format!("Couldn't read the archive: {e}")).size(12).color(t::text_muted()).into(),
         (None, _) => text("Loading\u{2026}").size(12).color(t::text_muted()).into(),
-        (Some(o), _) => totals_view(&o.totals),
+        (Some(o), _) => column![totals_view(&o.totals), chart_card(o)].spacing(14).into(),
     };
-    let content = column![text("Session archive").size(18).color(t::text_strong()), body].spacing(12);
+    let content = column![row![text("Session archive").size(18).color(t::text_strong()), iced::widget::Space::new().width(Length::Fill), range_chips(state.range)].align_y(Alignment::Center), body].spacing(12);
     container(crate::views::scrollbar::scrollable(container(content).padding(16)).height(Length::Fill))
         .width(Length::Fill)
         .height(Length::Fill)
@@ -151,10 +174,20 @@ mod tests {
     fn a_stale_generation_is_ignored() {
         let mut s = SessionArchiveState::default();
         s.generation = 2;
-        let _ = s.update(ArchiveMsg::Loaded(1, Ok(Box::new(Overview { totals: Totals::default() }))));
+        let _ = s.update(ArchiveMsg::Loaded(1, Ok(Box::new(Overview { totals: Totals::default(), series: Series { weekly: false, keys: vec![], buckets: vec![] } }))));
         assert!(s.overview.is_none());
-        let _ = s.update(ArchiveMsg::Loaded(2, Ok(Box::new(Overview { totals: Totals::default() }))));
+        let _ = s.update(ArchiveMsg::Loaded(2, Ok(Box::new(Overview { totals: Totals::default(), series: Series { weekly: false, keys: vec![], buckets: vec![] } }))));
         assert!(s.overview.is_some());
+    }
+
+    #[test]
+    fn the_range_picker_changes_the_query_and_reloads_once() {
+        let mut s = SessionArchiveState::default();
+        assert_eq!(s.query().range, Range::Days30);
+        let _ = s.update(ArchiveMsg::SetRange(Range::Days7));
+        assert_eq!((s.query().range, s.generation), (Range::Days7, 1));
+        let _ = s.update(ArchiveMsg::SetRange(Range::Days7));
+        assert_eq!(s.generation, 1);
     }
 
     #[test]
