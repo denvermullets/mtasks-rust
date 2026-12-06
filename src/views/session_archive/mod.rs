@@ -86,6 +86,9 @@ struct DetailState {
     session_id: String,
     data: Option<SessionDetail>,
     error: Option<String>,
+    /// The query has answered (`data` stays `None` when the archive has no
+    /// such session yet, e.g. a live one not flushed).
+    loaded: bool,
 }
 
 fn scroll_id() -> iced::widget::Id {
@@ -202,7 +205,7 @@ impl SessionArchiveState {
     /// UI thread. The entry point for "open this session" (the list rows, and
     /// `Message::OpenSessionInArchive` from elsewhere in the app).
     pub fn open_session(&mut self, session_id: String) -> Task<Message> {
-        self.detail = Some(DetailState { session_id: session_id.clone(), data: None, error: None });
+        self.detail = Some(DetailState { session_id: session_id.clone(), data: None, error: None, loaded: false });
         let id = session_id.clone();
         Task::perform(
             async move {
@@ -278,6 +281,7 @@ impl SessionArchiveState {
             }
             ArchiveMsg::DetailLoaded(id, result) => {
                 if let Some(d) = self.detail.as_mut().filter(|d| d.session_id == id) {
+                    d.loaded = true;
                     match result {
                         Ok(data) => d.data = data.map(|b| *b),
                         Err(e) => d.error = Some(e),
@@ -505,7 +509,7 @@ fn chart_card<'a>(o: &'a Overview, metric: Metric, split: Split, mode: Mode, per
 /// The Session archive page.
 pub fn view<'a>(state: &'a SessionArchiveState) -> Element<'a, Message> {
     if let Some(d) = &state.detail {
-        let page = detail::view(&d.session_id, d.data.as_ref(), d.error.as_deref());
+        let page = detail::view(&d.session_id, d.data.as_ref(), d.error.as_deref(), d.loaded);
         return page_scroll(page, false);
     }
     let body: Element<'a, Message> = match (&state.overview, &state.error) {
@@ -640,6 +644,7 @@ mod tests {
         assert!(s.detail.as_ref().unwrap().error.is_none());
         let _ = s.update(ArchiveMsg::DetailLoaded("abc".into(), Ok(None)));
         assert!(s.detail.as_ref().unwrap().data.is_none());
+        assert!(s.detail.as_ref().unwrap().loaded, "a session the archive lacks is answered, not still loading");
     }
 
     #[test]

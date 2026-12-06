@@ -14,6 +14,9 @@ use crate::fonts;
 use crate::theme as t;
 use crate::views::text;
 
+/// The cost detail's link to the Session archive.
+pub const ARCHIVE_LINK: &str = "See in Session archive";
+
 /// The cost gauge's text when a model has no price.
 pub const COST_UNAVAILABLE: &str = "cost unavailable";
 
@@ -156,15 +159,13 @@ fn event_time(time: Option<chrono::DateTime<chrono::Utc>>) -> String {
 
 /// Hook for JRST-744: the message its "See in Session archive" link sends
 /// (opens that session's detail in the Session archive Tab).
-#[allow(dead_code)]
 pub fn archive_link_message(session_id: &str) -> Message {
     Message::OpenSessionInArchive(session_id.to_string())
 }
 
 /// The estimated cost by model and token type, labelled as an estimate at
 /// API rates; unknown models read "cost unavailable" with the unpriced-turn
-/// count. JRST-744 adds the "See in Session archive" link at the bottom
-/// (use `archive_link_message`).
+/// count, then the "See in Session archive" link (JRST-744).
 fn cost_detail<'a>(g: &Gauges) -> Element<'a, Message> {
     let mut col = column![
         kv("Estimated cost", cost_text(Some(g)), false),
@@ -194,6 +195,12 @@ fn cost_detail<'a>(g: &Gauges) -> Element<'a, Message> {
         }
         col = col.push(kv("Model total", usd_text(m.total()), false));
     }
+    col = col.push(
+        button(text(ARCHIVE_LINK).size(12).color(t::accent()))
+            .padding([2, 0])
+            .on_press(archive_link_message(&g.session_id))
+            .style(|_theme: &Theme, _status| button::Style { background: None, text_color: t::accent(), ..Default::default() }),
+    );
     col.into()
 }
 
@@ -353,6 +360,12 @@ mod tests {
     use super::*;
     use crate::claude::figures::cache::CacheFigures;
     use crate::claude::figures::context::{figures_for, ContextWindow};
+
+    #[test]
+    fn the_archive_link_opens_that_session() {
+        assert!(matches!(archive_link_message("abc"), Message::OpenSessionInArchive(id) if id == "abc"));
+        let _ = cost_detail(&gauges(Some(1.0)));
+    }
 
     fn gauges(cost: Option<f64>) -> Gauges {
         let mut cache = CacheFigures::default();
