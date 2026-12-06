@@ -19,6 +19,7 @@ impl App {
         match output {
             Output::Ready(sender) => self.claude_watcher = Some(sender),
             Output::Event(Event::SessionsChanged { live, .. }) => self.claude_live = live,
+            Output::Event(Event::UsageChanged(state)) => self.claude_usage = state,
         }
         Task::none()
     }

@@ -3,6 +3,8 @@ use super::test_support::{FakeProcesses, TempDir};
 use super::*;
 use std::time::Duration;
 
+mod usage;
+
 const STARTED: i64 = 1_796_524_775;
 /// The fixture's wall clock, epoch ms.
 const NOW_MS: i64 = 1_800_000_000_000;
@@ -10,6 +12,7 @@ const NOW_MS: i64 = 1_800_000_000_000;
 struct Fixture {
     home: TempDir,
     data: TempDir,
+    claude_json: PathBuf,
     procs: Arc<FakeProcesses>,
 }
 
@@ -17,13 +20,16 @@ impl Fixture {
     fn new() -> Self {
         let home = TempDir::new();
         std::fs::create_dir_all(home.path().join("sessions")).unwrap();
-        Fixture { home, data: TempDir::new(), procs: FakeProcesses::new() }
+        let data = TempDir::new();
+        let claude_json = data.path().join("dot-claude.json");
+        Fixture { home, data, claude_json, procs: FakeProcesses::new() }
     }
 
     fn watcher(&self) -> Watcher {
         Watcher::new(WatcherConfig {
             claude_home: self.home.path().to_path_buf(),
             app_data: self.data.path().to_path_buf(),
+            claude_json: self.claude_json.clone(),
             probe: self.procs.clone(),
             now_ms: Arc::new(|| NOW_MS),
         })
@@ -59,6 +65,7 @@ fn changes(events: Vec<Event>) -> Vec<SessionChange> {
         .into_iter()
         .flat_map(|e| match e {
             Event::SessionsChanged { changes, .. } => changes,
+            Event::UsageChanged(_) => Vec::new(),
         })
         .collect()
 }

@@ -1395,6 +1395,8 @@ pub struct App {
     claude_watcher: Option<crate::claude::watcher::CommandSender>,
     /// Claude sessions running on this device now, as the watcher last said.
     claude_live: Vec<crate::claude::watcher::LiveSession>,
+    /// The account's Usage as the watcher last read it.
+    claude_usage: crate::claude::watcher::UsageState,
     /// Where the app runs from; `Disabled` in dev builds (no `.app`).
     install: crate::updater::install::InstallContext,
     /// The updater's I/O. Tasks hold a clone of the Arc.
@@ -4531,6 +4533,7 @@ impl App {
             updater,
             claude_watcher: None,
             claude_live: Vec::new(),
+            claude_usage: crate::claude::watcher::UsageState::NotSetUp,
             install,
             update_edge: std::sync::Arc::new(crate::updater::edge::HttpEdge::from_env()),
             restart_exiting: false,

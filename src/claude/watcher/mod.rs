@@ -15,6 +15,7 @@ mod runner;
 mod terminals;
 mod session;
 mod transcript_path;
+mod usage_feed;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]
@@ -22,6 +23,7 @@ mod tests;
 
 pub use probe::{ProcessProbe, SystemProbe};
 pub use runner::{stream, CommandSender, Output};
+pub use crate::claude::usage::reading::UsageState;
 pub use session::Status;
 pub use terminals::{SessionClass, TabRef, TerminalFg, TerminalPlace, TerminalRef};
 
@@ -35,8 +37,10 @@ use std::time::Duration;
 pub struct WatcherConfig {
     /// Claude Code's home folder (production: `~/.claude`).
     pub claude_home: PathBuf,
-    /// The app's own data folder (holds the Usage file).
+    /// The app's own data folder (holds the Usage file and script).
     pub app_data: PathBuf,
+    /// Claude Code's `~/.claude.json`; only the plan fields are read.
+    pub claude_json: PathBuf,
     /// Pid liveness and process start time.
     pub probe: Arc<dyn ProcessProbe>,
     /// Wall clock, epoch milliseconds (injected so tests control it).
@@ -48,6 +52,7 @@ impl WatcherConfig {
     pub fn production() -> Self {
         WatcherConfig {
             claude_home: dirs::home_dir().unwrap_or_default().join(".claude"),
+            claude_json: dirs::home_dir().unwrap_or_default().join(".claude.json"),
             app_data: dirs::data_local_dir()
                 .unwrap_or_else(|| PathBuf::from("."))
                 .join(crate::config::APP_DIR),
@@ -101,8 +106,10 @@ pub enum SessionChange {
 }
 
 /// What the watcher tells the app.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// The account's Usage changed (or was read for the first time).
+    UsageChanged(UsageState),
     /// Live sessions changed: what changed, and the full list now (by pid).
     SessionsChanged {
         changes: Vec<SessionChange>,
@@ -134,6 +141,7 @@ pub struct Watcher {
     screen: cadence::Screen,
     /// The app's Terminals and their foreground pids, as last sent.
     terminals: Vec<TerminalFg>,
+    usage: usage_feed::UsageFeed,
     /// When the sessions folder was last read, on the caller's clock.
     last_scan: Duration,
     /// When it is next due, on the same clock.
@@ -145,6 +153,7 @@ impl Watcher {
         Watcher { config, live: BTreeMap::new(), transcripts: HashMap::new(),
             screen: cadence::Screen::default(),
             terminals: Vec::new(),
+            usage: usage_feed::UsageFeed::new(),
             last_scan: Duration::ZERO,
             next_due: Duration::ZERO,
         }
@@ -211,15 +220,19 @@ impl Watcher {
 
     /// Reads `sessions/` once. Empty when nothing changed since the last scan.
     pub fn scan(&mut self) -> Vec<Event> {
+        let mut events = Vec::new();
+        if let Some(state) = self.usage.poll(&self.config, self.last_scan) {
+            events.push(Event::UsageChanged(state));
+        }
         let now = self.read_live();
         let changes = diff(&self.live, &now);
         self.live = now;
         let ids: std::collections::HashSet<_> = self.live.values().map(|s| &s.session_id).collect();
         self.transcripts.retain(|id, _| ids.contains(id));
-        if changes.is_empty() {
-            return Vec::new();
+        if !changes.is_empty() {
+                events.push(Event::SessionsChanged { changes, live: self.live() });
         }
-        vec![Event::SessionsChanged { changes, live: self.live() }]
+        events
     }
 
     /// Every pid file whose process is alive and is the same process.

@@ -1,0 +1,116 @@
+//! The Usage feed inside the watcher: looks at the Usage file's modified time
+//! on the watcher's own clock and reads it only when it changed (ADR 0006).
+//! Costs per poll: two or three `stat`s; a file read only on change.
+
+use super::WatcherConfig;
+use crate::claude::usage::reading::{
+    parse_account, parse_usage_file, Account, FileContent, Reading, UsageState,
+};
+use crate::claude::usage::{script_path, usage_file_path};
+use std::path::Path;
+use std::time::Duration;
+
+/// `~/.claude.json` is large and rewritten by Claude Code all day, while the
+/// plan in it almost never changes: read it at most this often.
+const ACCOUNT_REREAD: Duration = Duration::from_secs(60);
+
+/// A file's change marker: modified time (epoch ms) and size.
+type Stamp = (i64, u64);
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some((modified.as_millis() as i64, meta.len()))
+}
+
+pub struct UsageFeed {
+    /// What the app was last told (it starts out assuming "not set up").
+    emitted: UsageState,
+    file_stamp: Option<Stamp>,
+    content: Option<FileContent>,
+    account_stamp: Option<Stamp>,
+    account: Account,
+    account_read_at: Option<Duration>,
+}
+
+impl UsageFeed {
+    pub fn new() -> Self {
+        UsageFeed {
+            emitted: UsageState::NotSetUp,
+            file_stamp: None,
+            content: None,
+            account_stamp: None,
+            account: Account::Unknown,
+            account_read_at: None,
+        }
+    }
+
+    /// The new state if it differs from the last one reported.
+    pub fn poll(&mut self, config: &WatcherConfig, now: Duration) -> Option<UsageState> {
+        self.refresh_file(config);
+        self.refresh_account(config, now);
+        let state = self.state(config);
+        if state == self.emitted {
+            return None;
+        }
+        self.emitted = state.clone();
+        Some(state)
+    }
+
+    /// Reads the Usage file only when its stamp changed.
+    fn refresh_file(&mut self, config: &WatcherConfig) {
+        let path = usage_file_path(&config.app_data);
+        let now = stamp(&path);
+        if now == self.file_stamp {
+            return;
+        }
+        self.file_stamp = now;
+        match now {
+            None => self.content = None,
+            Some(_) => {
+                // An unreadable or torn file keeps the last good content.
+                if let Some(content) = std::fs::read_to_string(&path).ok().and_then(|t| parse_usage_file(&t)) {
+                    self.content = Some(content);
+                }
+            }
+        }
+    }
+
+    fn refresh_account(&mut self, config: &WatcherConfig, now: Duration) {
+        let current = stamp(&config.claude_json);
+        if current == self.account_stamp && self.account_read_at.is_some() {
+            return;
+        }
+        if self.account_read_at.is_some_and(|at| now.saturating_sub(at) < ACCOUNT_REREAD) {
+            return;
+        }
+        self.account_stamp = current;
+        self.account_read_at = Some(now);
+        self.account = match std::fs::read_to_string(&config.claude_json) {
+            Ok(text) => parse_account(&text),
+            Err(_) => Account::Unknown,
+        };
+    }
+
+    fn state(&self, config: &WatcherConfig) -> UsageState {
+        if !script_path(&config.app_data).is_file() {
+            return UsageState::NotSetUp;
+        }
+        if self.account == Account::NoAccount {
+            return UsageState::NoPlan;
+        }
+        match (&self.content, self.file_stamp) {
+            (Some(FileContent::NoPlan), _) => UsageState::NoPlan,
+            (Some(FileContent::Windows { five_hour, seven_day }), Some((read_at_ms, _))) => {
+                UsageState::Reading {
+                    plan: match &self.account {
+                        Account::Plan(label) => label.clone(),
+                        _ => None,
+                    },
+                    reading: Reading { five_hour: *five_hour, seven_day: *seven_day, read_at_ms },
+                }
+            }
+            _ => UsageState::Waiting,
+        }
+    }
+}
