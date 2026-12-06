@@ -8,6 +8,7 @@ use iced::widget::{button, column, container, row, Space};
 use iced::{Alignment, Element, Length, Theme};
 
 use crate::app::Message;
+use crate::claude::pane::{PickGroups, PickRow};
 use crate::terminal::TerminalMessage;
 use crate::theme as t;
 use crate::views::text;
@@ -19,6 +20,8 @@ pub struct ClaudePaneView {
     pub slot: usize,
     pub pinned: bool,
     pub subject: Subject,
+    /// The pin picker's sessions, when it is open (always in the empty state).
+    pub picker: Option<PickGroups>,
 }
 
 /// What the pane is showing.
@@ -58,21 +61,71 @@ impl ClaudePaneView {
 /// What a Claude pane draws inside its panel.
 pub fn body<'a>(pane: ClaudePaneView) -> Element<'a, Message> {
     let (slot, pinned) = (pane.slot, pane.pinned);
+    let picker = pane.picker.map(|g| picker_list(slot, g));
     match pane.subject {
         Subject::NoSession => {
             let head = row![Space::new().width(Length::Fill), chip(slot, pinned, None)].align_y(Alignment::Center);
-            column![head, centred(EMPTY_TEXT)].spacing(6).height(Length::Fill).into()
+            let mut col = column![head, centred(EMPTY_TEXT)].spacing(6).height(Length::Fill);
+            if let Some(list) = picker {
+                col = col.push(list);
+            }
+            col.into()
         }
         Subject::Session(h) => {
-            let head = header(&h, chip(slot, pinned, Some(&h.session_id)));
+            let head = header(&h, slot, pinned, chip(slot, pinned, Some(&h.session_id)));
             let rule = iced::widget::rule::horizontal(1);
             let mut col = column![head, rule].spacing(6).height(Length::Fill);
             if let Some(line) = following_line(&h) {
                 col = col.push(text(line).size(11).color(t::text_muted()));
             }
+            if let Some(list) = picker {
+                col = col.push(list);
+            }
             col.push(transcript_slot(&h)).into()
         }
     }
+}
+
+/// The pin picker: live sessions in three groups. A row pins the pane.
+fn picker_list<'a>(slot: usize, groups: PickGroups) -> Element<'a, Message> {
+    if groups.is_empty() {
+        return text("No live Claude sessions").size(11).color(t::text_muted()).into();
+    }
+    let mut col = column![].spacing(2);
+    for (label, rows) in [
+        ("This tab", groups.this_tab),
+        ("Other tabs", groups.other_tabs),
+        ("Outside the app", groups.outside),
+    ] {
+        if rows.is_empty() {
+            continue;
+        }
+        col = col.push(text(label).size(10).color(t::text_muted()));
+        for r in rows {
+            col = col.push(picker_row(slot, r));
+        }
+    }
+    crate::views::scrollbar::scrollable(col).height(Length::Shrink).into()
+}
+
+fn picker_row<'a>(slot: usize, r: PickRow) -> Element<'a, Message> {
+    let folder = r.folder.unwrap_or_default();
+    let line = row![
+        container(text(r.title).size(12).wrapping(iced::widget::text::Wrapping::None)).clip(true).width(Length::FillPortion(3)),
+        container(text(folder).size(11).color(t::text_muted()).wrapping(iced::widget::text::Wrapping::None))
+            .clip(true)
+            .width(Length::FillPortion(3)),
+        text(r.place).size(11).color(t::text_secondary()),
+        text(r.status).size(11).color(t::text_secondary()),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    button(line)
+        .padding([2, 6])
+        .width(Length::Fill)
+        .on_press(Message::Terminal(TerminalMessage::PinClaudePane(slot, r.session_id)))
+        .style(chip_style)
+        .into()
 }
 
 /// What a following pane with no session says.
@@ -120,6 +173,15 @@ fn chip<'a>(slot: usize, pinned: bool, session: Option<&str>) -> Element<'a, Mes
     button(content).padding([1, 6]).on_press_maybe(message).style(chip_style).into()
 }
 
+/// Opens the pin picker (a pinned pane can be re-pinned to another session).
+fn pick_button<'a>(slot: usize, _pinned: bool) -> Element<'a, Message> {
+    button(text("Pick\u{2026}").size(11))
+        .padding([1, 6])
+        .on_press(Message::Terminal(TerminalMessage::ToggleClaudePicker(slot)))
+        .style(chip_style)
+        .into()
+}
+
 fn dot<'a>() -> Element<'a, Message> {
     container(Space::new().width(6).height(6))
         .style(|_theme: &Theme| container::Style {
@@ -140,7 +202,7 @@ fn chip_style(_theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-fn header<'a>(h: &SessionHeader, chip: Element<'a, Message>) -> Element<'a, Message> {
+fn header<'a>(h: &SessionHeader, slot: usize, pinned: bool, chip: Element<'a, Message>) -> Element<'a, Message> {
     let status_color = if h.frozen { t::text_muted() } else { t::text_secondary() };
     row![
         crate::views::terminal_mark::mark(crate::terminal_list::ProgramKind::Claude),
@@ -153,6 +215,7 @@ fn header<'a>(h: &SessionHeader, chip: Element<'a, Message>) -> Element<'a, Mess
         .clip(true)
         .width(Length::Fill),
         text(h.status.clone()).size(11).color(status_color),
+        pick_button(slot, pinned),
         chip,
     ]
     .spacing(8)

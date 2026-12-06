@@ -150,6 +150,8 @@ pub enum TerminalMessage {
     /// The chip on a pinned pane: follow again. Refused when the Tab
     /// already has a following pane.
     FollowClaudePane(usize),
+    /// The pin picker's button on a Claude pane: open or close its list.
+    ToggleClaudePicker(usize),
     /// The strip menu's "Unsplit": back to one pane showing the focused
     /// Terminal. The others stay open in the strip.
     Unsplit,
@@ -389,6 +391,8 @@ pub struct TerminalState {
     /// Each Tab's most recently focused Terminal. Focusing a Claude pane
     /// doesn't change it, so a following pane keeps its subject.
     claude_focus: HashMap<TabId, TerminalId>,
+    /// The Claude pane (position) whose pin picker is open.
+    claude_picker: Option<usize>,
 }
 
 /// A banner about one Terminal, for the app to post. A click on it reveals
@@ -452,6 +456,7 @@ impl TerminalState {
             list: Default::default(),
             activity: super::activity::ActivityProbe::new(),
             claude_focus: HashMap::new(),
+            claude_picker: None,
         }
     }
 
@@ -884,6 +889,10 @@ impl TerminalState {
             }
             TerminalMessage::PinClaudePane(slot, session_id) => {
                 self.panel.pin_claude(slot, &session_id);
+                self.claude_picker = None;
+            }
+            TerminalMessage::ToggleClaudePicker(slot) => {
+                self.claude_picker = if self.claude_picker == Some(slot) { None } else { Some(slot) };
             }
             TerminalMessage::FollowClaudePane(slot) => {
                 if !self.panel.follow_claude(slot) {
@@ -1494,7 +1503,22 @@ impl TerminalState {
                 ),
             },
         };
-        ClaudePaneView { slot, pinned, subject }
+        // The picker is open on request, and always in the empty state.
+        let picker = (self.claude_picker == Some(slot) || matches!(subject, Subject::NoSession)).then(|| {
+            crate::claude::pane::pick_groups(
+                feed.live,
+                scope.tab.uuid(),
+                |t| {
+                    self.roster
+                        .records()
+                        .iter()
+                        .find(|r| r.id.0 == t)
+                        .map_or_else(|| "a closed Terminal".to_string(), |r| r.name.clone())
+                },
+                feed.home,
+            )
+        });
+        ClaudePaneView { slot, pinned, subject, picker }
     }
 
     pub fn subscription(&self, modal_open: bool) -> Subscription<Message> {
@@ -2648,7 +2672,7 @@ mod tests {
         t.restore_panel(&panel("single", [Some("k1"), None, None, None]));
         t.sync(None);
         assert!(!t.panel_showing(None));
-        assert!(t.panel_view(None, &[], crate::claude::pane::Feed { panes: &Default::default(), now_ms: 0, home: None }).is_none());
+        assert!(t.panel_view(None, &[], crate::claude::pane::Feed { live: &[], panes: &Default::default(), now_ms: 0, home: None }).is_none());
         assert!(!t.takes_keys(false));
     }
 

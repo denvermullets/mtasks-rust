@@ -60,6 +60,17 @@ impl Card {
         self.session_id.chars().take(8).collect()
     }
 
+    /// "Working", "Idle" or "Waiting" (no elapsed time).
+    pub fn status_word(&self) -> &str {
+        match &self.status {
+            Some(Status::Busy) => "Working",
+            Some(Status::Waiting) => "Waiting",
+            Some(Status::Shell) => "Running a command",
+            Some(Status::Other(w)) => w,
+            Some(Status::Idle) | None => "Idle",
+        }
+    }
+
     /// The header's status: "Working · 12m 40s", "Idle", "Waiting", or for
     /// an ended session "Ended · 14:32".
     pub fn status_text(&self, now_ms: i64) -> String {
@@ -235,9 +246,69 @@ impl ClaudePanes {
     }
 }
 
+/// One live session in a picker (the pin picker, the command palette).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickRow {
+    pub session_id: String,
+    /// Session name (or its folder / id while it has no name).
+    pub title: String,
+    /// The session's folder, shortened with `~`.
+    pub folder: Option<String>,
+    /// The Terminal's name, or "outside" for a session outside the app.
+    pub place: String,
+    /// "Working", "Idle" or "Waiting".
+    pub status: String,
+}
+
+/// Live sessions as a tab sees them (ADR 0004): in its own Terminals, in
+/// other tabs' Terminals, or outside the app.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PickGroups {
+    pub this_tab: Vec<PickRow>,
+    pub other_tabs: Vec<PickRow>,
+    pub outside: Vec<PickRow>,
+}
+
+impl PickGroups {
+    pub fn is_empty(&self) -> bool {
+        self.this_tab.is_empty() && self.other_tabs.is_empty() && self.outside.is_empty()
+    }
+}
+
+/// Groups `live` for `tab`. `terminal_name` names a Terminal by id.
+pub fn pick_groups(
+    live: &[LiveSession],
+    tab: TabRef,
+    terminal_name: impl Fn(TerminalRef) -> String,
+    home: Option<&str>,
+) -> PickGroups {
+    use super::watcher::SessionClass;
+    let mut groups = PickGroups::default();
+    for s in live {
+        let card = Card::from_live(s);
+        let (list, place) = match s.class_for(&tab) {
+            SessionClass::ThisTab(t) => (&mut groups.this_tab, terminal_name(t)),
+            SessionClass::OtherTab(p) => (&mut groups.other_tabs, terminal_name(p.terminal)),
+            SessionClass::Outside => (&mut groups.outside, "outside".to_string()),
+        };
+        list.push(PickRow {
+            session_id: s.session_id.clone(),
+            title: card.title(home),
+            folder: s.cwd.as_deref().filter(|c| !c.is_empty()).map(|c| shorten_home(c, home)),
+            place,
+            status: card.status_word().to_string(),
+        });
+    }
+    for list in [&mut groups.this_tab, &mut groups.other_tabs, &mut groups.outside] {
+        list.sort_by(|a, b| a.title.cmp(&b.title).then_with(|| a.session_id.cmp(&b.session_id)));
+    }
+    groups
+}
+
 /// What `panel_view` needs to draw Claude panes.
 #[derive(Clone, Copy)]
 pub struct Feed<'a> {
+    pub live: &'a [LiveSession],
     pub panes: &'a ClaudePanes,
     pub now_ms: i64,
     pub home: Option<&'a str>,
@@ -372,6 +443,21 @@ mod tests {
         // Time passing doesn't move the end time.
         p.sync(&terms, &[], 9_000);
         assert_eq!(p.card("s1").and_then(|c| c.ended_at_ms), Some(2_000));
+    }
+
+    #[test]
+    fn the_picker_groups_sessions_by_where_they_run() {
+        let (a, b) = (tab(1), tab(2));
+        let mut busy = session("s3", 30, None);
+        busy.status = Some(Status::Busy);
+        let live = [session("s1", 10, Some((a, 1))), session("s2", 20, Some((b, 5))), busy];
+        let g = pick_groups(&live, a, |t| format!("T{t}"), Some("/work"));
+        assert_eq!(g.this_tab.len(), 1);
+        assert_eq!((g.this_tab[0].place.as_str(), g.this_tab[0].title.as_str()), ("T1", "name-s1"));
+        assert_eq!(g.this_tab[0].folder.as_deref(), Some("~/api"));
+        assert_eq!(g.other_tabs[0].place, "T5");
+        assert_eq!((g.outside[0].place.as_str(), g.outside[0].status.as_str()), ("outside", "Working"));
+        assert!(!g.is_empty() && PickGroups::default().is_empty());
     }
 
     #[test]

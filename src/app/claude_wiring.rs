@@ -42,6 +42,7 @@ impl App {
     /// What `panel_view` needs to draw Claude panes.
     pub(super) fn claude_feed(&self) -> crate::claude::pane::Feed<'_> {
         crate::claude::pane::Feed {
+            live: &self.claude_live,
             panes: &self.claude_panes,
             now_ms: chrono::Utc::now().timestamp_millis(),
             home: self.claude_home.as_deref(),
