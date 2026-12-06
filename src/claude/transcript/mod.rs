@@ -8,6 +8,7 @@
 
 pub mod meta;
 pub mod reader;
+pub mod rows;
 pub mod subagent;
 
 pub use meta::{Compaction, SessionMeta};
