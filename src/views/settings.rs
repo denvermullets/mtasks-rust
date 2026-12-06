@@ -434,15 +434,17 @@ fn usage_rows<'a>(form: &'a SettingsFormState) -> Vec<Element<'a, Message>> {
         .spacing(space::S3)
         .align_y(Alignment::Center)
         .push(container(status_text_el(form.usage_status.as_deref())).width(Length::Fill));
-    if !form.usage_set_up {
-        action = action.push(secondary_button("Set up Usage".into(), Some(Message::SettingsUsageSetUp)));
-    }
+    action = if form.usage_set_up {
+        action.push(secondary_button("Remove".into(), Some(Message::SettingsUsageRemove)))
+    } else {
+        action.push(secondary_button("Set up Usage".into(), Some(Message::SettingsUsageSetUp)))
+    };
     vec![
         value_row("Usage", state.into()),
         text(
             "Set up Usage backs up ~/.claude/settings.json, then sets a small script as Claude Code's \
              status line. It keeps your plan's 5h and weekly numbers and passes everything on to the \
-             status line you had before.",
+             status line you had before. Remove puts your previous setting back exactly and deletes the script.",
         )
         .size(type_scale::XS)
         .color(t::text_muted())

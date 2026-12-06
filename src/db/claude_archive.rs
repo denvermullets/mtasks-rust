@@ -1,6 +1,10 @@
 //! The Session archive's local tables: Claude sessions and their Subagents.
 //! Local to this device only; nothing here is ever enqueued for Data sync.
 
+// The Claude watcher's archive import and the Session archive view (other
+// tickets) are the callers; until they land, only tests use these.
+#![allow(dead_code)]
+
 use rusqlite::{params, Connection, OptionalExtension, Result, Row};
 
 /// One Claude session. Optional fields are `None` until the transcript

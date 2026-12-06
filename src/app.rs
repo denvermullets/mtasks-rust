@@ -578,6 +578,8 @@ pub enum Message {
     SaveSettings,
     /// Settings → Usage: back up Claude's settings and install the Usage script.
     SettingsUsageSetUp,
+    /// Settings → Usage: restore the previous status line and delete the script.
+    SettingsUsageRemove,
 
     // Updates (project 320)
     /// "Check for updates" (Settings button; the palette entry reuses it): a
@@ -7949,6 +7951,20 @@ impl App {
                 }
             }
 
+
+            Message::SettingsUsageRemove => {
+                let outcome = match Self::claude_settings_path() {
+                    Some(p) => crate::claude::usage::remove(&p, &Self::app_data_dir()),
+                    None => Err("Couldn't find your home folder".to_string()),
+                };
+                self.refresh_usage_state();
+                if let Some(f) = self.settings_form.as_mut() {
+                    f.usage_status = Some(match outcome {
+                        Ok(()) => "Usage removed. Your previous status line is back.".to_string(),
+                        Err(e) => format!("Failed: {e}"),
+                    });
+                }
+            }
 
             Message::OpenWhatsNew => self.modal = Modal::WhatsNew,
 
