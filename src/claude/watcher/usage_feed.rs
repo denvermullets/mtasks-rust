@@ -14,19 +14,21 @@ use std::time::Duration;
 /// plan in it almost never changes: read it at most this often.
 const ACCOUNT_REREAD: Duration = Duration::from_secs(60);
 
-/// A file's change marker: modified time (epoch ms) and size.
-type Stamp = (i64, u64);
+/// A file's change marker: modified time (epoch ns) and size.
+type Stamp = (u128, u64);
 
 fn stamp(path: &Path) -> Option<Stamp> {
     let meta = std::fs::metadata(path).ok()?;
     let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
-    Some((modified.as_millis() as i64, meta.len()))
+    Some((modified.as_nanos(), meta.len()))
 }
 
 pub struct UsageFeed {
     /// What the app was last told (it starts out assuming "not set up").
     emitted: UsageState,
     file_stamp: Option<Stamp>,
+    /// The stamp of the file as last parsed successfully.
+    good_stamp: Option<Stamp>,
     content: Option<FileContent>,
     account_stamp: Option<Stamp>,
     account: Account,
@@ -38,6 +40,7 @@ impl UsageFeed {
         UsageFeed {
             emitted: UsageState::NotSetUp,
             file_stamp: None,
+            good_stamp: None,
             content: None,
             account_stamp: None,
             account: Account::Unknown,
@@ -66,11 +69,15 @@ impl UsageFeed {
         }
         self.file_stamp = now;
         match now {
-            None => self.content = None,
+            None => {
+                self.content = None;
+                self.good_stamp = None;
+            }
             Some(_) => {
                 // An unreadable or torn file keeps the last good content.
                 if let Some(content) = std::fs::read_to_string(&path).ok().and_then(|t| parse_usage_file(&t)) {
                     self.content = Some(content);
+                    self.good_stamp = now;
                 }
             }
         }
@@ -99,9 +106,10 @@ impl UsageFeed {
         if self.account == Account::NoAccount {
             return UsageState::NoPlan;
         }
-        match (&self.content, self.file_stamp) {
+        match (&self.content, self.good_stamp) {
             (Some(FileContent::NoPlan), _) => UsageState::NoPlan,
-            (Some(FileContent::Windows { five_hour, seven_day }), Some((read_at_ms, _))) => {
+            (Some(FileContent::Windows { five_hour, seven_day }), Some((modified_ns, _))) => {
+                let read_at_ms = (modified_ns / 1_000_000) as i64;
                 UsageState::Reading {
                     plan: match &self.account {
                         Account::Plan(label) => label.clone(),
