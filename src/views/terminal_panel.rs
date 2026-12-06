@@ -553,6 +553,8 @@ pub struct PanelView<'a> {
     pub slots: Vec<PaneView<'a>>,
     /// The team's Terminals, in strip order.
     pub items: Vec<StripItem>,
+    /// The Claude panes' strip buttons, in tree order, after the Terminals.
+    pub claude_items: Vec<ClaudeStripItem>,
     /// A line for the strip, such as an exited notice or a spawn error.
     pub note: Option<String>,
     /// The strip's starting folder and whose it is ("Project folder: api"),
@@ -573,8 +575,10 @@ pub struct PanelView<'a> {
 /// One pane of the panel.
 pub struct PaneView<'a> {
     pub slot: usize,
-    /// The canvas to draw, or `None` for an empty pane.
+    /// The canvas to draw, or `None` for an empty pane or a Claude pane.
     pub pane: Option<&'a Pane>,
+    /// The pane is a Claude pane, which draws `claude_pane::body` instead.
+    pub claude: Option<crate::terminal::pane_tree::ClaudePane>,
     /// Under 20x4 cells: say so instead of drawing.
     pub too_small: bool,
     /// For an empty pane: the team's Terminals no pane shows.
@@ -671,6 +675,18 @@ pub struct StripItem {
     pub editing: Option<String>,
 }
 
+/// One Claude pane in the strip. It is not a Terminal: no dot, no rename, no
+/// drag.
+pub struct ClaudeStripItem {
+    /// The pane's position in tree order.
+    pub slot: usize,
+    pub pinned: bool,
+    /// The session's name, once the pane has one to show.
+    pub session: Option<String>,
+    /// The pane has focus.
+    pub active: bool,
+}
+
 /// An ask-first dialog for closing a busy Terminal or quitting with one.
 pub fn confirm_modal<'a>(
     title: &'a str,
@@ -728,6 +744,37 @@ const RENAME_KEY: &str = "terminal-rename";
 
 pub fn rename_input_id() -> iced::widget::Id {
     crate::undo_input::id(RENAME_KEY)
+}
+
+/// A pin, drawn at the strip button's end when the pane is pinned.
+const ICON_PIN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5l4 4-2 .5-2.5 2.5.5 2.5-1 1-2.5-2.5-3.5 3.5M6.5 4.5l-1 1 5 5"/></svg>"##;
+
+/// A Claude pane's strip button: the Claude mark, "Claude" and the session
+/// name, with a pin glyph when pinned. Clicking it focuses the pane.
+fn claude_strip_button<'a>(item: ClaudeStripItem) -> Element<'a, Message> {
+    let active = item.active;
+    let color = if active { t::text_primary() } else { t::text_secondary() };
+    let mut content = row![
+        crate::views::terminal_mark::mark(crate::terminal_list::ProgramKind::Claude),
+        text("Claude").size(12).color(color),
+    ]
+    .spacing(6)
+    .align_y(iced::Alignment::Center);
+    if let Some(name) = item.session {
+        content = content.push(text(name).size(12).color(t::text_muted()));
+    }
+    if item.pinned {
+        content = content.push(strip_icon_sized(ICON_PIN, t::text_muted(), 12.0));
+    }
+    let chip = container(content).padding([2, 8]).style(move |_theme: &Theme| container::Style {
+        background: active.then(|| iced::Background::Color(t::bg_card_focused())),
+        border: iced::Border { radius: 4.0.into(), ..Default::default() },
+        ..Default::default()
+    });
+    iced::widget::mouse_area(chip)
+        .on_press(Message::Terminal(TerminalMessage::FocusPane(item.slot)))
+        .interaction(mouse::Interaction::Pointer)
+        .into()
 }
 
 fn strip_button<'a>(item: StripItem) -> Element<'a, Message> {
@@ -1158,6 +1205,7 @@ fn git_files<'a>(s: &GitStatus) -> Element<'a, Message> {
 fn pane_body<'a>(pv: PaneView<'a>) -> Element<'a, Message> {
     let slot = pv.slot;
     let inner: Element<'a, Message> = match pv.pane {
+        None if pv.claude.is_some() => crate::views::claude_pane::body(),
         Some(_) if pv.too_small => container(text("Too small").size(12).color(t::text_muted()))
             .center_x(Length::Fill)
             .center_y(Length::Fill)
@@ -1224,6 +1272,9 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
                     .style(button::text),
             );
         }
+    }
+    for item in p.claude_items {
+        names = names.push(claude_strip_button(item));
     }
     if let Some(note) = p.note {
         names = names.push(text(note).size(12).color(t::text_muted()));

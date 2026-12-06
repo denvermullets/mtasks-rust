@@ -1439,6 +1439,11 @@ impl App {
             PaletteNav::SplitTerminal => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::Split))
             }
+            PaletteNav::ShowClaudePane { enabled } => {
+                if enabled {
+                    return self.update(Message::Terminal(crate::terminal::TerminalMessage::ShowClaudePane));
+                }
+            }
             PaletteNav::UnsplitTerminal => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::Unsplit))
             }
@@ -1513,6 +1518,7 @@ impl App {
             terminal_focus: self.terminals.palette_focus(self.panel_scope().as_ref()),
             terminal_panel_showing: self.terminals.panel_showing(self.panel_scope().as_ref()),
             terminal_pane_count: self.terminals.palette_pane_count(self.panel_scope().as_ref()),
+            claude_pane: self.terminals.palette_claude_pane(self.panel_scope().as_ref()),
             other_terminals: self.terminals.palette_terminals(self.panel_scope().as_ref()),
             terminals: self.palette_open_terminals(),
             project_cards_stacked: self.config.project_cards_stacked,
@@ -7770,6 +7776,10 @@ impl App {
                 }
             }
             Message::PaletteChoose(nav) => {
+                // A listed-but-disabled row keeps the palette open.
+                if nav.is_disabled() {
+                    return Task::none();
+                }
                 self.modal = Modal::None;
                 // A result that opens a page always opens in a new Tab, so the
                 // Tab the palette was opened over (and its Terminals) stays

@@ -1141,6 +1141,13 @@ impl PaneTree {
     }
 }
 
+impl PaneTree {
+    /// Replace the content of the Pane at tree-order `at`. A no-op past the end.
+    pub fn set_pane(&mut self, at: usize, content: PaneContent) {
+        set_nth_pane(&mut self.root, at, content);
+    }
+}
+
 /// Set the `n`th Pane's content. A no-op if `n` is out of range.
 fn set_nth_pane(node: &mut PaneNode, n: usize, value: PaneContent) {
     fn go(node: &mut PaneNode, n: &mut usize, value: &PaneContent) -> bool {

@@ -1,7 +1,7 @@
 //! Panel rules with no Iced and no engine: sizes, which Terminal a pane
 //! shows, and what Cmd+J does. `PanelState` is the active Tab's panel state;
 //! other Tabs park theirs as a `StoredPanel` (keys, not ids).
-use super::pane_tree::{normalize, screen_axis, PaneContent, PaneNode, PaneTree, ScreenAxis, SplitAxis, StoredTree};
+use super::pane_tree::{normalize, screen_axis, ClaudePane, PaneContent, PaneNode, PaneTree, ScreenAxis, SplitAxis, StoredTree};
 use super::TerminalId;
 use crate::db::panel_states::{StoredGroup, StoredPanel};
 use crate::window_arrangement::{Arrangement, Dock as ArrangedDock};
@@ -55,6 +55,19 @@ impl Default for PanelState {
     fn default() -> Self {
         PanelState { visible: false, height: None, tree: PaneTree::single_empty(), focused_pane: 0, groups: Vec::new() }
     }
+}
+
+/// What "Show Claude pane" did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShowClaude {
+    /// The Tab's following Claude pane was showing; it took focus.
+    Focused(usize),
+    /// It was in a parked split, which came back with it focused.
+    Restored(usize),
+    /// A new following pane was split off the focused pane (position).
+    Opened(usize),
+    /// Four panes are showing and the Tab has no following pane.
+    FourPanes,
 }
 
 /// One entry of the strip: a group's Terminals, in pane order.
@@ -302,6 +315,35 @@ impl PanelState {
     /// any parked group.
     pub fn leave_groups(&mut self, id: TerminalId) {
         self.tidy_groups(|m| m != id);
+    }
+
+    /// Whether the Tab has a following Claude pane, showing or parked.
+    pub fn has_following(&self) -> bool {
+        self.tree.following_position().is_some()
+            || self.groups.iter().any(|g| g.tree.following_position().is_some())
+    }
+
+    /// "Show Claude pane": focus the Tab's following Claude pane (bringing
+    /// its split back when it is parked), else split the focused pane the way
+    /// `split` does and put a following Claude pane in the new Pane. Four
+    /// panes with none following is `FourPanes` and changes nothing.
+    pub fn show_claude(&mut self, body: (f32, f32), dock: Dock) -> ShowClaude {
+        if let Some(at) = self.tree.following_position() {
+            self.focused_pane = at;
+            return ShowClaude::Focused(at);
+        }
+        if let Some(from) = self.groups.iter().position(|g| g.tree.following_position().is_some()) {
+            self.park_shown();
+            // `park_shown` pushed at the end, so `from` is still its index.
+            let g = self.groups.remove(from);
+            let at = g.tree.following_position().unwrap_or(0);
+            self.tree = g.tree;
+            self.focused_pane = at;
+            return ShowClaude::Restored(at);
+        }
+        let Some(at) = self.split(body, dock) else { return ShowClaude::FourPanes };
+        self.tree.set_pane(at, PaneContent::Claude(ClaudePane::Following));
+        ShowClaude::Opened(at)
     }
 
     /// Move focus to the next (`1`) or previous (`-1`) pane in tree order,
@@ -1037,6 +1079,116 @@ mod tests {
         p.show(c);
         assert_eq!(p.focused_pane, 2);
         assert_eq!(p.groups.len(), 1);
+    }
+
+    const BODY: (f32, f32) = (800.0, 200.0);
+
+    #[test]
+    fn show_claude_splits_the_focused_pane_and_focuses_the_new_following_pane() {
+        let (a, _, _) = ids();
+        let mut p = state("single", [Some(a), None, None, None]);
+        assert_eq!(p.show_claude(BODY, Dock::Bottom), ShowClaude::Opened(1));
+        assert_eq!(
+            p.tree.contents(),
+            vec![PaneContent::Terminal(a), PaneContent::Claude(ClaudePane::Following)]
+        );
+        assert_eq!(p.focused_pane, 1);
+    }
+
+    #[test]
+    fn show_claude_again_focuses_the_existing_pane_without_a_duplicate() {
+        let (a, _, _) = ids();
+        let mut p = state("single", [Some(a), None, None, None]);
+        p.show_claude(BODY, Dock::Bottom);
+        p.focus(0);
+        assert_eq!(p.show_claude(BODY, Dock::Bottom), ShowClaude::Focused(1));
+        assert_eq!((p.pane_count(), p.focused_pane), (2, 1));
+    }
+
+    #[test]
+    fn show_claude_at_four_panes_changes_nothing_unless_one_follows() {
+        let (a, b, c) = ids();
+        let mut p = state("grid", [Some(a), Some(b), Some(c), Some(TerminalId(4))]);
+        let before = p.clone();
+        assert_eq!(p.show_claude(BODY, Dock::Bottom), ShowClaude::FourPanes);
+        assert_eq!(p, before);
+        p.tree.set_pane(3, PaneContent::Claude(ClaudePane::Following));
+        p.focus(0);
+        assert_eq!(p.show_claude(BODY, Dock::Bottom), ShowClaude::Focused(3));
+    }
+
+    #[test]
+    fn show_claude_brings_back_a_parked_split_that_holds_the_following_pane() {
+        let (a, b, c) = ids();
+        let mut p = state("single", [Some(a), None, None, None]);
+        p.show_claude(BODY, Dock::Bottom);
+        p.show(b);
+        assert_eq!(p.slots(), [Some(b), None, None, None]);
+        assert_eq!(p.groups.len(), 1, "a with its Claude pane is parked");
+        assert!(p.has_following());
+        assert_eq!(p.show_claude(BODY, Dock::Bottom), ShowClaude::Restored(1));
+        assert_eq!(p.tree.following_position(), Some(1));
+        assert_eq!(p.slots(), [Some(a), None, None, None]);
+        assert!(p.groups.is_empty(), "b is alone, so nothing is parked for it");
+        let _ = c;
+    }
+
+    #[test]
+    fn a_claude_pane_parks_and_restores_with_its_split() {
+        let (a, b, _) = ids();
+        let mut p = state("single", [Some(a), None, None, None]);
+        p.show_claude(BODY, Dock::Bottom);
+        let split = p.tree.clone();
+        p.show(b);
+        assert_eq!(p.tree.pane_count(), 1);
+        p.show(a);
+        assert_eq!(p.tree, split, "the same split, Claude pane in the same place");
+        assert_eq!(p.focused_pane, 0, "focus is on a's Pane");
+    }
+
+    #[test]
+    fn parking_and_restoring_a_terminal_beside_a_claude_pane_leaves_it_in_place() {
+        let (a, b, _) = ids();
+        let mut p = state("columns", [Some(a), Some(b), None, None]);
+        p.tree.set_pane(1, PaneContent::Claude(ClaudePane::Following));
+        let before = p.tree.clone();
+        let c = TerminalId(9);
+        p.show(c);
+        p.show(a);
+        assert_eq!(p.tree, before);
+        assert!(p.groups.is_empty());
+    }
+
+    #[test]
+    fn a_split_of_only_claude_panes_is_not_parked() {
+        let (a, _, _) = ids();
+        let mut p = state("columns", [None, None, None, None]);
+        p.tree.set_pane(0, PaneContent::Claude(ClaudePane::Pinned("s".into())));
+        p.tree.set_pane(1, PaneContent::Claude(ClaudePane::Following));
+        p.show(a);
+        assert!(p.groups.is_empty(), "no Terminal could bring it back");
+    }
+
+    #[test]
+    fn tidy_keeps_claude_panes_in_a_parked_group() {
+        let (a, b, c) = ids();
+        let mut p = state("columns", [Some(a), Some(b), None, None]);
+        p.tree.set_pane(1, PaneContent::Claude(ClaudePane::Following));
+        p.show(c);
+        p.tidy_groups(|_| true);
+        assert_eq!(p.groups.len(), 1);
+        assert_eq!(p.groups[0].tree.pane_count(), 2);
+    }
+
+    #[test]
+    fn a_new_terminal_fills_an_empty_pane_before_displacing_a_claude_pane() {
+        let (a, _, _) = ids();
+        let mut p = state("columns", [None, None, None, None]);
+        p.tree.set_pane(0, PaneContent::Claude(ClaudePane::Following));
+        assert_eq!(p.slot_for_new(), 1);
+        p.assign(1, a);
+        assert!(p.is_full());
+        assert_eq!(p.slot_for_new(), 1, "the Terminal's Pane, not the focused Claude pane's");
     }
 
     #[test]

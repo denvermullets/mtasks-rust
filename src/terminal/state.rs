@@ -25,7 +25,7 @@ use super::chip_drag::ChipDrag;
 use super::input::{self, Route};
 use super::links::Link;
 use super::pane_tree::{
-    screen_axis, DropKind, DropRefusal, DropTarget, DropZone, EdgeDrop, PaneTree, ScreenAxis, SplitAxis, SplitPath,
+    screen_axis, DropKind, DropRefusal, DropTarget, DropZone, EdgeDrop, PaneContent, PaneTree, ScreenAxis, SplitAxis, SplitPath,
 };
 use super::panel::{self, Dock, PanelState, Toggle, MAX_PANES};
 use super::program::ProgramKind;
@@ -135,6 +135,11 @@ pub enum TerminalMessage {
     /// on the focused pane (JRST-600). Unify with the chip-drop path
     /// (`apply_drop`) once both are on one branch.
     ShowOnFocusedPane(TerminalId),
+    /// "Show Claude pane" (palette, strip menu): focus the Tab's following
+    /// Claude pane, or split the focused pane and open one there.
+    ShowClaudePane,
+    /// A Claude pane's strip button: focus the pane at this position.
+    FocusPane(usize),
     /// The strip menu's "Unsplit": back to one pane showing the focused
     /// Terminal. The others stay open in the strip.
     Unsplit,
@@ -844,6 +849,27 @@ impl TerminalState {
                 self.focused = true;
                 self.create(scope, slot);
             }
+            TerminalMessage::ShowClaudePane => {
+                self.actions_menu = false;
+                if scope.is_none() {
+                    return Task::none();
+                }
+                match self.panel.show_claude(self.body(), self.dock) {
+                    panel::ShowClaude::FourPanes => return Task::none(),
+                    panel::ShowClaude::Focused(_) => {}
+                    panel::ShowClaude::Restored(_) | panel::ShowClaude::Opened(_) => {
+                        self.reshow_panes();
+                        self.sent_size.clear();
+                    }
+                }
+                self.panel.visible = true;
+                self.focused = true;
+            }
+            TerminalMessage::FocusPane(slot) => {
+                self.renaming = None;
+                self.panel.focus(slot);
+                self.focused = true;
+            }
             TerminalMessage::Unsplit => {
                 self.actions_menu = false;
                 self.panel.unsplit();
@@ -1140,6 +1166,19 @@ impl TerminalState {
         }
     }
 
+    /// Whether "Show Claude pane" can act: the panel is showing and either has
+    /// room or already has the Tab's following pane to focus.
+    pub fn palette_claude_pane(&self, scope: Option<&Scope>) -> crate::palette_results::ClaudePaneCommand {
+        use crate::palette_results::ClaudePaneCommand as C;
+        if !self.panel_showing(scope) {
+            C::Hidden
+        } else if self.panel.has_following() || self.panel.tree.can_split() {
+            C::Available
+        } else {
+            C::FourPanes
+        }
+    }
+
     /// The panel is on screen for this page.
     pub fn panel_showing(&self, scope: Option<&Scope>) -> bool {
         scope.is_some() && self.panel.visible
@@ -1185,9 +1224,14 @@ impl TerminalState {
             .into_iter()
             .filter_map(|id| Some((id, self.roster.get(id)?.name.clone())))
             .collect();
+        let contents = self.panel.tree.contents();
         let slots = (0..self.panel.pane_count())
             .map(|slot| {
                 let id = self.shown[slot];
+                let claude = match &contents[slot] {
+                    PaneContent::Claude(c) => Some(c.clone()),
+                    _ => None,
+                };
                 let too_small = self.cell.is_some_and(|c| {
                     let (cols, rows) = self.grid(c, slot);
                     panel::too_small(cols, rows)
@@ -1196,7 +1240,8 @@ impl TerminalState {
                     slot,
                     pane: id.map(|_| &self.panes[slot]),
                     too_small,
-                    offer: if id.is_none() { offer.clone() } else { Vec::new() },
+                    claude,
+                    offer: if contents[slot].is_empty() { offer.clone() } else { Vec::new() },
                     notice: id.and_then(|id| {
                         let dead = self.terminals.frame(id).is_some_and(|f| f.dead);
                         let exited = self.roster.get(id).is_some_and(|r| r.shell) && self.terminals.is_exited(id);
@@ -1250,6 +1295,19 @@ impl TerminalState {
                 })
             })
             .collect();
+        let claude_items = contents
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, c)| match c {
+                PaneContent::Claude(pane) => Some(terminal_panel::ClaudeStripItem {
+                    slot,
+                    pinned: matches!(pane, super::pane_tree::ClaudePane::Pinned(_)),
+                    session: None,
+                    active: self.panel.focused_pane == slot,
+                }),
+                _ => None,
+            })
+            .collect();
         let note = self
             .error
             .clone()
@@ -1262,6 +1320,7 @@ impl TerminalState {
             tree: &self.panel.tree,
             slots,
             items,
+            claude_items,
             dir_label: self.dir_for(scope).zip(self.dir_is_own(scope)).map(|(d, own)| {
                 let name =
                     d.file_name().map_or_else(|| d.display().to_string(), |n| n.to_string_lossy().into_owned());
