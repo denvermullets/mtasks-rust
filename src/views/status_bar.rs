@@ -1,6 +1,7 @@
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, FixedOffset, Local, TimeZone, Utc};
+use crate::claude::usage::reading::{Reading, UsageState, Window};
 use iced::advanced::svg::Handle;
 use iced::widget::{container, row, svg, tooltip};
 use crate::views::text;
@@ -20,8 +21,7 @@ pub fn view<'a>(
     token_configured: bool,
     inaccessible_teams: &[String],
     read_only: bool,
-    in_inbox: bool,
-    on_project: bool,
+    usage: &UsageState,
     update_chip: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let status = sync_status(
@@ -32,12 +32,8 @@ pub fn view<'a>(
         token_configured,
     );
 
-    let mut bar = row![].spacing(16).push(
-        text(crate::shortcuts::bar_hint(in_inbox, on_project))
-            .size(12)
-            .color(t::text_muted())
-            .width(Length::Fill),
-    );
+    let now = Local::now();
+    let mut bar = row![].spacing(16).push(usage_view(usage, now.timestamp_millis(), *now.offset()));
 
     if let Some(msg) = config_error {
         bar = bar.push(
@@ -77,6 +73,90 @@ pub fn view<'a>(
 
     // On the window background under the panels, no box of its own.
     container(bar).padding([6, 14]).width(Length::Fill).into()
+}
+
+/// One rate-limit window as the bar words it.
+#[derive(Debug, Clone, PartialEq)]
+struct WindowText {
+    label: &'static str,
+    /// `42%`
+    pct: String,
+    /// `resets 3:40pm`
+    detail: String,
+}
+
+/// The Usage line: plan label, then each window.
+#[derive(Debug, Clone, PartialEq)]
+struct UsageLine {
+    plan: Option<String>,
+    windows: Vec<WindowText>,
+}
+
+/// "3:40pm" for a reset later today, "Tue 7:20pm" for another day; `:00` is
+/// dropped from whole hours ("4pm"). `off` is the local timezone offset.
+fn format_reset(resets_at: i64, now: i64, off: FixedOffset) -> String {
+    let Some(at) = off.timestamp_opt(resets_at, 0).single() else {
+        return String::new();
+    };
+    let time = if chrono::Timelike::minute(&at) == 0 {
+        at.format("%-I%P").to_string()
+    } else {
+        at.format("%-I:%M%P").to_string()
+    };
+    let today = off.timestamp_opt(now, 0).single().map(|n| n.date_naive());
+    if Some(at.date_naive()) == today {
+        time
+    } else {
+        format!("{} {}", at.format("%a"), time)
+    }
+}
+
+fn window_text(label: &'static str, w: &Window, now: i64, off: FixedOffset) -> WindowText {
+    let detail = match w.resets_at {
+        Some(at) => format!("resets {}", format_reset(at, now, off)),
+        None => String::new(),
+    };
+    WindowText { label, pct: format!("{}%", w.used_percentage.round() as i64), detail }
+}
+
+fn usage_line(plan: Option<&str>, reading: &Reading, now_ms: i64, off: FixedOffset) -> UsageLine {
+    let now = now_ms / 1000;
+    let windows = [("5h", reading.five_hour), ("Week", reading.seven_day)]
+        .into_iter()
+        .filter_map(|(label, w)| w.map(|w| window_text(label, &w, now, off)))
+        .collect();
+    UsageLine { plan: plan.map(str::to_string), windows }
+}
+
+fn usage_view<'a>(usage: &UsageState, now_ms: i64, off: FixedOffset) -> Element<'a, Message> {
+    let sep = || text("\u{2502}").size(TEXT_SIZE).color(t::text_faint());
+    let mut line = row![].spacing(8).align_y(Alignment::Center);
+    match usage {
+        UsageState::Reading { plan, reading } => {
+            let l = usage_line(plan.as_deref(), reading, now_ms, off);
+            let mut first = true;
+            if let Some(p) = l.plan {
+                line = line.push(text(p).size(TEXT_SIZE).color(t::text_primary()));
+                first = false;
+            }
+            for w in l.windows {
+                if !first {
+                    line = line.push(sep());
+                }
+                first = false;
+                line = line.push(
+                    row![
+                        text(w.label).size(TEXT_SIZE).color(t::text_muted()),
+                        text(w.pct).size(TEXT_SIZE).font(crate::fonts::code()).color(t::text_primary()),
+                        text(format!("\u{00B7} {}", w.detail)).size(TEXT_SIZE).color(t::text_muted()),
+                    ]
+                    .spacing(4),
+                );
+            }
+        }
+        _ => {}
+    }
+    container(line).width(Length::Fill).into()
 }
 
 const TEXT_SIZE: f32 = 12.0;
@@ -229,16 +309,52 @@ mod tests {
         assert!(TIME_CHARS * MONO_ADVANCE_EM >= 7.0 * 0.6);
     }
 
-    #[test]
-    fn project_page_hint_shows_the_properties_key_and_keeps_help() {
-        let hint = crate::shortcuts::bar_hint(false, true);
-        assert!(hint.contains("[/]properties"));
-        assert!(hint.contains("[?]help"));
+    fn off() -> FixedOffset {
+        FixedOffset::west_opt(5 * 3600).unwrap()
+    }
+
+    /// Epoch seconds for a local wall-clock time at UTC-5.
+    fn at(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> i64 {
+        off().with_ymd_and_hms(y, mo, d, h, mi, 0).unwrap().timestamp()
+    }
+
+    // 2026-12-08 is a Tuesday.
+    fn now() -> i64 {
+        at(2026, 12, 6, 13, 0)
+    }
+
+    fn win(pct: f64, resets_at: i64) -> Window {
+        Window { used_percentage: pct, resets_at: Some(resets_at) }
     }
 
     #[test]
-    fn other_pages_do_not_advertise_properties() {
-        assert!(!crate::shortcuts::bar_hint(false, false).contains("[/]properties"));
-        assert!(!crate::shortcuts::bar_hint(true, false).contains("[/]properties"));
+    fn a_same_day_reset_is_a_clock_time() {
+        assert_eq!(format_reset(at(2026, 12, 6, 15, 40), now(), off()), "3:40pm");
+    }
+
+    #[test]
+    fn another_day_adds_the_weekday() {
+        assert_eq!(format_reset(at(2026, 12, 8, 19, 20), now(), off()), "Tue 7:20pm");
+    }
+
+    #[test]
+    fn whole_hours_drop_the_zero_minutes() {
+        assert_eq!(format_reset(at(2026, 12, 6, 16, 0), now(), off()), "4pm");
+        assert_eq!(format_reset(at(2026, 12, 8, 0, 0), now(), off()), "Tue 12am");
+        assert_eq!(format_reset(at(2026, 12, 6, 15, 5), now(), off()), "3:05pm");
+    }
+
+    #[test]
+    fn a_normal_reading_reads_plan_then_both_windows() {
+        let reading = Reading {
+            five_hour: Some(win(42.4, at(2026, 12, 6, 15, 40))),
+            seven_day: Some(win(13.0, at(2026, 12, 8, 19, 20))),
+            context_window_size: None,
+            read_at_ms: now() * 1000,
+        };
+        let l = usage_line(Some("Max 20x"), &reading, now() * 1000, off());
+        assert_eq!(l.plan.as_deref(), Some("Max 20x"));
+        let got: Vec<_> = l.windows.iter().map(|w| format!("{} {} {}", w.label, w.pct, w.detail)).collect();
+        assert_eq!(got, ["5h 42% resets 3:40pm", "Week 13% resets Tue 7:20pm"]);
     }
 }

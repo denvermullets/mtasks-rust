@@ -10027,8 +10027,7 @@ impl App {
             token_configured,
             &self.inaccessible_teams,
             self.sync_read_only,
-            self.view == View::Inbox,
-            matches!(self.view, View::ProjectDetail(_)),
+            &self.claude_usage,
             crate::views::update_chip::chip(&self.updater.view()),
         );
 
