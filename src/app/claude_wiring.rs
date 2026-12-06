@@ -33,6 +33,8 @@ impl App {
                 self.claude_sync();
             }
             Output::Event(Event::UsageChanged(state)) => self.claude_usage = state,
+            // Transcript rows and gauges: consumed by the Claude pane (JRST-702 chain).
+            Output::Event(_) => {}
         }
         Task::none()
     }

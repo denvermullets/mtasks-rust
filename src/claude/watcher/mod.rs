@@ -10,10 +10,13 @@
 //! Terminal. `*.key` files and `lsof` are never touched.
 
 mod cadence;
+mod gauges;
+mod open;
 mod probe;
 mod runner;
 mod terminals;
 mod session;
+mod tail;
 mod transcript_path;
 mod usage_feed;
 #[cfg(test)]
@@ -24,7 +27,10 @@ mod tests;
 pub use probe::{ProcessProbe, SystemProbe};
 pub use runner::{stream, CommandSender, Output};
 pub use crate::claude::usage::reading::UsageState;
+pub use gauges::Gauges;
+pub use open::{SubagentChange, SubagentInfo, SubagentRef, SubagentsChanged, TranscriptRows};
 pub use session::Status;
+pub use tail::NewLines;
 pub use terminals::{SessionClass, TabRef, TerminalFg, TerminalPlace, TerminalRef};
 
 use std::collections::{BTreeMap, HashMap};
@@ -115,6 +121,14 @@ pub enum Event {
         changes: Vec<SessionChange>,
         live: Vec<LiveSession>,
     },
+    /// New Transcript rows for a session on screen (or one of its
+    /// Subagents). Only sent while the session is in `SetScreen`.
+    TranscriptRows(TranscriptRows),
+    /// A Subagent of a session on screen started or finished.
+    SubagentsChanged(SubagentsChanged),
+    /// Context, Cache hit and estimated cost of a session on screen changed.
+    /// Only sent when a figure differs from the last one sent.
+    GaugesChanged(Gauges),
 }
 
 /// What the app tells the watcher.
@@ -130,6 +144,11 @@ pub enum Command {
     /// tab or focus changes. A changed attribution is reported by the very
     /// next `tick`.
     SetTerminals(Vec<TerminalFg>),
+    /// The Subagents whose own Transcript is on screen (replaces the list).
+    /// Their rows are sent as `TranscriptRows` with an `agent_id`; a
+    /// Subagent not listed is still followed for its status and totals while
+    /// its session is on screen, but its rows are not built.
+    SetSubagentsOnScreen(Vec<SubagentRef>),
 }
 
 pub struct Watcher {
@@ -139,6 +158,10 @@ pub struct Watcher {
     /// Terminal, is the key). A missing file is looked for again each scan.
     transcripts: HashMap<String, PathBuf>,
     screen: cadence::Screen,
+    /// Sessions on screen, with their parsed Transcripts. Dropped when the
+    /// session leaves the screen.
+    open: BTreeMap<String, open::OpenSession>,
+    shown_subs: std::collections::BTreeSet<SubagentRef>,
     /// The app's Terminals and their foreground pids, as last sent.
     terminals: Vec<TerminalFg>,
     usage: usage_feed::UsageFeed,
@@ -152,6 +175,8 @@ impl Watcher {
     pub fn new(config: WatcherConfig) -> Self {
         Watcher { config, live: BTreeMap::new(), transcripts: HashMap::new(),
             screen: cadence::Screen::default(),
+            open: BTreeMap::new(),
+            shown_subs: Default::default(),
             terminals: Vec::new(),
             usage: usage_feed::UsageFeed::new(),
             last_scan: Duration::ZERO,
@@ -177,12 +202,23 @@ impl Watcher {
                 }
                 return;
             }
+            Command::SetSubagentsOnScreen(subs) => {
+                let subs: std::collections::BTreeSet<_> = subs.into_iter().collect();
+                for changed in subs.symmetric_difference(&self.shown_subs) {
+                    if let Some(session) = self.open.get_mut(&changed.session_id) {
+                        session.next_read = now;
+                    }
+                }
+                self.shown_subs = subs;
+                return;
+            }
             Command::SetWindowFocus(focused) => self.screen.window_focused = focused,
             Command::SetScreen { sessions_on_screen, any_claude_pane } => {
                 self.screen.sessions_on_screen = sessions_on_screen.into_iter().collect();
                 self.screen.any_claude_pane = any_claude_pane;
             }
         }
+        self.sync_open(&was, now);
         if self.screen == was {
             return;
         }
@@ -204,18 +240,82 @@ impl Watcher {
 
     /// When the next read is due, on the caller's clock.
     pub fn next_due(&self) -> Duration {
-        self.next_due
+        match self.open.values().map(|o| o.next_read).min() {
+            Some(read) => read.min(self.next_due),
+            None => self.next_due,
+        }
     }
 
     /// Reads and reports if a read is due at `now`; otherwise nothing.
     /// Empty when nothing changed.
     pub fn tick(&mut self, now: Duration) -> Vec<Event> {
-        if now < self.next_due {
-            return Vec::new();
+        let mut events = Vec::new();
+        if now >= self.next_due {
+            self.last_scan = now;
+            self.next_due = now + self.screen.sessions_interval();
+            events = self.scan();
         }
-        self.last_scan = now;
-        self.next_due = now + self.screen.sessions_interval();
-        self.scan()
+        events.extend(self.tail(now));
+        events
+    }
+
+    /// Opens sessions that came on screen, drops the ones that left, and
+    /// reads everything at once when the window is back in front.
+    fn sync_open(&mut self, was: &cadence::Screen, now: Duration) {
+        let on = &self.screen.sessions_on_screen;
+        self.open.retain(|id, _| on.contains(id));
+        for id in on {
+            self.open
+                .entry(id.clone())
+                .or_insert_with(|| open::OpenSession::new(id.clone(), now));
+        }
+        if self.screen.window_focused && !was.window_focused {
+            for session in self.open.values_mut() {
+                session.next_read = now;
+            }
+        }
+    }
+
+    /// Reads the new lines of every on-screen session that is due.
+    fn tail(&mut self, now: Duration) -> Vec<Event> {
+        let due: Vec<String> =
+            self.open.values().filter(|o| o.next_read <= now).map(|o| o.session_id.clone()).collect();
+        let mut events = Vec::new();
+        for id in due {
+            // Out of the map while it reads, so the tap may borrow `self`.
+            let Some(mut session) = self.open.remove(&id) else { continue };
+            let path = self.transcript_for(&id);
+            let window_size = self.usage.context_window_size();
+            let shown: std::collections::BTreeSet<String> = self
+                .shown_subs
+                .iter()
+                .filter(|r| r.session_id == id)
+                .map(|r| r.agent_id.clone())
+                .collect();
+            let (mut got, more) = session.poll(path, &shown, window_size, &mut |lines| self.on_new_lines(lines));
+            session.next_read = if more { now } else { now + self.screen.transcript_interval(&id) };
+            events.append(&mut got);
+            self.open.insert(id, session);
+        }
+        events
+    }
+
+    /// Every file read by the tail passes through here once: the fan-out
+    /// point for "the new complete lines are read once and fan out". Rows
+    /// and gauge figures are made by the `OpenSession` itself; the archive
+    /// import takes the same lines here instead of reading the file again.
+    fn on_new_lines(&mut self, _lines: &NewLines) {}
+
+    /// The main transcript of `session_id`: live sessions know it already;
+    /// an ended one (a pinned pane) is looked for by its id.
+    fn transcript_for(&mut self, session_id: &str) -> Option<PathBuf> {
+        if let Some(path) = self.live.values().find(|s| s.session_id == session_id).and_then(|s| s.transcript.clone()) {
+            return Some(path);
+        }
+        if let Some(path) = self.transcripts.get(session_id) {
+            return Some(path.clone());
+        }
+        transcript_path::resolve(&self.config.claude_home, None, session_id)
     }
 
     /// Reads `sessions/` once. Empty when nothing changed since the last scan.

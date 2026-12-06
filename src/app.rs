@@ -8006,6 +8006,10 @@ impl App {
                     None => Err("Couldn't find your home folder".to_string()),
                 };
                 self.refresh_usage_state();
+                // The bar moves on at once; the watcher confirms on its next look.
+                if outcome.is_ok() && matches!(self.claude_usage, crate::claude::watcher::UsageState::NotSetUp) {
+                    self.claude_usage = crate::claude::watcher::UsageState::Waiting;
+                }
                 if let Some(f) = self.settings_form.as_mut() {
                     f.usage_status = Some(match outcome {
                         Ok(()) => "Usage is set up. It appears after Claude's next reply.".to_string(),
@@ -8021,6 +8025,9 @@ impl App {
                     None => Err("Couldn't find your home folder".to_string()),
                 };
                 self.refresh_usage_state();
+                if outcome.is_ok() {
+                    self.claude_usage = crate::claude::watcher::UsageState::NotSetUp;
+                }
                 if let Some(f) = self.settings_form.as_mut() {
                     f.usage_status = Some(match outcome {
                         Ok(()) => "Usage removed. Your previous status line is back.".to_string(),
@@ -10059,8 +10066,7 @@ impl App {
             token_configured,
             &self.inaccessible_teams,
             self.sync_read_only,
-            self.view == View::Inbox,
-            matches!(self.view, View::ProjectDetail(_)),
+            &self.claude_usage,
             crate::views::update_chip::chip(&self.updater.view()),
         );
 
