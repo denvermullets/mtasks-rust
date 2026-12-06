@@ -1,5 +1,9 @@
 //! Wires the Claude watcher (project 348) into the app. The watcher runs on
 //! its own clock and only messages `update` when something changed.
+//!
+//! Two things go the other way, each only when it changes (never per frame):
+//! the Terminals' foreground pids and focus (`SetTerminals`), and what Claude
+//! panes show (`SetScreen`).
 
 use iced::Task;
 
@@ -17,8 +21,17 @@ impl App {
     /// A message from the watcher's subscription.
     pub(super) fn claude_output(&mut self, output: Output) -> Task<super::Message> {
         match output {
-            Output::Ready(sender) => self.claude_watcher = Some(sender),
-            Output::Event(Event::SessionsChanged { live, .. }) => self.claude_live = live,
+            Output::Ready(sender) => {
+                self.claude_watcher = Some(sender);
+                // Whatever was decided before it started.
+                self.claude_sent_terminals.clear();
+                self.claude_sent_screen = None;
+                self.claude_sync();
+            }
+            Output::Event(Event::SessionsChanged { live, .. }) => {
+                self.claude_live = live;
+                self.claude_sync();
+            }
             Output::Event(Event::UsageChanged(state)) => self.claude_usage = state,
             Output::Event(Event::BackfillProgress(p)) => {
                 self.claude_backfill = (p.done < p.total).then_some(p);
@@ -27,5 +40,57 @@ impl App {
             Output::Event(_) => {}
         }
         Task::none()
+    }
+
+    /// What `panel_view` needs to draw Claude panes.
+    pub(super) fn claude_feed(&self) -> crate::claude::pane::Feed<'_> {
+        crate::claude::pane::Feed {
+            live: &self.claude_live,
+            panes: &self.claude_panes,
+            now_ms: chrono::Utc::now().timestamp_millis(),
+            home: self.claude_home.as_deref(),
+        }
+    }
+
+    /// Brings the watcher and the panes up to date with the Terminals: send
+    /// `SetTerminals` and `SetScreen` if they changed, and let the panes
+    /// follow. Cheap (a `tcgetpgrp` per Terminal), and called only after a
+    /// message that can change focus or a foreground program.
+    pub(super) fn claude_sync(&mut self) {
+        let active = self.active_tab_id();
+        let terminals = self.terminals.claude_terminals(active, &self.parked_tabs);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        self.claude_panes.sync(&terminals, &self.claude_live, now_ms);
+        if terminals != self.claude_sent_terminals {
+            self.claude_sent_terminals = terminals.clone();
+            self.claude_send(Command::SetTerminals(terminals));
+        }
+        self.claude_sync_screen();
+    }
+
+    /// `SetScreen`: the sessions the visible Claude panes show, and whether
+    /// any Claude pane is open.
+    pub(super) fn claude_sync_screen(&mut self) {
+        let (panes, any) = self.terminals.claude_screen();
+        let mut sessions: Vec<String> = Vec::new();
+        for pane in panes {
+            let id = match pane {
+                crate::terminal::pane_tree::ClaudePane::Pinned(id) => Some(id),
+                crate::terminal::pane_tree::ClaudePane::Following => {
+                    self.active_tab_id().and_then(|tab| match self.claude_panes.following(tab.uuid()) {
+                        crate::claude::pane::FollowingView::Session { card, .. } => Some(card.session_id),
+                        _ => None,
+                    })
+                }
+            };
+            sessions.extend(id);
+        }
+        sessions.sort();
+        sessions.dedup();
+        let screen = (sessions, any);
+        if self.claude_sent_screen.as_ref() != Some(&screen) {
+            self.claude_sent_screen = Some(screen.clone());
+            self.claude_send(Command::SetScreen { sessions_on_screen: screen.0, any_claude_pane: screen.1 });
+        }
     }
 }

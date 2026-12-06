@@ -851,6 +851,7 @@ impl App {
         self.view = view;
         // A Tab never shown has the default hidden panel.
         self.terminals.restore_panel(&panel.unwrap_or_default());
+        self.claude_sync();
         self.reload_data();
         if self.view == View::Inbox {
             self.reload_inbox();

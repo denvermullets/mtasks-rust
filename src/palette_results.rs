@@ -58,6 +58,10 @@ pub enum PaletteNav {
     /// (`TerminalMessage::ShowClaudePane`). `enabled` is false at four panes,
     /// where the row is listed but does nothing.
     ShowClaudePane { enabled: bool },
+    /// Open a Claude pane pinned to this live session, split off the focused
+    /// pane (`TerminalMessage::OpenPinnedClaudePane`). `enabled` is false at
+    /// four panes, where the row is listed but does nothing.
+    ClaudeSession { session_id: String, enabled: bool },
     /// A centre drop of this Terminal on the focused Pane
     /// (`TerminalMessage::ShowOnFocusedPane`).
     ShowTerminalHere(crate::terminal::TerminalId),
@@ -106,7 +110,10 @@ impl PaletteNav {
     /// The row is listed but can't be chosen (it says why in its secondary
     /// line): the view draws it muted and choosing it does nothing.
     pub fn is_disabled(&self) -> bool {
-        matches!(self, PaletteNav::ShowClaudePane { enabled: false })
+        matches!(
+            self,
+            PaletteNav::ShowClaudePane { enabled: false } | PaletteNav::ClaudeSession { enabled: false, .. }
+        )
     }
 
     /// The kind label shown on a row, so rows can be scanned by kind.
@@ -131,6 +138,7 @@ impl PaletteNav {
             | PaletteNav::SplitTerminal
             | PaletteNav::UnsplitTerminal
             | PaletteNav::ShowClaudePane { .. }
+            | PaletteNav::ClaudeSession { .. }
             | PaletteNav::ShowTerminalHere(_)
             | PaletteNav::Settings
             | PaletteNav::SessionArchive
@@ -230,8 +238,75 @@ pub enum ClaudePaneCommand {
     FourPanes,
 }
 
+/// A live Claude session as the palette searches it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchableSession {
+    pub session_id: String,
+    pub title: String,
+    pub folder: Option<String>,
+    /// The Terminal's name, or "outside".
+    pub place: String,
+    pub status: String,
+    pub group: SessionGroup,
+}
+
+/// Where a live session runs, from the active Tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionGroup {
+    ThisTab,
+    OtherTabs,
+    Outside,
+}
+
+impl SessionGroup {
+    fn label(self) -> &'static str {
+        match self {
+            SessionGroup::ThisTab => "This tab",
+            SessionGroup::OtherTabs => "Other tabs",
+            SessionGroup::Outside => "Outside the app",
+        }
+    }
+}
+
+/// The palette's rows for live Claude sessions: this tab's first, then other
+/// tabs', then outside the app. Typed for (an empty search lists none, so the
+/// palette doesn't fill up). Disabled at four panes with the usual reason;
+/// none while the panel isn't showing.
+pub fn claude_session_rows(needle: &str, data: &PaletteData) -> Vec<PaletteRow> {
+    if !data.terminal_panel_showing || needle.is_empty() {
+        return Vec::new();
+    }
+    let enabled = data.terminal_pane_count < crate::terminal::pane_tree::MAX_PANES;
+    let mut rows = Vec::new();
+    for group in [SessionGroup::ThisTab, SessionGroup::OtherTabs, SessionGroup::Outside] {
+        for s in data.claude_sessions.iter().filter(|s| s.group == group) {
+            let haystack = format!("claude {} {} {}", s.title, s.folder.as_deref().unwrap_or(""), s.place);
+            if !name_matches(needle, &haystack) {
+                continue;
+            }
+            let detail = [Some(group.label()), Some(s.place.as_str()), Some(s.status.as_str()), s.folder.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" \u{b7} ");
+            rows.push(PaletteRow {
+                primary: format!("Claude: {}", s.title),
+                secondary: if enabled {
+                    detail
+                } else {
+                    crate::terminal::pane_tree::DropRefusal::FourPanes.reason().to_string()
+                },
+                nav: PaletteNav::ClaudeSession { session_id: s.session_id.clone(), enabled },
+            });
+        }
+    }
+    rows
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PaletteData {
+    /// Live Claude sessions (see `claude_session_rows`).
+    pub claude_sessions: Vec<SearchableSession>,
     pub issues: Vec<SearchableIssue>,
     /// The selected team; its issues rank first. `None` ranks none first.
     pub current_team_id: Option<String>,
@@ -511,6 +586,7 @@ fn push_commands(needle: &str, data: &PaletteData, rows: &mut Vec<PaletteRow>) {
             }
         }
     }
+    rows.extend(claude_session_rows(needle, data));
     match data.terminal_focus {
         TerminalFocus::App if name_matches(needle, "Focus Terminal") => {
             rows.push(PaletteRow {
@@ -1238,6 +1314,48 @@ mod tests {
         let off = row(ClaudePaneCommand::FourPanes).expect("listed");
         assert!(off.nav.is_disabled());
         assert_eq!(off.secondary, "Four panes is the most");
+    }
+
+    #[test]
+    fn live_claude_sessions_are_rows_in_three_groups_and_disabled_at_four_panes() {
+        let session = |id: &str, group, place: &str| SearchableSession {
+            session_id: id.into(),
+            title: format!("work {id}"),
+            folder: Some("~/api".into()),
+            place: place.into(),
+            status: "Idle".into(),
+            group,
+        };
+        let mut d = PaletteData {
+            terminal_panel_showing: true,
+            terminal_pane_count: 2,
+            claude_sessions: vec![
+                session("c", SessionGroup::Outside, "outside"),
+                session("a", SessionGroup::ThisTab, "build"),
+                session("b", SessionGroup::OtherTabs, "api"),
+            ],
+            ..PaletteData::default()
+        };
+        assert!(claude_session_rows("", &d).is_empty(), "typed for, not listed");
+        let rows = claude_session_rows("work", &d);
+        let ids: Vec<_> = rows
+            .iter()
+            .map(|r| match &r.nav {
+                PaletteNav::ClaudeSession { session_id, enabled } => (session_id.as_str(), *enabled),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(ids, [("a", true), ("b", true), ("c", true)]);
+        assert!(rows[0].secondary.starts_with("This tab"));
+        assert!(rows[1].secondary.starts_with("Other tabs"));
+        assert!(rows[2].secondary.starts_with("Outside the app"));
+        assert_eq!(claude_session_rows("outside", &d).len(), 1);
+        d.terminal_pane_count = 4;
+        let rows = claude_session_rows("work", &d);
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|r| r.nav.is_disabled() && r.secondary == "Four panes is the most"));
+        d.terminal_panel_showing = false;
+        assert!(claude_session_rows("work", &d).is_empty());
     }
 
     #[test]

@@ -346,6 +346,45 @@ impl PanelState {
             || self.groups.iter().any(|g| g.tree.following_position().is_some())
     }
 
+    /// Pins the Claude pane at `slot` to `session_id`. False when `slot`
+    /// isn't a Claude pane.
+    pub fn pin_claude(&mut self, slot: usize, session_id: &str) -> bool {
+        if !self.tree.contents().get(slot).is_some_and(PaneContent::is_claude) {
+            return false;
+        }
+        self.tree.set_pane(slot, PaneContent::Claude(ClaudePane::Pinned(session_id.to_string())));
+        true
+    }
+
+    /// Switches the pinned Claude pane at `slot` back to following. Refused
+    /// (false) when the Tab already has a following pane, showing or parked,
+    /// or `slot` isn't a pinned Claude pane: a Tab has at most one.
+    pub fn follow_claude(&mut self, slot: usize) -> bool {
+        let pinned = matches!(
+            self.tree.contents().get(slot),
+            Some(PaneContent::Claude(ClaudePane::Pinned(_)))
+        );
+        if !pinned || self.has_following() {
+            return false;
+        }
+        self.tree.set_pane(slot, PaneContent::Claude(ClaudePane::Following));
+        true
+    }
+
+    /// Opens a Claude pane pinned to `session_id`, split off the focused pane
+    /// as Split does; or focuses the pane already pinned to it (showing).
+    /// `None` at four panes with none pinned to it.
+    pub fn open_pinned_claude(&mut self, session_id: &str, body: (f32, f32), dock: Dock) -> Option<ShowClaude> {
+        let existing = self.tree.claude_panes().into_iter().find(|(_, c)| matches!(c, ClaudePane::Pinned(id) if id == session_id));
+        if let Some((at, _)) = existing {
+            self.focused_pane = at;
+            return Some(ShowClaude::Focused(at));
+        }
+        let at = self.split(body, dock)?;
+        self.tree.set_pane(at, PaneContent::Claude(ClaudePane::Pinned(session_id.to_string())));
+        Some(ShowClaude::Opened(at))
+    }
+
     /// "Show Claude pane": focus the Tab's following Claude pane (bringing
     /// its split back when it is parked), else split the focused pane the way
     /// `split` does and put a following Claude pane in the new Pane. Four
@@ -1219,6 +1258,33 @@ mod tests {
         p.tree.set_pane(1, PaneContent::Claude(ClaudePane::Following));
         p.show(a);
         assert!(p.groups.is_empty(), "no Terminal could bring it back");
+    }
+
+    #[test]
+    fn pinning_and_following_keep_at_most_one_following_pane() {
+        let mut p = state("columns", [None, None, None, None]);
+        p.tree.set_pane(0, PaneContent::Claude(ClaudePane::Following));
+        p.tree.set_pane(1, PaneContent::Claude(ClaudePane::Pinned("s".into())));
+        // The tab already follows in pane 0: pane 1 can't also follow.
+        assert!(!p.follow_claude(1));
+        assert_eq!(p.tree.contents()[1], PaneContent::Claude(ClaudePane::Pinned("s".into())));
+        // Pin pane 0, and pane 1 may follow.
+        assert!(p.pin_claude(0, "t"));
+        assert_eq!(p.tree.contents()[0], PaneContent::Claude(ClaudePane::Pinned("t".into())));
+        assert!(p.follow_claude(1));
+        assert!(!p.pin_claude(5, "x"));
+    }
+
+    #[test]
+    fn a_pinned_pane_opens_next_to_the_focused_pane_and_is_reused() {
+        let (a, _, _) = ids();
+        let mut p = state("single", [Some(a), None, None, None]);
+        let body = (800.0, 600.0);
+        assert_eq!(p.open_pinned_claude("s", body, Dock::Bottom), Some(ShowClaude::Opened(1)));
+        assert_eq!(p.tree.contents()[1], PaneContent::Claude(ClaudePane::Pinned("s".into())));
+        p.focused_pane = 0;
+        assert_eq!(p.open_pinned_claude("s", body, Dock::Bottom), Some(ShowClaude::Focused(1)));
+        assert_eq!(p.tree.pane_count(), 2);
     }
 
     #[test]

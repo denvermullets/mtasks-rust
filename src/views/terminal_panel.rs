@@ -580,7 +580,7 @@ pub struct PaneView<'a> {
     /// The canvas to draw, or `None` for an empty pane or a Claude pane.
     pub pane: Option<&'a Pane>,
     /// The pane is a Claude pane, which draws `claude_pane::body` instead.
-    pub claude: Option<crate::terminal::pane_tree::ClaudePane>,
+    pub claude: Option<crate::views::claude_pane::ClaudePaneView>,
     /// Under 20x4 cells: say so instead of drawing.
     pub too_small: bool,
     /// For an empty pane: the team's Terminals no pane shows.
@@ -749,7 +749,7 @@ pub fn rename_input_id() -> iced::widget::Id {
 }
 
 /// A pin, drawn at the strip button's end when the pane is pinned.
-const ICON_PIN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5l4 4-2 .5-2.5 2.5.5 2.5-1 1-2.5-2.5-3.5 3.5M6.5 4.5l-1 1 5 5"/></svg>"##;
+pub(crate) const ICON_PIN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5l4 4-2 .5-2.5 2.5.5 2.5-1 1-2.5-2.5-3.5 3.5M6.5 4.5l-1 1 5 5"/></svg>"##;
 
 /// A Claude pane's strip button: the Claude mark, "Claude" and the session
 /// name, with a pin glyph when pinned. Clicking it focuses the pane.
@@ -1207,7 +1207,10 @@ fn git_files<'a>(s: &GitStatus) -> Element<'a, Message> {
 fn pane_body<'a>(pv: PaneView<'a>) -> Element<'a, Message> {
     let slot = pv.slot;
     let inner: Element<'a, Message> = match pv.pane {
-        None if pv.claude.is_some() => crate::views::claude_pane::body(),
+        None if pv.claude.is_some() => match pv.claude {
+            Some(claude) => crate::views::claude_pane::body(claude),
+            None => iced::widget::Space::new().into(),
+        },
         Some(_) if pv.too_small => container(text("Too small").size(12).color(t::text_muted()))
             .center_x(Length::Fill)
             .center_y(Length::Fill)
@@ -1440,7 +1443,7 @@ fn strip_icon<'a>(source: &'static str, color: Color) -> Element<'a, Message> {
     strip_icon_sized(source, color, 14.0)
 }
 
-fn strip_icon_sized<'a>(source: &'static str, color: Color, size: f32) -> Element<'a, Message> {
+pub(crate) fn strip_icon_sized<'a>(source: &'static str, color: Color, size: f32) -> Element<'a, Message> {
     svg(svg::Handle::from_memory(source.as_bytes()))
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))

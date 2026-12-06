@@ -554,6 +554,12 @@ pub enum Message {
     OpenSettings,
     /// Open or focus the Session archive Tab.
     OpenSessionArchive,
+    /// A Session archive Tab event (query results, picker changes).
+    Archive(crate::views::session_archive::ArchiveMsg),
+    /// Open this session's detail in the Session archive Tab (focusing or
+    /// opening the Tab). The entry point for links into a session from
+    /// elsewhere in the app.
+    OpenSessionInArchive(String),
     /// Open the "What's new" modal (the bundled changelog).
     OpenWhatsNew,
     SettingsBaseUrlChanged(String),
@@ -1409,10 +1415,18 @@ pub struct App {
     claude_live: Vec<crate::claude::watcher::LiveSession>,
     /// The account's Usage as the watcher last read it.
     claude_usage: crate::claude::watcher::UsageState,
-    /// Set at Clean quit: the watcher marks it when the Session archive is written.
     /// The Session archive's first backfill while it runs (files done / total).
     claude_backfill: Option<crate::claude::watcher::BackfillProgress>,
+    /// Set at Clean quit: the watcher marks it when the Session archive is written.
     claude_flush_ack: Option<crate::claude::watcher::FlushAck>,
+    /// The user's home folder, for writing paths with `~` in Claude panes.
+    claude_home: Option<String>,
+    /// Which session each Claude pane shows (see `claude::pane`).
+    claude_panes: crate::claude::pane::ClaudePanes,
+    /// The Terminal state last sent to the watcher; sent again only on change.
+    claude_sent_terminals: Vec<crate::claude::watcher::TerminalFg>,
+    /// The screen state last sent to the watcher.
+    claude_sent_screen: Option<(Vec<String>, bool)>,
     /// Where the app runs from; `Disabled` in dev builds (no `.app`).
     install: crate::updater::install::InstallContext,
     /// The updater's I/O. Tasks hold a clone of the Arc.
@@ -1467,6 +1481,12 @@ impl App {
             PaletteNav::ShowClaudePane { enabled } => {
                 if enabled {
                     return self.update(Message::Terminal(crate::terminal::TerminalMessage::ShowClaudePane));
+                }
+            }
+            PaletteNav::ClaudeSession { session_id, enabled } => {
+                if enabled {
+                    return self
+                        .update(Message::Terminal(crate::terminal::TerminalMessage::OpenPinnedClaudePane(session_id)));
                 }
             }
             PaletteNav::UnsplitTerminal => {
@@ -1546,6 +1566,11 @@ impl App {
             terminal_panel_showing: self.terminals.panel_showing(self.panel_scope().as_ref()),
             terminal_pane_count: self.terminals.palette_pane_count(self.panel_scope().as_ref()),
             claude_pane: self.terminals.palette_claude_pane(self.panel_scope().as_ref()),
+            claude_sessions: self.terminals.palette_claude_sessions(
+                self.panel_scope().as_ref(),
+                &self.claude_live,
+                self.claude_home.as_deref(),
+            ),
             other_terminals: self.terminals.palette_terminals(self.panel_scope().as_ref()),
             terminals: self.palette_open_terminals(),
             project_cards_stacked: self.config.project_cards_stacked,
@@ -4580,6 +4605,10 @@ impl App {
             claude_usage: crate::claude::watcher::UsageState::NotSetUp,
             claude_backfill: None,
             claude_flush_ack: None,
+            claude_home: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()),
+            claude_panes: Default::default(),
+            claude_sent_terminals: Vec::new(),
+            claude_sent_screen: None,
             install,
             update_edge: std::sync::Arc::new(crate::updater::edge::HttpEdge::from_env()),
             restart_exiting: false,
@@ -6060,7 +6089,26 @@ impl App {
                 self.terminals.set_team_labels(
                     self.teams.iter().map(|t| (t.id.clone(), t.identifier.clone())).collect(),
                 );
+                // Chatty messages (frames, pointer, drags) can't change which
+                // Terminal has focus or what it runs, so they skip the sync.
+                let can_change_claude = !matches!(
+                    m,
+                    crate::terminal::TerminalMessage::Wake
+                        | crate::terminal::TerminalMessage::Mouse(..)
+                        | crate::terminal::TerminalMessage::Wheel(..)
+                        | crate::terminal::TerminalMessage::Hover(..)
+                        | crate::terminal::TerminalMessage::GitTick
+                        | crate::terminal::TerminalMessage::GitLoaded(..)
+                        | crate::terminal::TerminalMessage::Window(_)
+                        | crate::terminal::TerminalMessage::BodySize(_)
+                        | crate::terminal::TerminalMessage::GhostFadeTick
+                        | crate::terminal::TerminalMessage::RenameInput(_)
+                        | crate::terminal::TerminalMessage::Key(..)
+                );
                 let task = self.terminals.update(m, scope.as_ref());
+                if can_change_claude {
+                    self.claude_sync();
+                }
                 // A finished move of the panel stores its Dock, and only that.
                 if let Some(dock) = self.terminals.take_dock_to_save() {
                     let mut new_cfg = self.config.clone();
@@ -7970,7 +8018,16 @@ impl App {
             }
 
             Message::OpenSettings => return self.open_settings_tab(),
-            Message::OpenSessionArchive => return self.open_session_archive_tab(),
+            Message::OpenSessionArchive => {
+                let open = self.open_session_archive_tab();
+                return Task::batch([open, self.session_archive.reload()]);
+            }
+            Message::Archive(msg) => return self.session_archive.update(msg),
+            Message::OpenSessionInArchive(id) => {
+                let open = self.open_session_archive_tab();
+                let load = self.session_archive.reload();
+                return Task::batch([open, load, self.session_archive.open_session(id)]);
+            }
 
             Message::SettingsSectionSelected(section) => {
                 if let Some(ref mut form) = self.settings_form {
@@ -9752,7 +9809,8 @@ impl App {
         // panel card of its own beside the page.
         let panel_scope = self.panel_scope();
         let dock = self.terminals.dock();
-        let mut terminal_panel = self.terminals.panel_view(panel_scope.as_ref(), &self.tab_titles());
+        let claude_feed = self.claude_feed();
+        let mut terminal_panel = self.terminals.panel_view(panel_scope.as_ref(), &self.tab_titles(), claude_feed);
         let terminal_width = self.terminals.side_panel_width(panel_scope.as_ref());
         let side_panel = if dock.is_side() { terminal_panel.take() } else { None };
 

@@ -30,6 +30,7 @@ use super::pane_tree::{
 use super::panel::{self, Dock, PanelState, Toggle, MAX_PANES};
 use super::program::ProgramKind;
 use super::roster::Roster;
+use crate::claude::watcher::TerminalFg;
 use crate::db::panel_states::StoredPanel;
 use crate::tabs::TabId;
 use crate::window_arrangement::{arrange, Arrangement, Inputs, SidebarSide};
@@ -143,6 +144,17 @@ pub enum TerminalMessage {
     /// A Claude pane's x: close only that pane. The Claude session is not
     /// touched and nothing is asked.
     CloseClaudePane(usize),
+    /// The Following/Pinned chip on a following pane: pin the pane at this
+    /// position to this session (also what the pin picker sends).
+    PinClaudePane(usize, String),
+    /// The chip on a pinned pane: follow again. Refused when the Tab
+    /// already has a following pane.
+    FollowClaudePane(usize),
+    /// The pin picker's button on a Claude pane: open or close its list.
+    ToggleClaudePicker(usize),
+    /// A live Claude session chosen in the command palette: open a Claude
+    /// pane pinned to it, split off the focused pane.
+    OpenPinnedClaudePane(String),
     /// The strip menu's "Unsplit": back to one pane showing the focused
     /// Terminal. The others stay open in the strip.
     Unsplit,
@@ -379,6 +391,11 @@ pub struct TerminalState {
     list: crate::terminal_list::TerminalList,
     /// Program names, kinds and CPU activity, fed by the activity tick.
     activity: super::activity::ActivityProbe,
+    /// Each Tab's most recently focused Terminal. Focusing a Claude pane
+    /// doesn't change it, so a following pane keeps its subject.
+    claude_focus: HashMap<TabId, TerminalId>,
+    /// The Claude pane (position) whose pin picker is open.
+    claude_picker: Option<usize>,
 }
 
 /// A banner about one Terminal, for the app to post. A click on it reveals
@@ -441,6 +458,8 @@ impl TerminalState {
             list_state: Default::default(),
             list: Default::default(),
             activity: super::activity::ActivityProbe::new(),
+            claude_focus: HashMap::new(),
+            claude_picker: None,
         }
     }
 
@@ -871,6 +890,37 @@ impl TerminalState {
             TerminalMessage::CloseClaudePane(slot) => {
                 self.close_claude_pane(slot);
             }
+            TerminalMessage::PinClaudePane(slot, session_id) => {
+                self.panel.pin_claude(slot, &session_id);
+                self.claude_picker = None;
+            }
+            TerminalMessage::OpenPinnedClaudePane(session_id) => {
+                self.actions_menu = false;
+                if scope.is_none() {
+                    return Task::none();
+                }
+                match self.panel.open_pinned_claude(&session_id, self.body(), self.dock) {
+                    None | Some(panel::ShowClaude::FourPanes) => return Task::none(),
+                    Some(panel::ShowClaude::Focused(_)) => {}
+                    Some(_) => {
+                        self.reshow_panes();
+                        self.sent_size.clear();
+                    }
+                }
+                self.panel.visible = true;
+                self.focused = true;
+            }
+            TerminalMessage::ToggleClaudePicker(slot) => {
+                self.claude_picker = if self.claude_picker == Some(slot) { None } else { Some(slot) };
+            }
+            TerminalMessage::FollowClaudePane(slot) => {
+                if !self.panel.follow_claude(slot) {
+                    let note = "This tab already has a following Claude pane".to_string();
+                    if !self.notices.contains(&note) {
+                        self.notices.push(note);
+                    }
+                }
+            }
             TerminalMessage::FocusPane(slot) => {
                 self.renaming = None;
                 self.panel.focus(slot);
@@ -1193,6 +1243,45 @@ impl TerminalState {
         self.close_claude_pane(slot)
     }
 
+    /// Live Claude sessions for the palette, as the active Tab sees them.
+    pub fn palette_claude_sessions(
+        &self,
+        scope: Option<&Scope>,
+        live: &[crate::claude::watcher::LiveSession],
+        home: Option<&str>,
+    ) -> Vec<crate::palette_results::SearchableSession> {
+        use crate::palette_results::{SearchableSession, SessionGroup};
+        let Some(scope) = scope else { return Vec::new() };
+        let g = crate::claude::pane::pick_groups(
+            live,
+            scope.tab.uuid(),
+            |t| {
+                self.roster
+                    .records()
+                    .iter()
+                    .find(|r| r.id.0 == t)
+                    .map_or_else(|| "a closed Terminal".to_string(), |r| r.name.clone())
+            },
+            home,
+        );
+        let to = |rows: Vec<crate::claude::pane::PickRow>, group| {
+            rows.into_iter()
+                .map(move |r| SearchableSession {
+                    session_id: r.session_id,
+                    title: r.title,
+                    folder: r.folder,
+                    place: r.place,
+                    status: r.status,
+                    group,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut out = to(g.this_tab, SessionGroup::ThisTab);
+        out.extend(to(g.other_tabs, SessionGroup::OtherTabs));
+        out.extend(to(g.outside, SessionGroup::Outside));
+        out
+    }
+
     /// Whether "Show Claude pane" can act: the panel is showing and either has
     /// room or already has the Tab's following pane to focus.
     pub fn palette_claude_pane(&self, scope: Option<&Scope>) -> crate::palette_results::ClaudePaneCommand {
@@ -1231,6 +1320,57 @@ impl TerminalState {
         }
     }
 
+    /// Every Terminal with a shell, with its foreground pid and which one is
+    /// its Tab's most recently focused (for the Claude watcher, ADR 0004).
+    /// `active` is the Tab whose panel is live; the others' focus comes from
+    /// what was remembered while they were active, else their parked panel.
+    pub fn claude_terminals(&mut self, active: Option<TabId>, parked: &crate::tab_state::Parked) -> Vec<TerminalFg> {
+        if let Some((tab, id)) = active.zip(self.panel.focused_terminal()) {
+            self.claude_focus.insert(tab, id);
+        }
+        let tabs: Vec<TabId> = self.roster.records().iter().map(|r| r.tab).collect();
+        for tab in tabs {
+            if self.claude_focus.contains_key(&tab) || Some(tab) == active {
+                continue;
+            }
+            let from_parked = parked.get(tab).and_then(|p| p.panel.as_ref()).and_then(|stored| {
+                PanelState::from_stored(stored, |key| self.roster.id_of_key(key)).focused_terminal()
+            });
+            if let Some(id) = from_parked {
+                self.claude_focus.insert(tab, id);
+            }
+        }
+        self.roster
+            .records()
+            .iter()
+            .filter(|r| r.shell)
+            .map(|r| TerminalFg {
+                tab: r.tab.uuid(),
+                terminal: r.id.0,
+                foreground_pid: self.terminals.foreground_pgid(r.id),
+                focused_in_tab: self.claude_focus.get(&r.tab) == Some(&r.id),
+            })
+            .collect()
+    }
+
+    /// The Claude panes the active Tab's panel shows now (empty while it is
+    /// hidden), and whether any Claude pane is open in it, showing or in a
+    /// parked split.
+    pub fn claude_screen(&self) -> (Vec<super::pane_tree::ClaudePane>, bool) {
+        let shown: Vec<_> = self
+            .panel
+            .tree
+            .contents()
+            .into_iter()
+            .filter_map(|c| match c {
+                PaneContent::Claude(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        let any = !shown.is_empty() || self.panel.groups.iter().any(|g| !g.tree.claude_panes().is_empty());
+        (if self.panel.visible { shown } else { Vec::new() }, any)
+    }
+
     /// Panes in the showing panel for this page, empty ones included; 0 when
     /// the panel isn't showing.
     pub fn palette_pane_count(&self, scope: Option<&Scope>) -> usize {
@@ -1239,7 +1379,12 @@ impl TerminalState {
 
     /// The panel for the current strip, if it is showing.
     /// `other_tabs` is every open Tab's title in bar order, for the "Move in" list.
-    pub fn panel_view(&self, scope: Option<&Scope>, other_tabs: &[(TabId, String)]) -> Option<Element<'_, Message>> {
+    pub fn panel_view(
+        &self,
+        scope: Option<&Scope>,
+        other_tabs: &[(TabId, String)],
+        claude: crate::claude::pane::Feed<'_>,
+    ) -> Option<Element<'_, Message>> {
         let scope = scope?;
         if !self.panel.visible {
             return None;
@@ -1256,7 +1401,7 @@ impl TerminalState {
             .map(|slot| {
                 let id = self.shown[slot];
                 let claude = match &contents[slot] {
-                    PaneContent::Claude(c) => Some(c.clone()),
+                    PaneContent::Claude(c) => Some(self.claude_pane_view(slot, c, scope, claude)),
                     _ => None,
                 };
                 let too_small = self.cell.is_some_and(|c| {
@@ -1329,7 +1474,7 @@ impl TerminalState {
                 PaneContent::Claude(pane) => Some(terminal_panel::ClaudeStripItem {
                     slot,
                     pinned: matches!(pane, super::pane_tree::ClaudePane::Pinned(_)),
-                    session: None,
+                    session: self.claude_pane_view(slot, pane, scope, claude).session_title(),
                     active: self.panel.focused_pane == slot,
                 }),
                 _ => None,
@@ -1365,6 +1510,73 @@ impl TerminalState {
             height: self.height(),
             width: self.panel_width(),
         }))
+    }
+
+    /// What the Claude pane at `slot` shows.
+    fn claude_pane_view(
+        &self,
+        slot: usize,
+        pane: &super::pane_tree::ClaudePane,
+        scope: &Scope,
+        feed: crate::claude::pane::Feed<'_>,
+    ) -> crate::views::claude_pane::ClaudePaneView {
+        use crate::claude::pane::FollowingView;
+        use crate::views::claude_pane::{ClaudePaneView, SessionHeader, Subject};
+        use super::pane_tree::ClaudePane;
+        let header = |card: &crate::claude::pane::Card| SessionHeader {
+            session_id: card.session_id.clone(),
+            title: card.title(feed.home),
+            status: card.status_text(feed.now_ms),
+            frozen: card.is_frozen(),
+            last_from: None,
+        };
+        let (pinned, subject) = match pane {
+            ClaudePane::Following => match feed.panes.following(scope.tab.uuid()) {
+                FollowingView::NoSession => (false, Subject::NoSession),
+                FollowingView::Session { card, last_from } => {
+                    let mut h = header(&card);
+                    h.last_from = last_from.map(|t| {
+                        self.roster
+                            .records()
+                            .iter()
+                            .find(|r| r.id.0 == t)
+                            .map_or_else(|| "a closed Terminal".to_string(), |r| r.name.clone())
+                    });
+                    (false, Subject::Session(h))
+                }
+            },
+            ClaudePane::Pinned(id) => match feed.panes.card(id) {
+                Some(card) => (true, Subject::Session(header(card))),
+                // Not seen since the app started (restored pin of a session
+                // that has ended): still shown, as ended, never unpinned.
+                None => (
+                    true,
+                    Subject::Session(SessionHeader {
+                        session_id: id.clone(),
+                        title: id.chars().take(8).collect(),
+                        status: crate::claude::pane::ended_text(None),
+                        frozen: true,
+                        last_from: None,
+                    }),
+                ),
+            },
+        };
+        // The picker is open on request, and always in the empty state.
+        let picker = (self.claude_picker == Some(slot) || matches!(subject, Subject::NoSession)).then(|| {
+            crate::claude::pane::pick_groups(
+                feed.live,
+                scope.tab.uuid(),
+                |t| {
+                    self.roster
+                        .records()
+                        .iter()
+                        .find(|r| r.id.0 == t)
+                        .map_or_else(|| "a closed Terminal".to_string(), |r| r.name.clone())
+                },
+                feed.home,
+            )
+        });
+        ClaudePaneView { slot, pinned, subject, picker }
     }
 
     pub fn subscription(&self, modal_open: bool) -> Subscription<Message> {
@@ -2518,7 +2730,7 @@ mod tests {
         t.restore_panel(&panel("single", [Some("k1"), None, None, None]));
         t.sync(None);
         assert!(!t.panel_showing(None));
-        assert!(t.panel_view(None, &[]).is_none());
+        assert!(t.panel_view(None, &[], crate::claude::pane::Feed { live: &[], panes: &Default::default(), now_ms: 0, home: None }).is_none());
         assert!(!t.takes_keys(false));
     }
 
