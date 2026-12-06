@@ -90,15 +90,19 @@ pub struct Menu {
 
 /// The app's menus, in menu-bar order (after the app and Edit menus, before Window).
 pub static MENUS: &[Menu] = &[
-    // Items send what the strip's + button and actions menu send, for the focused Pane.
-    // A message that does not apply (Split at four Panes, Unsplit with one, no Terminal) is a no-op.
+    // Every shortcut here is keys.rs's (Cmd+Shift+U, Cmd+Shift+L, Cmd+B, Cmd+J, `,`, `?`), so no item owns a key.
     Menu {
-        title: "Terminal",
+        title: "View",
         entries: &[
-            Entry::item("New Terminal", || Message::Terminal(TerminalMessage::New)),
-            Entry::item("Split", || Message::Terminal(TerminalMessage::Split)),
-            Entry::item("Unsplit", || Message::Terminal(TerminalMessage::Unsplit)),
-            Entry::item("Close Pane", || Message::Terminal(TerminalMessage::CloseFocusedPane)),
+            Entry::item("Session Archive", || Message::OpenSessionArchive),
+            Entry::item("Claude Panel", || Message::Terminal(TerminalMessage::ToggleClaudePanel)),
+            Entry::Separator,
+            Entry::item("Toggle Sidebar", || Message::ToggleSidebar),
+            Entry::item("Terminal Panel", || Message::Terminal(TerminalMessage::ToggleFocus)),
+            Entry::Separator,
+            Entry::item("Shortcuts", || Message::OpenShortcuts),
+            Entry::item("What\u{2019}s New", || Message::OpenWhatsNew),
+            Entry::item("Settings", || Message::OpenSettings),
         ],
     },
     // Every shortcut here is keys.rs's (Cmd+], Cmd+[, Cmd+P, Cmd+K, Shift+I), so no item owns a key.
@@ -115,11 +119,16 @@ pub static MENUS: &[Menu] = &[
             Entry::item("Command Palette\u{2026}", || Message::OpenCommandPalette),
         ],
     },
-    // Debug builds only: a menu to check the click -> Message path by hand.
-    #[cfg(debug_assertions)]
+    // Items send what the strip's + button and actions menu send, for the focused Pane.
+    // A message that does not apply (Split at four Panes, Unsplit with one, no Terminal) is a no-op.
     Menu {
-        title: "Debug",
-        entries: &[Entry::item("Menu test: open command palette", || Message::OpenCommandPalette)],
+        title: "Terminal",
+        entries: &[
+            Entry::item("New Terminal", || Message::Terminal(TerminalMessage::New)),
+            Entry::item("Split", || Message::Terminal(TerminalMessage::Split)),
+            Entry::item("Unsplit", || Message::Terminal(TerminalMessage::Unsplit)),
+            Entry::item("Close Pane", || Message::Terminal(TerminalMessage::CloseFocusedPane)),
+        ],
     },
 ];
 
@@ -378,6 +387,33 @@ mod tests {
     fn go_menu_has_no_menu_owned_shortcuts() {
         let go = MENUS.iter().find(|m| m.title == "Go").unwrap();
         assert!(go.entries.iter().all(|e| match e {
+            Entry::Separator => true,
+            Entry::Item(i) => i.key.is_none(),
+        }));
+    }
+
+    #[test]
+    fn view_menu_items_send_their_shortcuts_messages() {
+        use crate::terminal::TerminalMessage as T;
+        assert!(matches!(click("View", "Session Archive"), Message::OpenSessionArchive));
+        assert!(matches!(click("View", "Claude Panel"), Message::Terminal(T::ToggleClaudePanel)));
+        assert!(matches!(click("View", "Toggle Sidebar"), Message::ToggleSidebar));
+        assert!(matches!(click("View", "Terminal Panel"), Message::Terminal(T::ToggleFocus)));
+        assert!(matches!(click("View", "Shortcuts"), Message::OpenShortcuts));
+        assert!(matches!(click("View", "What\u{2019}s New"), Message::OpenWhatsNew));
+        assert!(matches!(click("View", "Settings"), Message::OpenSettings));
+    }
+
+    #[test]
+    fn menus_read_view_go_terminal_with_no_debug_menu() {
+        let titles: Vec<_> = MENUS.iter().map(|m| m.title).collect();
+        assert_eq!(titles, ["View", "Go", "Terminal"]);
+    }
+
+    #[test]
+    fn view_menu_has_no_menu_owned_shortcuts() {
+        let view = MENUS.iter().find(|m| m.title == "View").unwrap();
+        assert!(view.entries.iter().all(|e| match e {
             Entry::Separator => true,
             Entry::Item(i) => i.key.is_none(),
         }));
