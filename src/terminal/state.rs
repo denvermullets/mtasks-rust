@@ -1354,8 +1354,8 @@ impl TerminalState {
     }
 
     /// The Claude panes the active Tab's panel shows now (empty while it is
-    /// hidden), and whether any Claude pane is open in it, showing or in a
-    /// parked split.
+    /// hidden), and whether a Claude pane is showing: the panel is visible
+    /// and its showing pane tree holds one. Parked splits don't count.
     pub fn claude_screen(&self) -> (Vec<super::pane_tree::ClaudePane>, bool) {
         let shown: Vec<_> = self
             .panel
@@ -1367,8 +1367,7 @@ impl TerminalState {
                 _ => None,
             })
             .collect();
-        let any = !shown.is_empty() || self.panel.groups.iter().any(|g| !g.tree.claude_panes().is_empty());
-        (if self.panel.visible { shown } else { Vec::new() }, any)
+        claude_screen_of(self.panel.visible, shown)
     }
 
     /// Panes in the showing panel for this page, empty ones included; 0 when
@@ -3544,3 +3543,27 @@ mod tests {
     }
 }
 
+
+/// The shown Claude panes (none while the panel is hidden) and whether any
+/// Claude pane is showing.
+fn claude_screen_of(
+    panel_visible: bool,
+    shown: Vec<super::pane_tree::ClaudePane>,
+) -> (Vec<super::pane_tree::ClaudePane>, bool) {
+    let shown = if panel_visible { shown } else { Vec::new() };
+    let any = !shown.is_empty();
+    (shown, any)
+}
+
+#[cfg(test)]
+mod claude_screen_tests {
+    use super::claude_screen_of;
+    use crate::terminal::pane_tree::ClaudePane;
+
+    #[test]
+    fn any_only_when_panel_visible_and_pane_in_showing_tree() {
+        assert_eq!(claude_screen_of(true, vec![ClaudePane::Following]), (vec![ClaudePane::Following], true));
+        assert_eq!(claude_screen_of(false, vec![ClaudePane::Following]), (vec![], false));
+        assert_eq!(claude_screen_of(true, vec![]), (vec![], false));
+    }
+}

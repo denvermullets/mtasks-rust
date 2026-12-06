@@ -213,7 +213,7 @@ impl App {
     }
 
     /// `SetScreen`: the sessions the visible Claude panes show, and whether
-    /// any Claude pane is open.
+    /// any Claude pane is showing.
     pub(super) fn claude_sync_screen(&mut self) {
         let (panes, any) = self.terminals.claude_screen();
         let mut sessions: Vec<String> = Vec::new();
