@@ -268,7 +268,7 @@ mod tests {
         // Nothing but the script and the Usage file appear.
         let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
         names.sort();
-        assert_eq!(names, [SCRIPT_FILE_NAME, USAGE_FILE_NAME]);
+        assert_eq!(names, [USAGE_FILE_NAME, SCRIPT_FILE_NAME]);
 
         let before = std::fs::metadata(usage_file_path(&dir)).unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(50));

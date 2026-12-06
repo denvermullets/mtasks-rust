@@ -31,7 +31,9 @@
 pub mod reading;
 mod script;
 
-pub use script::{is_set_up, remove, set_up, write_script, SCRIPT};
+pub use script::{is_set_up, remove, set_up};
+#[allow(unused_imports)]
+pub use script::{write_script, SCRIPT};
 
 use std::path::{Path, PathBuf};
 
