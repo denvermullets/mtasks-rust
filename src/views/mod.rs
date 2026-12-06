@@ -63,6 +63,7 @@ pub mod truncated;
 pub mod util;
 pub mod whats_new;
 pub mod wheel_guard;
+pub mod publish_some;
 pub mod axis_lock;
 pub mod click_outside;
 pub mod terminals_section;

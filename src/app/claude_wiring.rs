@@ -59,7 +59,7 @@ impl App {
         match crate::views::status_bar::next_text_change_ms(&self.claude_usage, now_ms) {
             Some(at) => {
                 let wait = std::time::Duration::from_millis((at - now_ms).max(0) as u64);
-                Task::perform(tokio::time::sleep(wait), move |()| super::Message::ClaudeUsageWake(generation))
+                Task::perform(async move { tokio::time::sleep(wait).await }, move |()| super::Message::ClaudeUsageWake(generation))
             }
             None => Task::none(),
         }
@@ -93,14 +93,14 @@ impl App {
                 self.claude_transcripts.back(&session_id);
                 self.claude_sync_subagents();
                 // Back where the reader left the session.
-                let scroll = *self.claude_transcripts.ui_mut(&session_id).current();
+                let scroll = self.claude_transcripts.ui_mut(&session_id).current().clone();
                 let id = transcript::scroll_id(&session_id);
                 return if scroll.at_bottom {
                     iced::widget::operation::snap_to_end(id)
                 } else {
                     iced::widget::operation::scroll_to(
                         id,
-                        iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: scroll.offset },
+                        iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: scroll.track.get() },
                     )
                 };
             }

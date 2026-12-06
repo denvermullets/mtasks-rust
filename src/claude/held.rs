@@ -129,8 +129,30 @@ impl Held {
     }
 }
 
+/// The scroll area's live offset, written by the view on every scroll event
+/// (an atomic store: no message, no `update`) and read when the app needs it
+/// (leaving for a Subagent and coming back).
+#[derive(Debug, Clone, Default)]
+pub struct ScrollTrack(Arc<std::sync::atomic::AtomicU32>);
+
+impl ScrollTrack {
+    pub fn set(&self, offset: f32) {
+        self.0.store(offset.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+impl PartialEq for ScrollTrack {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// How the reader left one Transcript's scroll area.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ScrollUi {
     /// Turns revealed beyond the newest ones (JRST-723).
     pub extra_turns: usize,
@@ -139,11 +161,13 @@ pub struct ScrollUi {
     pub at_bottom: bool,
     /// Absolute offset, to come back to.
     pub offset: f32,
+    /// The offset as of the last scroll event, whether or not it was messaged.
+    pub track: ScrollTrack,
 }
 
 impl Default for ScrollUi {
     fn default() -> Self {
-        ScrollUi { extra_turns: 0, at_bottom: true, offset: 0.0 }
+        ScrollUi { extra_turns: 0, at_bottom: true, offset: 0.0, track: ScrollTrack::default() }
     }
 }
 

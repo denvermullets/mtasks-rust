@@ -99,6 +99,9 @@ struct DetailState {
     transcript: bool,
 }
 
+/// How long the search box must be quiet before the list is queried.
+const SEARCH_QUIET: std::time::Duration = std::time::Duration::from_millis(250);
+
 fn scroll_id() -> iced::widget::Id {
     iced::widget::Id::new("session-archive")
 }
@@ -119,6 +122,9 @@ pub struct SessionArchiveState {
     detail: Option<DetailState>,
     /// The page's scroll offset while the list shows, to restore on "back".
     scroll_y: f32,
+    /// The page's live offset, written by the view on each scroll event
+    /// without a message; read when a session opens.
+    scroll_track: crate::claude::held::ScrollTrack,
     search: String,
     /// How many list rows are drawn; "Show more" raises it.
     shown: usize,
@@ -154,8 +160,10 @@ pub enum ArchiveMsg {
     /// Show the session's Transcript in place of its detail.
     OpenTranscript,
     CloseTranscript,
-    Scrolled(f32),
     Search(String),
+    /// The search box has been quiet for `SEARCH_QUIET`: run the query
+    /// (generation it was typed under).
+    SearchDue(u64),
     ShowMore,
     ListLoaded(u64, Result<Vec<SessionRow>, String>),
     SetFolder(Option<String>),
@@ -197,6 +205,11 @@ impl SessionArchiveState {
         query
     }
 
+    /// Whether a quiet-period timer for `generation` is the latest one.
+    fn search_pending_for(&self, generation: u64) -> bool {
+        generation == self.list_generation
+    }
+
     /// Start a (re)load for the current inputs, off the UI thread.
     pub fn reload(&mut self) -> Task<Message> {
         self.generation += 1;
@@ -224,6 +237,9 @@ impl SessionArchiveState {
     /// UI thread. The entry point for "open this session" (the list rows, and
     /// `Message::OpenSessionInArchive` from elsewhere in the app).
     pub fn open_session(&mut self, session_id: String) -> Task<Message> {
+        if self.detail.is_none() {
+            self.scroll_y = self.scroll_track.get();
+        }
         self.detail = Some(DetailState { session_id: session_id.clone(), data: None, error: None, loaded: false, kept: None, transcript: false });
         let id = session_id.clone();
         Task::perform(
@@ -357,17 +373,20 @@ impl SessionArchiveState {
                 }
                 Task::none()
             }
-            ArchiveMsg::Scrolled(y) => {
-                if self.detail.is_none() {
-                    self.scroll_y = y;
-                }
-                Task::none()
-            }
             ArchiveMsg::Search(text) => {
                 self.search = text;
                 self.shown = list::PAGE;
                 self.list_generation += 1;
+                // One query per burst of keystrokes: wait until typing pauses.
                 let generation = self.list_generation;
+                Task::perform(async { tokio::time::sleep(SEARCH_QUIET).await }, move |()| {
+                    Message::Archive(ArchiveMsg::SearchDue(generation))
+                })
+            }
+            ArchiveMsg::SearchDue(generation) => {
+                if !self.search_pending_for(generation) {
+                    return Task::none();
+                }
                 let query = self.query();
                 Task::perform(
                     async move {
@@ -581,7 +600,7 @@ pub fn view<'a>(state: &'a SessionArchiveState, transcripts: &Transcripts) -> El
             return transcript_view(d, transcripts);
         }
         let page = detail::view(&d.session_id, d.data.as_ref(), d.error.as_deref(), d.loaded, d.kept);
-        return page_scroll(page, false);
+        return page_scroll(page, None);
     }
     let body: Element<'a, Message> = match (&state.overview, &state.error) {
         (_, Some(e)) => text(format!("Couldn't read the archive: {e}")).size(12).color(t::text_muted()).into(),
@@ -589,7 +608,7 @@ pub fn view<'a>(state: &'a SessionArchiveState, transcripts: &Transcripts) -> El
         (Some(o), _) => column![filters_view(state, o), period_chip(state.period), totals_view(&o.totals), chart_card(o, state.metric, state.split, state.mode, state.period), breakdown::view(&o.by_model, &o.by_folder, state.metric), sessions_view(state, o)].spacing(14).into(),
     };
     let content = column![row![text("Session archive").size(18).color(t::text_strong()), iced::widget::Space::new().width(Length::Fill), range_chips(state.range)].align_y(Alignment::Center), body].spacing(12);
-    page_scroll(content.into(), true)
+    page_scroll(content.into(), Some(state.scroll_track.clone()))
 }
 
 /// A session's Transcript in place of its detail, under a Back button. The
@@ -615,11 +634,17 @@ fn transcript_view<'a>(d: &'a DetailState, transcripts: &Transcripts) -> Element
 
 /// The page's single scrollable. `track` reports the offset so "back" from a
 /// detail can restore it.
-fn page_scroll<'a>(content: Element<'a, Message>, track: bool) -> Element<'a, Message> {
-    let mut sc = crate::views::scrollbar::scrollable(container(content).padding(16)).id(scroll_id()).height(Length::Fill);
-    if track {
-        sc = sc.on_scroll(|v| Message::Archive(ArchiveMsg::Scrolled(v.absolute_offset().y)));
+fn page_scroll<'a>(content: Element<'a, Message>, track: Option<crate::claude::held::ScrollTrack>) -> Element<'a, Message> {
+    let page: Element<'a, Option<Message>> = Element::from(container(content).padding(16)).map(Some);
+    let mut sc = crate::views::scrollbar::scrollable(page).id(scroll_id()).height(Length::Fill);
+    if let Some(track) = track {
+        // Never a message: the offset is read when a session opens.
+        sc = sc.on_scroll(move |v| {
+            track.set(v.absolute_offset().y);
+            None
+        });
     }
+    let sc: Element<'a, Message> = crate::views::publish_some::publish_some(sc).into();
     container(sc).width(Length::Fill).height(Length::Fill).align_x(Alignment::Start).into()
 }
 
@@ -694,6 +719,9 @@ mod tests {
         let _ = s.update(ArchiveMsg::Search("a".into()));
         let _ = s.update(ArchiveMsg::Search("ab".into()));
         assert_eq!((s.generation, s.list_generation, s.query().search.as_deref()), (0, 2, Some("ab")));
+        // Only the last keystroke's quiet period runs the query.
+        let _ = s.update(ArchiveMsg::SearchDue(1));
+        assert!(s.search_pending_for(2) && !s.search_pending_for(1));
         let row = SessionRow { session_id: "x".into(), title: None, first_prompt: None, folder: String::new(), started_at: None, duration_secs: None, main_model: None, subagent_count: 0, usage: q::Usage::default() };
         let _ = s.update(ArchiveMsg::ListLoaded(1, Ok(vec![row.clone()])));
         assert!(s.overview.as_ref().unwrap().list.is_empty());
@@ -719,10 +747,10 @@ mod tests {
         let mut s = SessionArchiveState::default();
         let _ = s.update(ArchiveMsg::SetRange(Range::Days7));
         let _ = s.update(ArchiveMsg::Search("x".into()));
-        let _ = s.update(ArchiveMsg::Scrolled(120.0));
+        s.scroll_track.set(120.0);
         let _ = s.open_session("abc".into());
         assert_eq!(s.detail.as_ref().map(|d| d.session_id.as_str()), Some("abc"));
-        let _ = s.update(ArchiveMsg::Scrolled(0.0)); // ignored while the detail shows
+        s.scroll_track.set(0.0); // the detail's page does not track
         let _ = s.update(ArchiveMsg::CloseDetail);
         assert!(s.detail.is_none());
         assert_eq!((s.range, s.search.as_str(), s.scroll_y), (Range::Days7, "x", 120.0));

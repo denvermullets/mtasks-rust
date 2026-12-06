@@ -189,20 +189,28 @@ fn transcript_with<'a>(session_id: &str, rows: &HeldRows, scroll: &ScrollUi, nar
         }
     }
     let id = session_id.to_string();
-    crate::views::scrollbar::scrollable(col)
+    let track = scroll.track.clone();
+    let was_at_bottom = scroll.at_bottom;
+    let list = crate::views::scrollbar::scrollable(Element::from(col).map(Some))
         .id(scroll_id(session_id))
         .width(Length::Fill)
         .height(Length::Fill)
         .on_scroll(move |vp| {
             let max = (vp.content_bounds().height - vp.bounds().height).max(0.0);
             let offset = vp.absolute_offset().y;
-            Message::ClaudeTranscript(Msg::Scrolled {
-                session_id: id.clone(),
-                offset,
-                at_bottom: max - offset <= AT_BOTTOM_SLACK,
-            })
-        })
-        .into()
+            track.set(offset);
+            scroll_message(&id, was_at_bottom, offset, max)
+        });
+    crate::views::publish_some::publish_some(list).into()
+}
+
+/// The message for a scroll event, if the app needs to hear of it: only when
+/// the view crossed into or out of "at the end" (the one fact `update` uses).
+/// The offset itself goes to the [`ScrollTrack`](crate::claude::held::ScrollTrack).
+fn scroll_message(session_id: &str, was_at_bottom: bool, offset: f32, max_offset: f32) -> Option<Message> {
+    let at_bottom = max_offset - offset <= AT_BOTTOM_SLACK;
+    (at_bottom != was_at_bottom)
+        .then(|| Message::ClaudeTranscript(Msg::Scrolled { session_id: session_id.to_string(), offset, at_bottom }))
 }
 
 /// How far from the end still counts as being at the end, in pixels.
@@ -412,6 +420,19 @@ fn step_row<'a>(session_id: Option<&str>, r: &Row, narrow: bool) -> Element<'a, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrolling_only_messages_when_at_the_end_changes() {
+        // Wheel ticks while away from the end, or while staying at it: silent.
+        assert!(scroll_message("s", false, 100.0, 1000.0).is_none());
+        assert!(scroll_message("s", false, 500.0, 1000.0).is_none());
+        assert!(scroll_message("s", true, 998.0, 1000.0).is_none());
+        // Leaving the end, then reaching it again.
+        let left = scroll_message("s", true, 900.0, 1000.0);
+        assert!(matches!(left, Some(Message::ClaudeTranscript(Msg::Scrolled { at_bottom: false, .. }))));
+        let back = scroll_message("s", false, 997.0, 1000.0);
+        assert!(matches!(back, Some(Message::ClaudeTranscript(Msg::Scrolled { at_bottom: true, .. }))));
+    }
 
     #[test]
     fn long_paths_keep_their_last_three_parts() {
