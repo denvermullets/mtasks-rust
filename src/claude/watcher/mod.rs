@@ -33,6 +33,8 @@ pub use session::Status;
 pub use tail::NewLines;
 pub use terminals::{SessionClass, TabRef, TerminalFg, TerminalPlace, TerminalRef};
 
+pub use crate::claude::archive::BackfillProgress;
+use crate::claude::archive::{Importer, Opener};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -114,6 +116,9 @@ pub enum SessionChange {
 /// What the watcher tells the app.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// The Session archive's first backfill got further (files done / total).
+    /// Sent when a chunk finishes a file, never while idle.
+    BackfillProgress(BackfillProgress),
     /// The account's Usage changed (or was read for the first time).
     UsageChanged(UsageState),
     /// Live sessions changed: what changed, and the full list now (by pid).
@@ -144,12 +149,44 @@ pub enum Command {
     /// tab or focus changes. A changed attribution is reported by the very
     /// next `tick`.
     SetTerminals(Vec<TerminalFg>),
+    /// Write the Session archive's pending buckets now (Clean quit). The
+    /// watcher marks the `FlushAck` when they are written.
+    FlushNow(FlushAck),
     /// The Subagents whose own Transcript is on screen (replaces the list).
     /// Their rows are sent as `TranscriptRows` with an `agent_id`; a
     /// Subagent not listed is still followed for its status and totals while
     /// its session is on screen, but its rows are not built.
     SetSubagentsOnScreen(Vec<SubagentRef>),
 }
+
+/// Lets the app wait, briefly, for a `FlushNow` to finish before it exits.
+#[derive(Debug, Clone)]
+pub struct FlushAck(Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
+
+impl FlushAck {
+    pub fn new() -> Self {
+        FlushAck(Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())))
+    }
+
+    fn done(&self) {
+        *self.0 .0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.0 .1.notify_all();
+    }
+
+    /// Blocks until the flush is done or `timeout` passes. True when done.
+    pub fn wait(&self, timeout: Duration) -> bool {
+        let guard = self.0 .0.lock().unwrap_or_else(|e| e.into_inner());
+        let (guard, _) = self.0 .1.wait_timeout_while(guard, timeout, |done| !*done).unwrap_or_else(|e| e.into_inner());
+        *guard
+    }
+}
+
+impl PartialEq for FlushAck {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for FlushAck {}
 
 pub struct Watcher {
     config: WatcherConfig,
@@ -165,6 +202,8 @@ pub struct Watcher {
     /// The app's Terminals and their foreground pids, as last sent.
     terminals: Vec<TerminalFg>,
     usage: usage_feed::UsageFeed,
+    /// Imports transcripts into the Session archive (none until `with_archive`).
+    archive: Option<Importer>,
     /// When the sessions folder was last read, on the caller's clock.
     last_scan: Duration,
     /// When it is next due, on the same clock.
@@ -179,9 +218,17 @@ impl Watcher {
             shown_subs: Default::default(),
             terminals: Vec::new(),
             usage: usage_feed::UsageFeed::new(),
+            archive: None,
             last_scan: Duration::ZERO,
             next_due: Duration::ZERO,
         }
+    }
+
+    /// Records every session this watcher sees in the Session archive,
+    /// writing through `open` (production: the app's database).
+    pub fn with_archive(mut self, open: Opener) -> Self {
+        self.archive = Some(Importer::new(&self.config.claude_home, open));
+        self
     }
 
     /// The live sessions as of the last scan, by pid.
@@ -200,6 +247,13 @@ impl Watcher {
                     // Reported by the next tick, not 2-60 seconds from now.
                     self.next_due = now;
                 }
+                return;
+            }
+            Command::FlushNow(ack) => {
+                if let Some(archive) = &mut self.archive {
+                    archive.flush_now();
+                }
+                ack.done();
                 return;
             }
             Command::SetSubagentsOnScreen(subs) => {
@@ -240,9 +294,13 @@ impl Watcher {
 
     /// When the next read is due, on the caller's clock.
     pub fn next_due(&self) -> Duration {
-        match self.open.values().map(|o| o.next_read).min() {
+        let due = match self.open.values().map(|o| o.next_read).min() {
             Some(read) => read.min(self.next_due),
             None => self.next_due,
+        };
+        match &self.archive {
+            Some(a) => due.min(a.next_due()),
+            None => due,
         }
     }
 
@@ -256,6 +314,11 @@ impl Watcher {
             events = self.scan();
         }
         events.extend(self.tail(now));
+        // After the sessions and the on-screen tails: the archive never
+        // delays a live-session event.
+        if let Some(archive) = &mut self.archive {
+            events.extend(archive.tick(now).into_iter().map(Event::BackfillProgress));
+        }
         events
     }
 
@@ -304,6 +367,12 @@ impl Watcher {
     /// point for "the new complete lines are read once and fan out". Rows
     /// and gauge figures are made by the `OpenSession` itself; the archive
     /// import takes the same lines here instead of reading the file again.
+    ///
+    /// The archive does not take them (yet): its import is cursor-based (saved
+    /// byte offsets, a restart resumes where it stopped) while a tail always
+    /// starts from the top of the file, so feeding the archive from here would
+    /// double count after every launch. The archive reads on-screen sessions
+    /// itself, filtered and at most once a minute from its own cursor.
     fn on_new_lines(&mut self, _lines: &NewLines) {}
 
     /// The main transcript of `session_id`: live sessions know it already;
@@ -327,6 +396,14 @@ impl Watcher {
         let now = self.read_live();
         let changes = diff(&self.live, &now);
         self.live = now;
+        if let Some(archive) = &mut self.archive {
+            archive.set_live(&self.live.values().cloned().collect::<Vec<_>>(), self.last_scan);
+            for change in &changes {
+                if let SessionChange::Ended(ended) = change {
+                    archive.session_ended(ended);
+                }
+            }
+        }
         let ids: std::collections::HashSet<_> = self.live.values().map(|s| &s.session_id).collect();
         self.transcripts.retain(|id, _| ids.contains(id));
         if !changes.is_empty() {

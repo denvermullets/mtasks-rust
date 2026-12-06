@@ -35,6 +35,9 @@ impl App {
             Output::Event(Event::UsageChanged(state)) => self.claude_usage = state,
             Output::Event(Event::GaugesChanged(gauges)) => self.claude_gauges.set(gauges),
             // Transcript rows and Subagents: consumed by the Claude pane (JRST-713 chain).
+            Output::Event(Event::BackfillProgress(p)) => {
+                self.claude_backfill = (p.done < p.total).then_some(p);
+            }
             Output::Event(_) => {}
         }
         Task::none()
