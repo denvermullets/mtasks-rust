@@ -1134,6 +1134,37 @@ const MIGRATIONS: &[Migration] = &[
             END;
         ",
     },
+    Migration {
+        version: 52,
+        name: "claude_sessions_and_subagents",
+        up: "
+            -- Session archive (local to this device, never enqueued to
+            -- sync_queue). One row per Claude session; the first prompt is
+            -- kept in full. Times are ISO strings.
+            CREATE TABLE claude_sessions (
+                session_id TEXT PRIMARY KEY,
+                cwd TEXT,
+                git_branch TEXT,
+                title TEXT,
+                first_prompt TEXT,
+                started_at TEXT,
+                ended_at TEXT,
+                version TEXT,
+                compaction_count INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX idx_claude_sessions_started ON claude_sessions(started_at);
+            CREATE TABLE claude_subagents (
+                session_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                agent_type TEXT,
+                description TEXT,
+                model TEXT,
+                started_at TEXT,
+                ended_at TEXT,
+                PRIMARY KEY (session_id, agent_id)
+            );
+        ",
+    },
 ];
 
 /// Migrations that rebuild a table other tables reference. They must run with
