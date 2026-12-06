@@ -154,6 +154,112 @@ fn usage_line(plan: Option<&str>, reading: &Reading, now_ms: i64, off: FixedOffs
     UsageLine { plan: plan.map(str::to_string), windows, as_of }
 }
 
+/// "in 47m", "in 2h 13m", "in 3d 4h".
+fn format_countdown(secs: i64) -> String {
+    let mins = secs.max(0) / 60;
+    if mins < 1 {
+        "in <1m".to_string()
+    } else if mins < 60 {
+        format!("in {mins}m")
+    } else if mins < 24 * 60 {
+        format!("in {}h {}m", mins / 60, mins % 60)
+    } else {
+        format!("in {}d {}h", mins / (24 * 60), (mins / 60) % 24)
+    }
+}
+
+/// One window's block in the hover card.
+#[derive(Debug, Clone, PartialEq)]
+struct TipWindow {
+    title: &'static str,
+    pct: String,
+    /// 0.0..=1.0, what the meter fills to.
+    fill: f32,
+    when: String,
+    muted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct UsageTip {
+    windows: Vec<TipWindow>,
+    as_of: String,
+}
+
+fn usage_tip(reading: &Reading, now_ms: i64, off: FixedOffset) -> UsageTip {
+    let now = now_ms / 1000;
+    let windows = [("5-hour window", reading.five_hour), ("Weekly window", reading.seven_day)]
+        .into_iter()
+        .filter_map(|(title, w)| {
+            let w = w?;
+            let past = w.resets_at.filter(|&at| at <= now);
+            let (pct, fill, muted) = match past {
+                Some(_) => (0.0, 0.0, true),
+                None => (w.used_percentage, (w.used_percentage / 100.0).clamp(0.0, 1.0) as f32, false),
+            };
+            let when = match (w.resets_at, past) {
+                (Some(at), Some(_)) => {
+                    format!("Reset {} \u{00B7} waiting for fresh numbers", format_ago(now - at))
+                }
+                (Some(at), None) => {
+                    format!("Resets {} \u{00B7} {}", format_reset(at, now, off), format_countdown(at - now))
+                }
+                (None, _) => String::new(),
+            };
+            Some(TipWindow { title, pct: format!("{}%", pct.round() as i64), fill, when, muted })
+        })
+        .collect();
+    let as_of = format!("As of {} \u{00B7} from Claude's status line", format_ago(now - reading.read_at_ms / 1000));
+    UsageTip { windows, as_of }
+}
+
+fn meter<'a>(fill: f32, width: f32, muted: bool) -> Element<'a, Message> {
+    let color = if muted { t::text_faint() } else { t::accent() };
+    let filled = if fill > 0.0 { (width * fill).max(2.0) } else { 0.0 };
+    let bar = container(iced::widget::Space::new().width(Length::Fixed(filled)).height(Length::Fixed(5.0))).style(
+        move |_th: &Theme| container::Style {
+            background: Some(iced::Background::Color(color)),
+            border: Border { radius: 2.5.into(), ..Default::default() },
+            ..Default::default()
+        },
+    );
+    container(bar)
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(5.0))
+        .style(|_th: &Theme| container::Style {
+            background: Some(iced::Background::Color(t::border())),
+            border: Border { radius: 2.5.into(), ..Default::default() },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn usage_tip_view<'a>(tip: UsageTip) -> Element<'a, Message> {
+    let mut col = iced::widget::column![].spacing(10).width(Length::Fixed(260.0));
+    for w in tip.windows {
+        let pct_color = if w.muted { t::text_faint() } else { t::text_strong() };
+        col = col.push(
+            iced::widget::column![
+                row![
+                    text(w.title).size(TEXT_SIZE).color(t::text_strong()).width(Length::Fill),
+                    text(w.pct).size(TEXT_SIZE).font(crate::fonts::code()).color(pct_color),
+                ],
+                meter(w.fill, 240.0, w.muted),
+                text(w.when).size(TEXT_SIZE).color(t::text_muted()),
+            ]
+            .spacing(4),
+        );
+    }
+    col = col.push(text(tip.as_of).size(11).color(t::text_faint()));
+    container(col)
+        .padding(10)
+        .style(|_theme: &Theme| container::Style {
+            background: Some(iced::Background::Color(t::bg_menu())),
+            border: Border { color: t::border(), width: 1.0, radius: 6.0.into() },
+            ..Default::default()
+        })
+        .into()
+}
+
 /// The line when there are no numbers to show.
 fn empty_text(usage: &UsageState) -> Option<&'static str> {
     match usage {
@@ -213,6 +319,16 @@ fn usage_view<'a>(usage: &UsageState, now_ms: i64, off: FixedOffset) -> Element<
             }
         }
     }
+    let line: Element<'a, Message> = match usage {
+        UsageState::Reading { reading, .. } => tooltip(
+            line,
+            usage_tip_view(usage_tip(reading, now_ms, off)),
+            tooltip::Position::Top,
+        )
+        .gap(8)
+        .into(),
+        _ => line.into(),
+    };
     container(line).width(Length::Fill).into()
 }
 
@@ -420,6 +536,34 @@ mod tests {
         let l = line(&reading(30, at(2026, 12, 6, 15, 40)));
         assert_eq!(l.as_of, None);
         assert_eq!((l.windows[0].pct.as_str(), l.windows[0].muted), ("88%", false));
+    }
+
+    #[test]
+    fn countdowns_read_in_minutes_hours_and_days() {
+        assert_eq!(format_countdown(30), "in <1m");
+        assert_eq!(format_countdown(47 * 60), "in 47m");
+        assert_eq!(format_countdown(2 * 3600 + 13 * 60), "in 2h 13m");
+        assert_eq!(format_countdown(3 * 86_400 + 4 * 3600), "in 3d 4h");
+    }
+
+    #[test]
+    fn the_tooltip_has_a_block_per_window_and_the_as_of_line() {
+        let tip = usage_tip(&reading(120, at(2026, 12, 6, 15, 13)), now() * 1000, off());
+        assert_eq!(tip.as_of, "As of 2m ago \u{00B7} from Claude's status line");
+        assert_eq!(tip.windows.len(), 2);
+        assert_eq!(tip.windows[0].title, "5-hour window");
+        assert_eq!(tip.windows[0].pct, "88%");
+        assert_eq!(tip.windows[0].fill, 0.88);
+        assert_eq!(tip.windows[0].when, "Resets 3:13pm \u{00B7} in 2h 13m");
+        assert_eq!(tip.windows[1].when, "Resets Tue 7:20pm \u{00B7} in 2d 6h");
+    }
+
+    #[test]
+    fn a_reset_window_in_the_tooltip_is_empty_and_says_so() {
+        let tip = usage_tip(&reading(120, at(2026, 12, 6, 12, 35)), now() * 1000, off());
+        let w = &tip.windows[0];
+        assert_eq!((w.pct.as_str(), w.fill, w.muted), ("0%", 0.0, true));
+        assert_eq!(w.when, "Reset 25m ago \u{00B7} waiting for fresh numbers");
     }
 
     #[test]
