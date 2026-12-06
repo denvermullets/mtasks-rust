@@ -334,6 +334,31 @@ mod tests {
     }
 
     #[test]
+    fn clear_in_the_followed_terminal_jumps_to_the_new_session() {
+        let a = tab(1);
+        let terms = [fg(a, 1, Some(10), true)];
+        let mut p = ClaudePanes::default();
+        p.sync(&terms, &[session("s1", 10, Some((a, 1)))], 0);
+        // /clear: the same process now runs another session id.
+        p.sync(&terms, &[session("s2", 10, Some((a, 1)))], 5);
+        assert_eq!(shown(&p, a).as_deref(), Some("s2"));
+        // A Subagent drill-in is keyed by the session id it was opened on, so
+        // it no longer matches and the pane is back on the main view.
+        assert_eq!(p.card("s1").map(|c| c.is_frozen()), Some(true));
+    }
+
+    #[test]
+    fn the_pane_jumps_even_while_another_terminal_has_focus() {
+        let a = tab(1);
+        let mut p = ClaudePanes::default();
+        let before = [fg(a, 1, Some(10), true), fg(a, 2, None, false)];
+        p.sync(&before, &[session("s1", 10, Some((a, 1)))], 0);
+        let after = [fg(a, 1, Some(10), false), fg(a, 2, None, true)];
+        p.sync(&after, &[session("s2", 10, Some((a, 1)))], 5);
+        assert_eq!(shown(&p, a).as_deref(), Some("s2"));
+    }
+
+    #[test]
     fn sync_reports_no_change_when_nothing_changed() {
         let a = tab(1);
         let live = [session("s1", 10, Some((a, 1)))];
