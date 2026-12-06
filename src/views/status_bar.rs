@@ -81,8 +81,10 @@ struct WindowText {
     label: &'static str,
     /// `42%`
     pct: String,
-    /// `resets 3:40pm`
+    /// `resets 3:40pm`, or `reset` once the time has passed.
     detail: String,
+    /// Past its reset: shown muted until fresh numbers arrive.
+    muted: bool,
 }
 
 /// The Usage line: plan label, then each window.
@@ -90,6 +92,25 @@ struct WindowText {
 struct UsageLine {
     plan: Option<String>,
     windows: Vec<WindowText>,
+    /// `as of 2h ago`, when the numbers are over 15 minutes old.
+    as_of: Option<String>,
+}
+
+/// Numbers older than this get the "as of" suffix.
+const STALE_AFTER_SECS: i64 = 15 * 60;
+
+/// "just now", "5m ago", "2h ago", "3d ago".
+fn format_ago(secs: i64) -> String {
+    let secs = secs.max(0);
+    if secs < 60 {
+        "just now".to_string()
+    } else if secs < 3600 {
+        format!("{}m ago", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h ago", secs / 3600)
+    } else {
+        format!("{}d ago", secs / 86_400)
+    }
 }
 
 /// "3:40pm" for a reset later today, "Tue 7:20pm" for another day; `:00` is
@@ -112,11 +133,14 @@ fn format_reset(resets_at: i64, now: i64, off: FixedOffset) -> String {
 }
 
 fn window_text(label: &'static str, w: &Window, now: i64, off: FixedOffset) -> WindowText {
+    if w.resets_at.is_some_and(|at| at <= now) {
+        return WindowText { label, pct: "0%".to_string(), detail: "reset".to_string(), muted: true };
+    }
     let detail = match w.resets_at {
         Some(at) => format!("resets {}", format_reset(at, now, off)),
         None => String::new(),
     };
-    WindowText { label, pct: format!("{}%", w.used_percentage.round() as i64), detail }
+    WindowText { label, pct: format!("{}%", w.used_percentage.round() as i64), detail, muted: false }
 }
 
 fn usage_line(plan: Option<&str>, reading: &Reading, now_ms: i64, off: FixedOffset) -> UsageLine {
@@ -125,7 +149,9 @@ fn usage_line(plan: Option<&str>, reading: &Reading, now_ms: i64, off: FixedOffs
         .into_iter()
         .filter_map(|(label, w)| w.map(|w| window_text(label, &w, now, off)))
         .collect();
-    UsageLine { plan: plan.map(str::to_string), windows }
+    let age = now - reading.read_at_ms / 1000;
+    let as_of = (age > STALE_AFTER_SECS).then(|| format!("as of {}", format_ago(age)));
+    UsageLine { plan: plan.map(str::to_string), windows, as_of }
 }
 
 /// The line when there are no numbers to show.
@@ -154,14 +180,18 @@ fn usage_view<'a>(usage: &UsageState, now_ms: i64, off: FixedOffset) -> Element<
                     line = line.push(sep());
                 }
                 first = false;
+                let pct_color = if w.muted { t::text_muted() } else { t::text_primary() };
                 line = line.push(
                     row![
                         text(w.label).size(TEXT_SIZE).color(t::text_muted()),
-                        text(w.pct).size(TEXT_SIZE).font(crate::fonts::code()).color(t::text_primary()),
+                        text(w.pct).size(TEXT_SIZE).font(crate::fonts::code()).color(pct_color),
                         text(format!("\u{00B7} {}", w.detail)).size(TEXT_SIZE).color(t::text_muted()),
                     ]
                     .spacing(4),
                 );
+            }
+            if let Some(as_of) = l.as_of {
+                line = line.push(text(format!("\u{00B7} {as_of}")).size(TEXT_SIZE).color(t::text_faint()));
             }
         }
         _ => {
@@ -352,6 +382,44 @@ mod tests {
 
     fn win(pct: f64, resets_at: i64) -> Window {
         Window { used_percentage: pct, resets_at: Some(resets_at) }
+    }
+
+    fn reading(read_age_secs: i64, five_resets: i64) -> Reading {
+        Reading {
+            five_hour: Some(win(88.0, five_resets)),
+            seven_day: Some(win(13.0, at(2026, 12, 8, 19, 20))),
+            context_window_size: None,
+            read_at_ms: (now() - read_age_secs) * 1000,
+        }
+    }
+
+    fn line(r: &Reading) -> UsageLine {
+        usage_line(None, r, now() * 1000, off())
+    }
+
+    #[test]
+    fn numbers_over_fifteen_minutes_old_get_an_as_of_suffix() {
+        let later = at(2026, 12, 6, 15, 40);
+        assert_eq!(line(&reading(15 * 60, later)).as_of, None);
+        assert_eq!(line(&reading(15 * 60 + 1, later)).as_of.as_deref(), Some("as of 15m ago"));
+        assert_eq!(line(&reading(2 * 3600 + 120, later)).as_of.as_deref(), Some("as of 2h ago"));
+        assert_eq!(line(&reading(3 * 86_400, later)).as_of.as_deref(), Some("as of 3d ago"));
+    }
+
+    #[test]
+    fn a_window_past_its_reset_reads_zero_percent_reset_and_muted() {
+        let l = line(&reading(60, at(2026, 12, 6, 12, 35)));
+        let five = &l.windows[0];
+        assert_eq!((five.pct.as_str(), five.detail.as_str(), five.muted), ("0%", "reset", true));
+        // The other window is untouched.
+        assert_eq!((l.windows[1].pct.as_str(), l.windows[1].muted), ("13%", false));
+    }
+
+    #[test]
+    fn fresh_numbers_clear_both() {
+        let l = line(&reading(30, at(2026, 12, 6, 15, 40)));
+        assert_eq!(l.as_of, None);
+        assert_eq!((l.windows[0].pct.as_str(), l.windows[0].muted), ("88%", false));
     }
 
     #[test]
