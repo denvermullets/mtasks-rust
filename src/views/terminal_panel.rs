@@ -1325,8 +1325,8 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
     // The Claude panel is a full-height column right of the strip and Panes.
     // With no Terminal in the Tab it is all the panel shows, under the strip.
     let claude_width = p.claude_width;
-    let claude = p.claude_view.map(|view| claude_column(view, claude_width));
     let no_terminals = p.items_empty;
+    let claude = p.claude_view.map(|view| claude_column(view, claude_width, !no_terminals));
     let (grid, claude): (Element<'a, Message>, Option<Element<'a, Message>>) = match claude {
         Some(c) if no_terminals => (c, None),
         other => (grid.into(), other),
@@ -1369,7 +1369,13 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
 
 /// The Claude panel as a rounded panel of its own: a full-height column of
 /// `width` right of the strip and Panes.
-fn claude_column<'a>(view: crate::views::claude_pane::ClaudePaneView, width: f32) -> Element<'a, Message> {
+/// With `resizable`, a divider on its left edge (inside `width`) drags the
+/// width and a double click resets it.
+fn claude_column<'a>(
+    view: crate::views::claude_pane::ClaudePaneView,
+    width: f32,
+    resizable: bool,
+) -> Element<'a, Message> {
     let inner = container(crate::views::claude_pane::body(view))
         .padding(crate::terminal::panel::PANE_PADDING)
         .width(Length::Fill)
@@ -1378,7 +1384,17 @@ fn claude_column<'a>(view: crate::views::claude_pane::ClaudePaneView, width: f32
             background: Some(iced::Background::Color(t::base(t::bg_primary()))),
             ..Default::default()
         });
-    crate::views::panel_card::card(inner, Length::Fixed(width), Length::Fill)
+    if !resizable {
+        return crate::views::panel_card::card(inner, Length::Fixed(width), Length::Fill);
+    }
+    let divider = crate::views::panel_card::sash(
+        crate::views::panel_card::SashAxis::Vertical,
+        HANDLE_WIDTH,
+        Message::Terminal(TerminalMessage::ClaudeDragStart),
+        Some(Message::Terminal(TerminalMessage::ResetClaudeWidth)),
+    );
+    let card = crate::views::panel_card::card(inner, Length::Fixed((width - HANDLE_WIDTH).max(0.0)), Length::Fill);
+    row![divider, card].into()
 }
 
 /// The strip's grip, the only handle that moves the panel. Its press is its

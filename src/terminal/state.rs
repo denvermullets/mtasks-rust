@@ -76,6 +76,10 @@ pub enum TerminalMessage {
     /// The pointer pressed the strip (docked at the bottom) or the left edge
     /// (docked right).
     DragStart,
+    /// The pointer pressed the Claude column's left-edge divider.
+    ClaudeDragStart,
+    /// A double click on that divider: the column is its default width again.
+    ResetClaudeWidth,
     /// The pointer pressed the divider after child `after` of the split at
     /// `path` (empty is the root). `horizontal` is whether the children sit
     /// side by side on screen, so the divider moves with x.
@@ -257,6 +261,8 @@ struct Drag {
 enum DragKind {
     /// The panel's height docked at the bottom, its width docked right.
     Panel { start_size: f32 },
+    /// The Claude column's width, dragged by its left edge.
+    Claude { start_size: f32 },
     /// The divider after column or row `index`, from the splits at the press.
     /// The divider after child `after` of the split at `path`, dragged along
     /// the screen axis `horizontal`, from the tree at the press.
@@ -672,6 +678,14 @@ impl TerminalState {
                 };
                 self.drag = Some(Drag { start: None, kind: DragKind::Panel { start_size } });
             }
+            TerminalMessage::ClaudeDragStart => {
+                let start_size = self.claude_column();
+                self.drag = Some(Drag { start: None, kind: DragKind::Claude { start_size } });
+            }
+            TerminalMessage::ResetClaudeWidth => {
+                self.panel.claude.reset_width();
+                self.sent_size.clear();
+            }
             TerminalMessage::SplitDragStart { path, after, horizontal } => {
                 let start = self.panel.tree.clone();
                 self.drag = Some(Drag { start: None, kind: DragKind::Split { path, after, horizontal, start } });
@@ -683,6 +697,7 @@ impl TerminalState {
             TerminalMessage::DragMove(x, y) => {
                 let body = self.body();
                 let dock = self.dock;
+                let panel_width = self.panel_width();
                 if let Some(drag) = &mut self.drag {
                     match (&drag.kind, self.dock) {
                         (DragKind::Panel { start_size }, Dock::Bottom) => {
@@ -692,6 +707,10 @@ impl TerminalState {
                         (DragKind::Panel { start_size }, Dock::Left | Dock::Right) => {
                             let start = *drag.start.get_or_insert(x);
                             self.width = Some(panel::drag_width(dock, *start_size, start, x));
+                        }
+                        (DragKind::Claude { start_size }, _) => {
+                            let start = *drag.start.get_or_insert(x);
+                            self.panel.claude.set_width(panel::drag_claude_width(*start_size, start, x, panel_width));
                         }
                         (DragKind::Split { path, after, horizontal, start: tree }, dock) => {
                             let at = if *horizontal { x } else { y };
@@ -2851,6 +2870,23 @@ mod tests {
         assert_eq!(t.width(), Some(550.0));
         let _ = t.update(TerminalMessage::DragEnd, None);
         assert_eq!(t.panel.height, Some(300.0));
+    }
+
+    #[test]
+    fn dragging_the_claude_divider_sets_the_width_and_a_double_click_resets_it() {
+        let mut t = TerminalState::new();
+        let _ = t.update(TerminalMessage::Window(Size::new(1400.0, 900.0)), None);
+        t.set_dock(Dock::Bottom);
+        t.panel.claude.open();
+        let _ = t.update(TerminalMessage::ClaudeDragStart, None);
+        assert!(t.dragging());
+        let _ = t.update(TerminalMessage::DragMove(900.0, 100.0), None);
+        let _ = t.update(TerminalMessage::DragMove(850.0, 100.0), None);
+        assert_eq!(t.panel.claude.width, Some(420.0 + 50.0));
+        let _ = t.update(TerminalMessage::DragEnd, None);
+        assert!(!t.dragging());
+        let _ = t.update(TerminalMessage::ResetClaudeWidth, None);
+        assert_eq!(t.panel.claude.width, None);
     }
 
     #[test]

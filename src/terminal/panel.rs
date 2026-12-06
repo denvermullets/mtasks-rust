@@ -464,6 +464,15 @@ pub fn drag_width(dock: ArrangedDock, start_width: f32, start_x: f32, x: f32) ->
     sane(start_width + moved, MIN_WIDTH, start_width)
 }
 
+/// Claude column width requested while dragging its left-edge divider: the
+/// column grows as the pointer moves left (`x` shrinks). Kept between
+/// `claude_panel::MIN_WIDTH` and what leaves the Panes `MIN_PANES_WIDTH` in a
+/// panel `panel_width` wide, so the divider never runs ahead of the pointer.
+pub fn drag_claude_width(start_width: f32, start_x: f32, x: f32, panel_width: f32) -> f32 {
+    let wanted = start_width + (start_x - x);
+    claude_column_width(Some(if wanted.is_finite() { wanted } else { start_width }), panel_width)
+}
+
 /// Whether a left press at window point (`x`, `y`) lands outside the panel,
 /// so keyboard focus belongs to the app. A press inside it is the pane's or
 /// strip's own business.
@@ -736,6 +745,20 @@ mod tests {
         let a = arrange(&i);
         assert_eq!(a.page.w, MAIN_MIN);
         assert_eq!(a.panel.unwrap().w, 380.0);
+    }
+
+    #[test]
+    fn dragging_the_claude_divider_left_widens_the_column() {
+        assert_eq!(drag_claude_width(420.0, 800.0, 750.0, 1200.0), 470.0);
+        assert_eq!(drag_claude_width(420.0, 800.0, 850.0, 1200.0), 370.0);
+        assert_eq!(drag_claude_width(420.0, 800.0, 800.0, 1200.0), 420.0);
+    }
+
+    #[test]
+    fn the_claude_drag_stops_at_the_minimum_and_at_the_panes_minimum() {
+        assert_eq!(drag_claude_width(420.0, 800.0, 1100.0, 1200.0), crate::terminal::claude_panel::MIN_WIDTH);
+        assert_eq!(drag_claude_width(420.0, 800.0, 0.0, 1200.0), 1200.0 - MIN_PANES_WIDTH);
+        assert_eq!(drag_claude_width(420.0, 800.0, f32::NAN, 1200.0), 420.0);
     }
 
     #[test]
