@@ -54,7 +54,7 @@ perf = ["iced/debug"]
 # (src/emoji_palette.rs). Versions match the ones winit 0.30 already pulls in.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.5"
-objc2-app-kit = { version = "0.2", default-features = false, features = ["NSApplication", "NSResponder", "NSMenu", "NSMenuItem"] }
+objc2-app-kit = { version = "0.2", default-features = false, features = ["NSApplication", "NSResponder", "NSMenu", "NSMenuItem", "NSEvent"] }
 objc2-foundation = { version = "0.2", default-features = false, features = ["NSString", "NSGeometry", "NSArray"] }
 
 # Bundle metadata for `cargo bundle` (cargo-bundle). The identifier is fixed:

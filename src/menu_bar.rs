@@ -46,12 +46,14 @@ pub struct KeyEquiv {
     pub alt: bool,
 }
 
-#[allow(dead_code)] // Filled in by the View, Go and Terminal menu tickets.
 impl KeyEquiv {
+    // Kept for future combos keys.rs does not own; no menu item uses them yet.
+    #[allow(dead_code)]
     pub const fn cmd(key: &'static str) -> Self {
         Self { key, shift: false, alt: false }
     }
 
+    #[allow(dead_code)]
     pub const fn cmd_shift(key: &'static str) -> Self {
         Self { key, shift: true, alt: false }
     }
@@ -66,18 +68,18 @@ pub struct Item {
     pub key: Option<KeyEquiv>,
 }
 
-#[allow(dead_code)] // Separator and keyed are for the View, Go and Terminal menu tickets.
 pub enum Entry {
     Item(Item),
     Separator,
 }
 
-#[allow(dead_code)]
 impl Entry {
     pub const fn item(title: &'static str, message: fn() -> Message) -> Self {
         Entry::Item(Item { title, message, key: None })
     }
 
+    // Menu-owned shortcut support, reserved for combos keys.rs does not handle; unused today.
+    #[allow(dead_code)]
     pub const fn keyed(title: &'static str, message: fn() -> Message, key: KeyEquiv) -> Self {
         Entry::Item(Item { title, message, key: Some(key) })
     }
@@ -173,7 +175,7 @@ mod mac {
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, Sel};
     use objc2::{msg_send, sel};
-    use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
+    use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
     use objc2_foundation::{MainThreadMarker, NSString};
     use std::sync::{Mutex, OnceLock};
 
@@ -201,7 +203,7 @@ mod mac {
         if sender.is_null() {
             return;
         }
-        let tag: isize = unsafe { msg_send![sender, tag] };
+        let tag = unsafe { (*sender.cast::<NSMenuItem>()).tag() };
         if tag >= 0 {
             let _ = channel().0.unbounded_send(tag as usize);
         }
@@ -234,7 +236,7 @@ mod mac {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
-        if DONE.set(()).is_err() {
+        if DONE.get().is_some() {
             return;
         }
         let app = NSApplication::sharedApplication(mtm);
@@ -242,6 +244,8 @@ mod mac {
             return;
         };
         if let Some(target) = make_target() {
+            // Only now is the install known to have a target, so a failure above can retry.
+            let _ = DONE.set(());
             let mut tag = 0isize;
             for menu in MENUS {
                 let ns_menu = new_menu(mtm, menu.title);
@@ -289,10 +293,10 @@ mod mac {
             )
         };
         unsafe {
-            let _: () = msg_send![&ns_item, setTarget: target];
-            let _: () = msg_send![&ns_item, setTag: tag];
+            ns_item.setTarget(Some(&*target));
+            ns_item.setTag(tag);
             if let Some(k) = item.key {
-                let _: () = msg_send![&ns_item, setKeyEquivalentModifierMask: mask(k)];
+                ns_item.setKeyEquivalentModifierMask(NSEventModifierFlags(mask(k)));
             }
         }
         ns_item
@@ -384,15 +388,6 @@ mod tests {
     }
 
     #[test]
-    fn go_menu_has_no_menu_owned_shortcuts() {
-        let go = MENUS.iter().find(|m| m.title == "Go").unwrap();
-        assert!(go.entries.iter().all(|e| match e {
-            Entry::Separator => true,
-            Entry::Item(i) => i.key.is_none(),
-        }));
-    }
-
-    #[test]
     fn view_menu_items_send_their_shortcuts_messages() {
         use crate::terminal::TerminalMessage as T;
         assert!(matches!(click("View", "Session Archive"), Message::OpenSessionArchive));
@@ -411,12 +406,11 @@ mod tests {
     }
 
     #[test]
-    fn view_menu_has_no_menu_owned_shortcuts() {
-        let view = MENUS.iter().find(|m| m.title == "View").unwrap();
-        assert!(view.entries.iter().all(|e| match e {
+    fn no_menu_currently_owns_a_shortcut() {
+        assert!(MENUS.iter().all(|m| m.entries.iter().all(|e| match e {
             Entry::Separator => true,
             Entry::Item(i) => i.key.is_none(),
-        }));
+        })));
     }
 
     #[test]
