@@ -10,23 +10,9 @@ use crate::app::Message;
 use crate::theme as t;
 use crate::views::util::format_age;
 
-/// The shortcut hint on the left of the bar.
-fn shortcuts(show_help: bool, in_inbox: bool, on_project: bool) -> &'static str {
-    if show_help {
-        "[c]reate  [e]dit  [s]tatus  [p]riority  [l]abels  [j] project  [m]ove  [M]ove back  [t]eam move  [D]elete  [\u{2191}\u{2193}\u{2190}\u{2192}] move focus  [v]iew board/list  [C]ollapse section  [1-4]priority  [S]ync  [P] new project  [L]abels page  [I]nbox  [\u{2318}K]command palette (\u{2318}T there: open result in new tab)  [\u{2318}B]sidebar  [\u{2318}T]new tab  [\u{2318}\u{2325}\u{2190}\u{2192}]switch tab  [\u{2318}P]go to the next Terminal that Needs you  [\u{2318}\u{21e7}F]search  Pickers: [\u{2191}\u{2193}] move  [Enter] pick  Issue detail: [s]tatus  [p]riority  [l]abels  [j] project  [a]ttach file  [e] edit description  [/] properties  Project detail: [e] edit description  [/] properties  Inbox: [j/k] move  [f] unread/all  [Enter] open  [r] read  [R] read all  [?]close help"
-    } else if in_inbox {
-        "[j/k] move  [f] unread/all  [Enter] open  [r] read  [R] read all  [?]help"
-    } else if on_project {
-        "[e]dit description [/]properties [S]ync [?]help"
-    } else {
-        "[c]reate [e]dit [s]tatus [p]riority [l]abels [j] project [D]elete [v]iew [S]ync [?]help"
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn view<'a>(
     pending_sync_count: i32,
-    show_help: bool,
     config_error: Option<&str>,
     last_sync_error: Option<&str>,
     sync_in_progress: bool,
@@ -47,7 +33,7 @@ pub fn view<'a>(
     );
 
     let mut bar = row![].spacing(16).push(
-        text(shortcuts(show_help, in_inbox, on_project))
+        text(crate::shortcuts::bar_hint(in_inbox, on_project))
             .size(12)
             .color(t::text_muted())
             .width(Length::Fill),
@@ -245,25 +231,14 @@ mod tests {
 
     #[test]
     fn project_page_hint_shows_the_properties_key_and_keeps_help() {
-        let hint = shortcuts(false, false, true);
+        let hint = crate::shortcuts::bar_hint(false, true);
         assert!(hint.contains("[/]properties"));
         assert!(hint.contains("[?]help"));
     }
 
     #[test]
     fn other_pages_do_not_advertise_properties() {
-        assert!(!shortcuts(false, false, false).contains("[/]properties"));
-        assert!(!shortcuts(false, true, false).contains("[/]properties"));
-    }
-
-    #[test]
-    fn help_text_lists_cmd_p_for_the_next_terminal_that_needs_you() {
-        assert!(shortcuts(true, false, false).contains("[\u{2318}P]go to the next Terminal that Needs you"));
-        assert!(!shortcuts(false, false, false).contains("Terminal"));
-    }
-
-    #[test]
-    fn help_text_lists_the_project_shortcut() {
-        assert!(shortcuts(true, false, true).contains("[/] properties"));
+        assert!(!crate::shortcuts::bar_hint(false, false).contains("[/]properties"));
+        assert!(!crate::shortcuts::bar_hint(true, false).contains("[/]properties"));
     }
 }

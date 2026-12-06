@@ -90,7 +90,7 @@ fn tab_subject_exists(
     match key {
         TabKey::Team(id) => teams.iter().any(|t| t.id == *id),
         TabKey::Dashboard(id) => dashboards.iter().any(|d| d.id == *id),
-        TabKey::MyIssues | TabKey::Inbox | TabKey::Settings => true,
+        TabKey::MyIssues | TabKey::Inbox | TabKey::Settings | TabKey::SessionArchive | TabKey::Shortcuts => true,
     }
 }
 
@@ -474,6 +474,32 @@ impl App {
             return Task::none();
         }
         set.open(TabKey::Settings);
+        let to = set.active().clone();
+        self.apply_switch(Switch::Moved { from, to })
+    }
+
+    /// Focus the Session archive Tab, opening one at the end of the bar if
+    /// none is. With no Tabs yet, the page shows in place.
+    pub(super) fn open_session_archive_tab(&mut self) -> Task<Message> {
+        self.open_singleton_tab(TabKey::SessionArchive, View::SessionArchive)
+    }
+
+    /// Focus the Shortcuts Tab, opening one if none is.
+    pub(super) fn open_shortcuts_tab(&mut self) -> Task<Message> {
+        self.open_singleton_tab(TabKey::Shortcuts, View::Shortcuts)
+    }
+
+    fn open_singleton_tab(&mut self, key: TabKey, view: View) -> Task<Message> {
+        self.ensure_tab_set();
+        let Some(set) = self.tab_set.as_mut() else {
+            self.switch_view(view);
+            return Task::none();
+        };
+        let from = set.active().clone();
+        if from.key == key {
+            return Task::none();
+        }
+        set.open(key);
         let to = set.active().clone();
         self.apply_switch(Switch::Moved { from, to })
     }

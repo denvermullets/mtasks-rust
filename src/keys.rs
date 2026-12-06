@@ -58,7 +58,7 @@ pub fn handle_key_press(
             "P" | "p" if shifted => Some(Message::CreateProject),
             "S" | "s" if shifted => Some(Message::SyncNow),
             "," if plain => Some(Message::OpenSettings),
-            "?" | "/" if modifiers.shift() || plain => Some(Message::ToggleHelp),
+            "?" | "/" if modifiers.shift() || plain => Some(Message::OpenShortcuts),
 
             // Cmd+[ and Cmd+] walk the Tabs, as Cmd+Option+Left/Right do.
             "[" if modifiers.command() && !modifiers.shift() => Some(Message::Tab(TabMessage::Cycle(-1))),
@@ -422,11 +422,11 @@ mod tests {
         // `?` is shift+/ and stays help: the project handler leaves it alone.
         let q = Key::Character("?".into());
         assert!(handle_project_detail_key(&q, Modifiers::SHIFT, false).is_none());
-        assert!(matches!(press_with("?", Modifiers::SHIFT, false), Some(Message::ToggleHelp)));
+        assert!(matches!(press_with("?", Modifiers::SHIFT, false), Some(Message::OpenShortcuts)));
         // With a command modifier it is not the shortcut.
         assert!(handle_project_detail_key(&slash, Modifiers::COMMAND, false).is_none());
         // Off the project page the global handler still opens help on `/`.
-        assert!(matches!(press("/", false, false), Some(Message::ToggleHelp)));
+        assert!(matches!(press("/", false, false), Some(Message::OpenShortcuts)));
     }
 
     #[test]
