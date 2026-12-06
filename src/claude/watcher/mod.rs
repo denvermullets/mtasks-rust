@@ -483,8 +483,8 @@ impl Watcher {
         let Some(os_start) = self.config.probe.start_time(file.pid) else {
             return false;
         };
-        match file.proc_start.as_deref().and_then(probe::parse_proc_start) {
-            Some(written) => probe::same_start(written, os_start),
+        match file.proc_start.as_deref().filter(|t| !probe::parse_proc_start(t).is_empty()) {
+            Some(text) => probe::proc_start_matches(text, os_start),
             None => {
                 let now = (self.config.now_ms)();
                 let status_recent = file.status_updated_at.is_some_and(|t| now - t <= RECENT_MS);
