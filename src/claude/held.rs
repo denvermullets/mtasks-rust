@@ -177,12 +177,17 @@ pub struct Transcripts {
     wanted: BTreeSet<String>,
     /// Figures of the drilled-in Subagents, by session.
     stats: HashMap<String, SubagentGauges>,
+    /// Ended sessions whose transcript file was found gone, and those asked.
+    gone: BTreeSet<String>,
+    file_checked: BTreeSet<String>,
 }
 
 impl Transcripts {
-    /// What the panes show now: drop everything else.
-    pub fn retain(&mut self, sessions: &[String]) {
-        self.wanted = sessions.iter().cloned().collect();
+    /// What the panes show now: drop everything else. `archive_open` is the
+    /// session whose Transcript the Session archive Tab shows, if any; it is
+    /// held like a pane's.
+    pub fn retain(&mut self, sessions: &[String], archive_open: Option<&str>) {
+        self.wanted = sessions.iter().cloned().chain(archive_open.map(str::to_string)).collect();
         self.held.retain(|k, _| self.wanted.contains(&k.session_id));
         self.ui.retain(|id, _| self.wanted.contains(id));
         self.stats.retain(|id, _| self.wanted.contains(id));
@@ -281,6 +286,24 @@ impl Transcripts {
     pub fn first_prompt(&self, session_id: &str) -> Option<&str> {
         self.held.get(&Key::main(session_id))?.first_prompt()
     }
+
+    /// True once per session: its file has not been looked for yet.
+    pub fn needs_file_check(&mut self, session_id: &str) -> bool {
+        self.file_checked.insert(session_id.to_string())
+    }
+
+    /// Records whether Claude Code still keeps the session's file.
+    pub fn set_gone(&mut self, session_id: &str, gone: bool) {
+        if gone {
+            self.gone.insert(session_id.to_string());
+        } else {
+            self.gone.remove(session_id);
+        }
+    }
+
+    pub fn is_gone(&self, session_id: &str) -> bool {
+        self.gone.contains(session_id)
+    }
 }
 
 #[cfg(test)]
@@ -336,19 +359,29 @@ mod tests {
     fn rows_are_held_only_while_a_pane_shows_the_session() {
         let mut t = Transcripts::default();
         assert!(t.apply(&ev("s", true, vec![prompt(0, "a")], vec![])).is_none());
-        t.retain(&["s".to_string()]);
+        t.retain(&["s".to_string()], None);
         let (key, keep_end) = t.apply(&ev("s", true, vec![prompt(0, "a")], vec![])).unwrap();
         assert_eq!(key, Key::main("s"));
         assert!(keep_end);
         assert_eq!(t.first_prompt("s"), Some("a"));
-        t.retain(&[]);
+        t.retain(&[], None);
         assert!(t.rows(&Key::main("s")).get().is_none());
+    }
+
+    #[test]
+    fn the_archive_transcript_is_held_like_a_panes() {
+        let mut t = Transcripts::default();
+        t.retain(&[], Some("a"));
+        assert!(t.apply(&ev("a", true, vec![prompt(0, "x")], vec![])).is_some());
+        assert!(t.apply(&ev("b", true, vec![prompt(0, "x")], vec![])).is_none());
+        t.retain(&[], None);
+        assert!(t.rows(&Key::main("a")).get().is_none());
     }
 
     #[test]
     fn earlier_turns_are_revealed_a_chunk_at_a_time() {
         let mut t = Transcripts::default();
-        t.retain(&["s".to_string()]);
+        t.retain(&["s".to_string()], None);
         let rows: Vec<Row> = (0..100).map(|i| prompt(i, "p")).collect();
         t.apply(&ev("s", true, rows, vec![]));
         t.show_earlier("s");
@@ -362,7 +395,7 @@ mod tests {
     #[test]
     fn drilling_in_holds_only_that_subagents_rows_and_back_keeps_the_scroll() {
         let mut t = Transcripts::default();
-        t.retain(&["s".to_string()]);
+        t.retain(&["s".to_string()], None);
         let sub = |agent: &str| TranscriptRows {
             session_id: "s".into(),
             agent_id: Some(agent.into()),
@@ -388,7 +421,7 @@ mod tests {
     #[test]
     fn a_reader_who_scrolled_up_is_not_pulled_down() {
         let mut t = Transcripts::default();
-        t.retain(&["s".to_string()]);
+        t.retain(&["s".to_string()], None);
         t.ui_mut("s").current_mut().at_bottom = false;
         let (_, keep_end) = t.apply(&ev("s", true, vec![prompt(0, "a")], vec![])).unwrap();
         assert!(!keep_end);
