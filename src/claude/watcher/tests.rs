@@ -3,6 +3,8 @@ use super::test_support::{FakeProcesses, TempDir};
 use super::*;
 
 const STARTED: i64 = 1_796_524_775;
+/// The fixture's wall clock, epoch ms.
+const NOW_MS: i64 = 1_800_000_000_000;
 
 struct Fixture {
     home: TempDir,
@@ -22,6 +24,7 @@ impl Fixture {
             claude_home: self.home.path().to_path_buf(),
             app_data: self.data.path().to_path_buf(),
             probe: self.procs.clone(),
+            now_ms: Arc::new(|| NOW_MS),
         })
     }
 
@@ -162,11 +165,12 @@ fn every_field_but_the_session_id_is_optional() {
     let fx = Fixture::new();
     let mut w = fx.watcher();
     fx.procs.start(11, STARTED);
-    fx.write_raw(11, r#"{"sessionId":"only-id"}"#);
+    // No procStart: a recent status time vouches for the live pid.
+    fx.write_raw(11, &format!(r#"{{"sessionId":"only-id","statusUpdatedAt":{NOW_MS}}}"#));
     fx.procs.start(12, STARTED);
     fx.write_raw(12, r#"{"cwd":"/x"}"#);
     let got = changes(w.scan());
-    assert!(matches!(got.as_slice(), [SessionChange::Started(s)] if s.session_id == "only-id" && s.status.is_none()));
+    assert!(matches!(got.as_slice(), [SessionChange::Started(s)] if s.session_id == "only-id" && s.status.is_none() && s.cwd.is_none()));
 }
 
 #[test]
@@ -199,4 +203,99 @@ fn the_event_carries_the_full_live_list() {
         }
         other => panic!("unexpected {other:?}"),
     }
+}
+
+#[test]
+fn a_new_session_id_for_a_pid_ends_the_old_and_starts_the_new() {
+    let fx = Fixture::new();
+    let mut w = fx.watcher();
+    fx.run_session(11, "old-id", "busy");
+    w.scan();
+    fx.write_session(11, "new-id", "idle", 2000);
+    match changes(w.scan()).as_slice() {
+        [SessionChange::Ended(old), SessionChange::Started(new), SessionChange::NewSessionId { pid, old: o, new: n }] => {
+            assert_eq!(old.session_id, "old-id");
+            assert_eq!(new.session_id, "new-id");
+            assert_eq!((*pid, o.as_str(), n.as_str()), (11, "old-id", "new-id"));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn the_pid_file_is_reread_every_scan_never_cached() {
+    let fx = Fixture::new();
+    let mut w = fx.watcher();
+    fx.run_session(11, "first", "idle");
+    w.scan();
+    for (i, id) in ["second", "third"].iter().enumerate() {
+        fx.write_session(11, id, "idle", 3000 + i as i64);
+        w.scan();
+        assert_eq!(w.live()[0].session_id, *id);
+    }
+}
+
+fn write_transcript(fx: &Fixture, folder: &str, id: &str) -> PathBuf {
+    let dir = fx.home.path().join("projects").join(folder);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{id}.jsonl"));
+    std::fs::write(&path, "{}\n").unwrap();
+    path
+}
+
+#[test]
+fn the_transcript_path_comes_from_the_cwd() {
+    let fx = Fixture::new();
+    let mut w = fx.watcher();
+    let path = write_transcript(&fx, "-work-app", "sess-a");
+    fx.run_session(11, "sess-a", "idle");
+    w.scan();
+    assert_eq!(w.live()[0].transcript.as_deref(), Some(path.as_path()));
+}
+
+#[test]
+fn the_glob_fallback_finds_a_transcript_in_a_differently_named_folder() {
+    let fx = Fixture::new();
+    let mut w = fx.watcher();
+    let path = write_transcript(&fx, "some-other-encoding", "sess-a");
+    fx.run_session(11, "sess-a", "idle");
+    w.scan();
+    assert_eq!(w.live()[0].transcript.as_deref(), Some(path.as_path()));
+}
+
+#[test]
+fn a_transcript_created_after_the_session_starts_is_picked_up() {
+    let fx = Fixture::new();
+    let mut w = fx.watcher();
+    fx.run_session(11, "sess-a", "idle");
+    w.scan();
+    assert_eq!(w.live()[0].transcript, None);
+    let path = write_transcript(&fx, "-work-app", "sess-a");
+    assert!(matches!(changes(w.scan()).as_slice(), [SessionChange::StatusChanged(_)]));
+    assert_eq!(w.live()[0].transcript.as_deref(), Some(path.as_path()));
+}
+
+fn recent_transcript_fixture(fx: &Fixture, age_ms: i64) {
+    let path = write_transcript(fx, "-work-app", "sess-a");
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_millis((NOW_MS - age_ms) as u64);
+    std::fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(at).unwrap();
+    fx.procs.start(11, STARTED);
+    // No procStart and an old status time: only the transcript can vouch.
+    fx.write_raw(11, r#"{"sessionId":"sess-a","cwd":"/work/app","statusUpdatedAt":1000}"#);
+}
+
+#[test]
+fn without_a_proc_start_a_recent_transcript_vouches_for_a_live_pid() {
+    let fx = Fixture::new();
+    let mut w = fx.watcher();
+    recent_transcript_fixture(&fx, 60_000);
+    assert!(matches!(changes(w.scan()).as_slice(), [SessionChange::Started(_)]));
+}
+
+#[test]
+fn without_a_proc_start_a_stale_transcript_does_not() {
+    let fx = Fixture::new();
+    let mut w = fx.watcher();
+    recent_transcript_fixture(&fx, 3 * 60 * 60 * 1000);
+    assert!(w.scan().is_empty());
 }

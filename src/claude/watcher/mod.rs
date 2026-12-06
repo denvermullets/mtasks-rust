@@ -12,6 +12,7 @@
 mod probe;
 mod runner;
 mod session;
+mod transcript_path;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]
@@ -21,7 +22,7 @@ pub use probe::{ProcessProbe, SystemProbe};
 pub use runner::{stream, CommandSender, Output};
 pub use session::Status;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -34,6 +35,8 @@ pub struct WatcherConfig {
     pub app_data: PathBuf,
     /// Pid liveness and process start time.
     pub probe: Arc<dyn ProcessProbe>,
+    /// Wall clock, epoch milliseconds (injected so tests control it).
+    pub now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
 impl WatcherConfig {
@@ -45,6 +48,7 @@ impl WatcherConfig {
                 .unwrap_or_else(|| PathBuf::from("."))
                 .join(crate::config::APP_DIR),
             probe: Arc::new(SystemProbe),
+            now_ms: Arc::new(|| chrono::Utc::now().timestamp_millis()),
         }
     }
 }
@@ -60,6 +64,8 @@ pub struct LiveSession {
     pub status_updated_at: Option<i64>,
     pub kind: Option<String>,
     pub name: Option<String>,
+    /// The session's transcript file, once it exists on disk.
+    pub transcript: Option<PathBuf>,
 }
 
 /// One difference between two scans.
@@ -70,6 +76,10 @@ pub enum SessionChange {
     Ended(LiveSession),
     /// Status, status time, name or folder changed (the new state).
     StatusChanged(LiveSession),
+    /// The same process now runs another session (`/clear`, a fresh `claude`
+    /// or `--resume`). Follows an `Ended` for the old session and a `Started`
+    /// for the new one.
+    NewSessionId { pid: i32, old: String, new: String },
 }
 
 /// What the watcher tells the app.
@@ -89,11 +99,14 @@ pub enum Command {}
 pub struct Watcher {
     config: WatcherConfig,
     live: BTreeMap<i32, LiveSession>,
+    /// Transcript files already found, by session id (the id, never a
+    /// Terminal, is the key). A missing file is looked for again each scan.
+    transcripts: HashMap<String, PathBuf>,
 }
 
 impl Watcher {
     pub fn new(config: WatcherConfig) -> Self {
-        Watcher { config, live: BTreeMap::new() }
+        Watcher { config, live: BTreeMap::new(), transcripts: HashMap::new() }
     }
 
     /// The live sessions as of the last scan, by pid.
@@ -106,6 +119,8 @@ impl Watcher {
         let now = self.read_live();
         let changes = diff(&self.live, &now);
         self.live = now;
+        let ids: std::collections::HashSet<_> = self.live.values().map(|s| &s.session_id).collect();
+        self.transcripts.retain(|id, _| ids.contains(id));
         if changes.is_empty() {
             return Vec::new();
         }
@@ -113,7 +128,7 @@ impl Watcher {
     }
 
     /// Every pid file whose process is alive and is the same process.
-    fn read_live(&self) -> BTreeMap<i32, LiveSession> {
+    fn read_live(&mut self) -> BTreeMap<i32, LiveSession> {
         let mut found = BTreeMap::new();
         let Ok(entries) = std::fs::read_dir(self.config.claude_home.join("sessions")) else {
             return found;
@@ -126,7 +141,8 @@ impl Watcher {
             let Ok(text) = std::fs::read_to_string(entry.path()) else { continue };
             let Some(file) = session::parse(pid, &text) else { continue };
             let Some(session_id) = file.session_id.clone() else { continue };
-            if !self.is_live(&file) {
+            let transcript = self.transcript_of(&session_id, file.cwd.as_deref());
+            if !self.is_live(&file, transcript.as_deref()) {
                 continue;
             }
             found.insert(
@@ -139,23 +155,45 @@ impl Watcher {
                     status_updated_at: file.status_updated_at,
                     kind: file.kind,
                     name: file.name,
+                    transcript,
                 },
             );
         }
         found
     }
 
-    /// Alive, and (when the file says when it started) the same process.
-    fn is_live(&self, file: &session::PidFile) -> bool {
+    /// The transcript file for a session, remembered once found.
+    fn transcript_of(&mut self, session_id: &str, cwd: Option<&str>) -> Option<PathBuf> {
+        if let Some(path) = self.transcripts.get(session_id) {
+            return Some(path.clone());
+        }
+        let path = transcript_path::resolve(&self.config.claude_home, cwd, session_id)?;
+        self.transcripts.insert(session_id.to_string(), path.clone());
+        Some(path)
+    }
+
+    /// Alive, and the same process. The pid file's `procStart` proves that;
+    /// when it is missing or unreadable (the format is undocumented) a live
+    /// pid only counts if the session was active lately: its transcript was
+    /// written or its status changed within `RECENT_MS`.
+    fn is_live(&self, file: &session::PidFile, transcript: Option<&std::path::Path>) -> bool {
         let Some(os_start) = self.config.probe.start_time(file.pid) else {
             return false;
         };
         match file.proc_start.as_deref().and_then(probe::parse_proc_start) {
             Some(written) => probe::same_start(written, os_start),
-            None => true,
+            None => {
+                let now = (self.config.now_ms)();
+                let status_recent = file.status_updated_at.is_some_and(|t| now - t <= RECENT_MS);
+                status_recent || transcript_path::modified_ms(transcript).is_some_and(|t| now - t <= RECENT_MS)
+            }
         }
     }
 }
+
+/// How recently a session must have shown activity to trust a live pid whose
+/// pid file can't prove it is the same process.
+const RECENT_MS: i64 = 30 * 60 * 1000;
 
 fn diff(old: &BTreeMap<i32, LiveSession>, new: &BTreeMap<i32, LiveSession>) -> Vec<SessionChange> {
     let mut changes = Vec::new();
@@ -167,6 +205,15 @@ fn diff(old: &BTreeMap<i32, LiveSession>, new: &BTreeMap<i32, LiveSession>) -> V
     for (pid, now) in new {
         match old.get(pid) {
             None => changes.push(SessionChange::Started(now.clone())),
+            Some(was) if was.session_id != now.session_id => {
+                changes.push(SessionChange::Ended(was.clone()));
+                changes.push(SessionChange::Started(now.clone()));
+                changes.push(SessionChange::NewSessionId {
+                    pid: *pid,
+                    old: was.session_id.clone(),
+                    new: now.session_id.clone(),
+                });
+            }
             Some(was) if was != now => changes.push(SessionChange::StatusChanged(now.clone())),
             Some(_) => {}
         }
