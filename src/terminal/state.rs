@@ -152,6 +152,9 @@ pub enum TerminalMessage {
     FollowClaudePane(usize),
     /// The pin picker's button on a Claude pane: open or close its list.
     ToggleClaudePicker(usize),
+    /// A live Claude session chosen in the command palette: open a Claude
+    /// pane pinned to it, split off the focused pane.
+    OpenPinnedClaudePane(String),
     /// The strip menu's "Unsplit": back to one pane showing the focused
     /// Terminal. The others stay open in the strip.
     Unsplit,
@@ -891,6 +894,22 @@ impl TerminalState {
                 self.panel.pin_claude(slot, &session_id);
                 self.claude_picker = None;
             }
+            TerminalMessage::OpenPinnedClaudePane(session_id) => {
+                self.actions_menu = false;
+                if scope.is_none() {
+                    return Task::none();
+                }
+                match self.panel.open_pinned_claude(&session_id, self.body(), self.dock) {
+                    None | Some(panel::ShowClaude::FourPanes) => return Task::none(),
+                    Some(panel::ShowClaude::Focused(_)) => {}
+                    Some(_) => {
+                        self.reshow_panes();
+                        self.sent_size.clear();
+                    }
+                }
+                self.panel.visible = true;
+                self.focused = true;
+            }
             TerminalMessage::ToggleClaudePicker(slot) => {
                 self.claude_picker = if self.claude_picker == Some(slot) { None } else { Some(slot) };
             }
@@ -1222,6 +1241,45 @@ impl TerminalState {
         }
         let slot = self.panel.focused_pane;
         self.close_claude_pane(slot)
+    }
+
+    /// Live Claude sessions for the palette, as the active Tab sees them.
+    pub fn palette_claude_sessions(
+        &self,
+        scope: Option<&Scope>,
+        live: &[crate::claude::watcher::LiveSession],
+        home: Option<&str>,
+    ) -> Vec<crate::palette_results::SearchableSession> {
+        use crate::palette_results::{SearchableSession, SessionGroup};
+        let Some(scope) = scope else { return Vec::new() };
+        let g = crate::claude::pane::pick_groups(
+            live,
+            scope.tab.uuid(),
+            |t| {
+                self.roster
+                    .records()
+                    .iter()
+                    .find(|r| r.id.0 == t)
+                    .map_or_else(|| "a closed Terminal".to_string(), |r| r.name.clone())
+            },
+            home,
+        );
+        let to = |rows: Vec<crate::claude::pane::PickRow>, group| {
+            rows.into_iter()
+                .map(move |r| SearchableSession {
+                    session_id: r.session_id,
+                    title: r.title,
+                    folder: r.folder,
+                    place: r.place,
+                    status: r.status,
+                    group,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut out = to(g.this_tab, SessionGroup::ThisTab);
+        out.extend(to(g.other_tabs, SessionGroup::OtherTabs));
+        out.extend(to(g.outside, SessionGroup::Outside));
+        out
     }
 
     /// Whether "Show Claude pane" can act: the panel is showing and either has

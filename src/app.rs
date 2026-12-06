@@ -1473,6 +1473,12 @@ impl App {
                     return self.update(Message::Terminal(crate::terminal::TerminalMessage::ShowClaudePane));
                 }
             }
+            PaletteNav::ClaudeSession { session_id, enabled } => {
+                if enabled {
+                    return self
+                        .update(Message::Terminal(crate::terminal::TerminalMessage::OpenPinnedClaudePane(session_id)));
+                }
+            }
             PaletteNav::UnsplitTerminal => {
                 return self.update(Message::Terminal(crate::terminal::TerminalMessage::Unsplit))
             }
@@ -1550,6 +1556,11 @@ impl App {
             terminal_panel_showing: self.terminals.panel_showing(self.panel_scope().as_ref()),
             terminal_pane_count: self.terminals.palette_pane_count(self.panel_scope().as_ref()),
             claude_pane: self.terminals.palette_claude_pane(self.panel_scope().as_ref()),
+            claude_sessions: self.terminals.palette_claude_sessions(
+                self.panel_scope().as_ref(),
+                &self.claude_live,
+                self.claude_home.as_deref(),
+            ),
             other_terminals: self.terminals.palette_terminals(self.panel_scope().as_ref()),
             terminals: self.palette_open_terminals(),
             project_cards_stacked: self.config.project_cards_stacked,
