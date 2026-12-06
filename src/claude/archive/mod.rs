@@ -1,0 +1,495 @@
+//! Session archive import (project 348): reads Claude Code's transcripts into
+//! the local archive tables (`db::claude_archive`).
+//!
+//! The `Importer` is the synchronous core the watcher drives. It reads only
+//! the new complete lines of a transcript (from the file's saved cursor),
+//! dedupes usage by `message.id` per thread, fans it out to in-memory hourly
+//! buckets, and writes them in one transaction per flush with each file's
+//! cursor in the same transaction. A crash therefore loses nothing: the bytes
+//! past the saved cursor are simply read again.
+//!
+//! Cost to know: archive-only reading skips every line without the bytes
+//! `"usage"` (and the few metadata markers) without a JSON parse; a file that
+//! did not change is never opened (a `stat` decides); between flushes nothing
+//! is written to the database.
+
+#[cfg(test)]
+pub(crate) mod fixture;
+mod source;
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use rusqlite::Connection;
+use serde_json::Value;
+
+use crate::claude::transcript::meta::SessionMeta;
+use crate::claude::transcript::reader::{complete_len, timestamp_of, TranscriptReader};
+use crate::claude::transcript::subagent::{meta_path_for, read_meta_file};
+use crate::claude::watcher::LiveSession;
+use crate::db::claude_archive::{self as db, ClaudeSession, ClaudeSubagent, Flush, ImportCursor, TokenBucket};
+use crate::db::TS_FORMAT;
+use source::{Source, ThreadKey, HASH_BYTES};
+
+/// Opens the database the archive is written to. Production: the app's DB;
+/// tests pass a temp file.
+pub type Opener = Arc<dyn Fn() -> rusqlite::Result<Connection> + Send + Sync>;
+
+/// How often live sessions nobody is looking at are read for the archive.
+pub const LIVE_READ: Duration = Duration::from_secs(60);
+/// How often pending buckets are written.
+pub const FLUSH_EVERY: Duration = Duration::from_secs(5 * 60);
+/// Most bytes read from one file in one go before yielding (backfill reads
+/// slice by slice so one huge file cannot hold up live sessions).
+pub const SLICE: u64 = 8 * 1024 * 1024;
+/// How far back from a cursor a restarted import re-reads to re-learn which
+/// `message.id`s it has seen (a response can straddle two flushes).
+const SEED_TAIL: u64 = 64 * 1024;
+/// While a session has no first prompt yet, lines of the first part of its
+/// file are parsed even without usage, to find it.
+const PROMPT_SEARCH: u64 = 1024 * 1024;
+const NEVER: Duration = Duration::MAX;
+
+/// Where a file got to, mirrored from its stored cursor.
+#[derive(Debug, Clone, Default)]
+struct FileState {
+    /// Just past the last complete line imported.
+    offset: u64,
+    /// Bytes of the file seen so far (offset plus any partial last line).
+    size: u64,
+    /// Hash of the first `min(size, 4 KB)` bytes.
+    hash: String,
+    mtime: Option<std::time::SystemTime>,
+    /// This run has re-learned the file's recent `message.id`s.
+    seeded: bool,
+}
+
+/// In-memory state of one (session, agent) thread, shared by its files.
+struct Thread {
+    reader: TranscriptReader,
+    meta: SessionMeta,
+    first_ts: Option<DateTime<Utc>>,
+    last_ts: Option<DateTime<Utc>>,
+    /// Start time already stored, so a restart does not move it later.
+    started: Option<String>,
+    /// Compactions already stored for bytes this run will not re-read.
+    compaction_base: i64,
+}
+
+/// What has been read since the last flush.
+#[derive(Default)]
+struct Pending {
+    buckets: HashMap<(String, String, String, String), TokenBucket>,
+    cursors: HashMap<String, ImportCursor>,
+    sessions: HashMap<String, ClaudeSession>,
+    subagents: HashMap<(String, String), ClaudeSubagent>,
+}
+
+impl Pending {
+    fn is_empty(&self) -> bool {
+        self.buckets.is_empty() && self.cursors.is_empty() && self.sessions.is_empty() && self.subagents.is_empty()
+    }
+
+    fn to_flush(&self) -> Flush {
+        Flush {
+            resets: Vec::new(),
+            sessions: self.sessions.values().cloned().collect(),
+            subagents: self.subagents.values().cloned().collect(),
+            buckets: self.buckets.values().cloned().collect(),
+            cursors: self.cursors.values().cloned().collect(),
+        }
+    }
+}
+
+/// How one file's import went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Not a transcript, or gone.
+    Skipped,
+    /// Caught up with the file.
+    Done,
+    /// The budget ran out first; call again.
+    More,
+    /// The database could not be opened.
+    Failed,
+}
+
+pub struct Importer {
+    projects: PathBuf,
+    open: Opener,
+    conn: Option<Connection>,
+    files: HashMap<PathBuf, FileState>,
+    cursors_loaded: bool,
+    threads: HashMap<ThreadKey, Thread>,
+    pending: Pending,
+    /// Live sessions: id and transcript.
+    live: Vec<(String, Option<PathBuf>)>,
+    read_due: Duration,
+    flush_due: Option<Duration>,
+}
+
+impl Importer {
+    /// An importer for the Claude home folder `claude_home`, writing through `open`.
+    pub fn new(claude_home: &Path, open: Opener) -> Self {
+        Importer {
+            projects: claude_home.join("projects"),
+            open,
+            conn: None,
+            files: HashMap::new(),
+            cursors_loaded: false,
+            threads: HashMap::new(),
+            pending: Pending::default(),
+            live: Vec::new(),
+            read_due: Duration::ZERO,
+            flush_due: None,
+        }
+    }
+
+    /// Tells the importer which sessions are live (it keeps reading their
+    /// transcripts) after a sessions scan. A newly live session is read at once.
+    pub fn set_live(&mut self, live: &[LiveSession], now: Duration) {
+        let next: Vec<(String, Option<PathBuf>)> =
+            live.iter().map(|s| (s.session_id.clone(), s.transcript.clone())).collect();
+        if next.iter().any(|n| !self.live.iter().any(|o| o.0 == n.0)) {
+            self.read_due = now;
+        }
+        self.live = next;
+    }
+
+    /// When the importer next has something to do, on the watcher's clock
+    /// (`Duration::MAX` when idle).
+    pub fn next_due(&self) -> Duration {
+        let mut due = NEVER;
+        if !self.live.is_empty() {
+            due = due.min(self.read_due);
+        }
+        if !self.pending.is_empty() {
+            due = due.min(self.flush_due.unwrap_or(Duration::ZERO));
+        }
+        due
+    }
+
+    /// Does whatever is due at `now`: reads live sessions' new bytes, and
+    /// writes the pending buckets when a flush is due.
+    pub fn tick(&mut self, now: Duration) {
+        if self.flush_due.is_none() {
+            self.flush_due = Some(now + FLUSH_EVERY);
+        }
+        if now >= self.read_due && !self.live.is_empty() {
+            self.read_live();
+            self.read_due = now + LIVE_READ;
+        }
+        if self.flush_due.is_some_and(|due| now >= due) {
+            self.flush_pending();
+            self.flush_due = Some(now + FLUSH_EVERY);
+        }
+    }
+
+    /// Reads every live session's transcript (and Subagents') to its end into
+    /// the pending buckets. Touches no database table apart from reading
+    /// cursors once.
+    fn read_live(&mut self) {
+        let mut pending = std::mem::take(&mut self.pending);
+        let live_ids: Vec<String> = self.live.iter().map(|l| l.0.clone()).collect();
+        let files: Vec<PathBuf> = self
+            .live
+            .iter()
+            .filter_map(|l| l.1.as_deref())
+            .flat_map(|main| source::session_files(&self.projects, main))
+            .collect();
+        for file in files {
+            while self.import_file(&file, &mut pending, SLICE, &live_ids) == Step::More {}
+        }
+        self.pending = pending;
+    }
+
+    /// Writes everything pending in one transaction. On failure the pending
+    /// data is kept and tried again at the next flush.
+    pub fn flush_pending(&mut self) {
+        let mut pending = std::mem::take(&mut self.pending);
+        self.flush(&mut pending);
+        self.pending = pending;
+    }
+
+    fn flush(&mut self, pending: &mut Pending) -> bool {
+        if pending.is_empty() {
+            return true;
+        }
+        let flush = pending.to_flush();
+        let Some(conn) = self.conn() else { return false };
+        match db::write_flush(conn, &flush) {
+            Ok(()) => {
+                *pending = Pending::default();
+                true
+            }
+            Err(e) => {
+                eprintln!("claude archive: flush failed: {e}");
+                self.conn = None;
+                false
+            }
+        }
+    }
+
+    fn conn(&mut self) -> Option<&mut Connection> {
+        if self.conn.is_none() {
+            match (self.open)() {
+                Ok(c) => self.conn = Some(c),
+                Err(e) => {
+                    eprintln!("claude archive: cannot open the database: {e}");
+                    return None;
+                }
+            }
+        }
+        self.conn.as_mut()
+    }
+
+    /// Loads the stored cursors once, so unchanged files need no query.
+    fn ensure_loaded(&mut self) -> bool {
+        if self.cursors_loaded {
+            return true;
+        }
+        let Some(conn) = self.conn() else { return false };
+        let Ok(all) = db::all_cursors(conn) else { return false };
+        for c in all {
+            self.files.entry(PathBuf::from(&c.path)).or_insert(FileState {
+                offset: c.byte_offset.max(0) as u64,
+                size: c.size.max(0) as u64,
+                hash: c.prefix_hash,
+                mtime: None,
+                seeded: false,
+            });
+        }
+        self.cursors_loaded = true;
+        true
+    }
+
+    /// A thread's in-memory state, created on first use. When the thread was
+    /// imported by an earlier run it starts from what that run stored.
+    fn thread(&mut self, src: &Source) -> &mut Thread {
+        let key = src.thread();
+        if !self.threads.contains_key(&key) {
+            let stored = source::thread_files(src).iter().any(|f| self.files.contains_key(f));
+            let (mut started, mut base) = (None, 0);
+            if stored {
+                if let Some(conn) = self.conn() {
+                    match &src.agent_id {
+                        None => {
+                            if let Ok(Some(s)) = db::get_session(conn, &src.session_id) {
+                                started = s.started_at;
+                                base = s.compaction_count;
+                            }
+                        }
+                        Some(agent) => {
+                            if let Ok(subs) = db::list_subagents(conn, &src.session_id) {
+                                started = subs.into_iter().find(|a| &a.agent_id == agent).and_then(|a| a.started_at);
+                            }
+                        }
+                    }
+                }
+            }
+            self.threads.insert(
+                key.clone(),
+                Thread {
+                    reader: TranscriptReader::new(),
+                    meta: SessionMeta::default(),
+                    first_ts: None,
+                    last_ts: None,
+                    started,
+                    compaction_base: base,
+                },
+            );
+        }
+        self.threads.get_mut(&key).expect("just inserted")
+    }
+
+    /// Imports the new complete lines of one transcript file into `pending`,
+    /// reading at most `budget` bytes. `live_ids` are the sessions that are
+    /// still running (their end time is not set).
+    fn import_file(&mut self, path: &Path, pending: &mut Pending, budget: u64, live_ids: &[String]) -> Step {
+        let Some(src) = source::classify(&self.projects, path) else { return Step::Skipped };
+        if !self.ensure_loaded() {
+            return Step::Failed;
+        }
+        let Ok(md) = std::fs::metadata(path) else { return Step::Skipped };
+        let (len, mtime) = (md.len(), md.modified().ok());
+        let state = self.files.get(path).cloned().unwrap_or_default();
+        if !state.hash.is_empty() && len == state.size && state.mtime.is_none_or(|m| Some(m) == mtime) {
+            // Unchanged since its cursor: never opened.
+            self.files.entry(path.to_path_buf()).and_modify(|s| s.mtime = mtime);
+            return Step::Done;
+        }
+        let start = state.offset;
+        let remaining = len.saturating_sub(start);
+        let mut want = budget.min(remaining).max(1);
+        let buf = loop {
+            let Ok(buf) = source::read_range(path, start, want) else { return Step::Skipped };
+            if complete_len(&buf) > 0 || buf.len() as u64 >= remaining || want >= remaining {
+                break buf;
+            }
+            want = want.saturating_mul(2);
+        };
+        let consumed = complete_len(&buf);
+        let read_to = start + buf.len() as u64;
+        let ended = !live_ids.contains(&src.session_id);
+
+        if !state.seeded && start > 0 {
+            self.seed(&src, path, start);
+        }
+        let need_prompt = src.agent_id.is_none() && start < PROMPT_SEARCH;
+        let sub_meta = src.sidecar().map(|p| read_meta_file(&p)).unwrap_or_default();
+        let thread = self.thread(&src);
+        let keep_all = need_prompt && thread.meta.first_prompt.is_none();
+        let filtered = filter_lines(&buf[..consumed], keep_all);
+        let fed = thread.reader.feed(&filtered);
+        if src.agent_id.is_none() {
+            thread.meta.apply(&fed.lines);
+        }
+        let (first, last) = edge_timestamps(&buf[..consumed]);
+        if let Some(t) = first {
+            thread.first_ts = Some(thread.first_ts.map_or(t, |c| c.min(t)));
+        }
+        if let Some(t) = last {
+            thread.last_ts = Some(thread.last_ts.map_or(t, |c| c.max(t)));
+        }
+        let fallback = thread.last_ts.or(mtime.map(DateTime::<Utc>::from)).unwrap_or_else(Utc::now);
+        let mut observed_model = None;
+        for u in &fed.usage {
+            let agent = src.agent_id.clone().or_else(|| if u.sidechain { u.agent_id.clone() } else { None });
+            if agent.is_some() && observed_model.is_none() && !u.model.is_empty() {
+                observed_model = Some(u.model.clone());
+            }
+            let hour = u.timestamp.unwrap_or(fallback).format("%Y-%m-%dT%H:00:00Z").to_string();
+            let key = (src.session_id.clone(), agent.clone().unwrap_or_default(), u.model.clone(), hour.clone());
+            let b = pending.buckets.entry(key).or_insert_with(|| TokenBucket {
+                session_id: src.session_id.clone(),
+                agent_id: agent,
+                model: u.model.clone(),
+                hour,
+                ..TokenBucket::default()
+            });
+            b.input_tokens += u.input as i64;
+            b.output_tokens += u.output as i64;
+            b.cache_write_5m_tokens += u.cache_write_5m as i64;
+            b.cache_write_1h_tokens += u.cache_write_1h as i64;
+            b.cache_read_tokens += u.cache_read as i64;
+            b.requests += 1;
+        }
+
+        // The session / Subagent row as it stands now.
+        let ts = |t: DateTime<Utc>| t.format(TS_FORMAT).to_string();
+        let started = thread.started.clone().or(thread.first_ts.map(ts));
+        thread.started = started.clone();
+        match &src.agent_id {
+            None => {
+                let m = &thread.meta;
+                pending.sessions.insert(
+                    src.session_id.clone(),
+                    ClaudeSession {
+                        session_id: src.session_id.clone(),
+                        cwd: m.cwd.clone(),
+                        git_branch: m.git_branch.clone(),
+                        title: m.title.clone(),
+                        first_prompt: m.first_prompt.clone(),
+                        started_at: started,
+                        ended_at: if ended { thread.last_ts.map(ts) } else { None },
+                        version: m.version.clone(),
+                        compaction_count: thread.compaction_base + m.compaction_count() as i64,
+                    },
+                );
+            }
+            Some(agent) => {
+                pending.subagents.insert(
+                    (src.session_id.clone(), agent.clone()),
+                    ClaudeSubagent {
+                        session_id: src.session_id.clone(),
+                        agent_id: agent.clone(),
+                        agent_type: sub_meta.agent_type.clone(),
+                        description: sub_meta.description.clone(),
+                        model: sub_meta.model.clone().or(observed_model),
+                        started_at: started,
+                        ended_at: if ended || sub_meta.finished { thread.last_ts.map(ts) } else { None },
+                    },
+                );
+            }
+        }
+
+        // The cursor, saved with the buckets.
+        let hash = if start == 0 || state.size < HASH_BYTES {
+            let head = if start == 0 { buf[..buf.len().min(HASH_BYTES as usize)].to_vec() } else {
+                source::read_head(path, read_to.min(HASH_BYTES)).unwrap_or_default()
+            };
+            source::hash(&head)
+        } else {
+            state.hash.clone()
+        };
+        let new_state = FileState { offset: start + consumed as u64, size: read_to, hash, mtime, seeded: true };
+        pending.cursors.insert(
+            path.to_string_lossy().into_owned(),
+            ImportCursor {
+                path: path.to_string_lossy().into_owned(),
+                byte_offset: new_state.offset as i64,
+                size: new_state.size as i64,
+                prefix_hash: new_state.hash.clone(),
+            },
+        );
+        self.files.insert(path.to_path_buf(), new_state);
+        if read_to < len { Step::More } else { Step::Done }
+    }
+
+    /// Re-learns the `message.id`s just before `offset`, so a response whose
+    /// lines straddle the cursor is not counted twice after a restart.
+    fn seed(&mut self, src: &Source, path: &Path, offset: u64) {
+        let from = offset.saturating_sub(SEED_TAIL);
+        let Ok(mut tail) = source::read_range(path, from, offset - from) else { return };
+        if from > 0 {
+            let skip = tail.iter().position(|b| *b == b'\n').map_or(tail.len(), |i| i + 1);
+            tail.drain(..skip);
+        }
+        let filtered = filter_lines(&tail, false);
+        let thread = self.thread(src);
+        thread.reader.feed(&filtered);
+        if let Some(s) = self.files.get_mut(path) {
+            s.seeded = true;
+        }
+    }
+}
+
+/// The lines of `bytes` worth parsing for the archive: those with usage, a
+/// title or a compaction (or every line when `keep_all`). The rest are skipped
+/// without a JSON parse.
+fn filter_lines(bytes: &[u8], keep_all: bool) -> Vec<u8> {
+    if keep_all {
+        return bytes.to_vec();
+    }
+    let usage = memchr::memmem::Finder::new(b"\"usage\"");
+    let title = memchr::memmem::Finder::new(b"\"ai-title\"");
+    let compact = memchr::memmem::Finder::new(b"compact_boundary");
+    let mut out = Vec::new();
+    for line in bytes.split(|b| *b == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        if usage.find(line).is_some() || title.find(line).is_some() || compact.find(line).is_some() {
+            out.extend_from_slice(line);
+            out.push(b'\n');
+        }
+    }
+    out
+}
+
+/// The timestamps of the first and last lines that have one (a few lines are
+/// tried from each end), so the end time is the last record's even when that
+/// record was skipped by the cheap filter.
+fn edge_timestamps(bytes: &[u8]) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>) {
+    let ts = |line: &[u8]| serde_json::from_slice::<Value>(line).ok().and_then(|v| timestamp_of(&v));
+    let mut lines = bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty());
+    let first = lines.by_ref().take(8).find_map(ts);
+    let mut tail = bytes.split(|b| *b == b'\n').rev().filter(|l| !l.is_empty());
+    let last = tail.by_ref().take(8).find_map(ts);
+    (first, last)
+}

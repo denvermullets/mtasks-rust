@@ -27,6 +27,7 @@ pub use crate::claude::usage::reading::UsageState;
 pub use session::Status;
 pub use terminals::{SessionClass, TabRef, TerminalFg, TerminalPlace, TerminalRef};
 
+use crate::claude::archive::{Importer, Opener};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -142,6 +143,8 @@ pub struct Watcher {
     /// The app's Terminals and their foreground pids, as last sent.
     terminals: Vec<TerminalFg>,
     usage: usage_feed::UsageFeed,
+    /// Imports transcripts into the Session archive (none until `with_archive`).
+    archive: Option<Importer>,
     /// When the sessions folder was last read, on the caller's clock.
     last_scan: Duration,
     /// When it is next due, on the same clock.
@@ -154,9 +157,17 @@ impl Watcher {
             screen: cadence::Screen::default(),
             terminals: Vec::new(),
             usage: usage_feed::UsageFeed::new(),
+            archive: None,
             last_scan: Duration::ZERO,
             next_due: Duration::ZERO,
         }
+    }
+
+    /// Records every session this watcher sees in the Session archive,
+    /// writing through `open` (production: the app's database).
+    pub fn with_archive(mut self, open: Opener) -> Self {
+        self.archive = Some(Importer::new(&self.config.claude_home, open));
+        self
     }
 
     /// The live sessions as of the last scan, by pid.
@@ -204,18 +215,26 @@ impl Watcher {
 
     /// When the next read is due, on the caller's clock.
     pub fn next_due(&self) -> Duration {
-        self.next_due
+        match &self.archive {
+            Some(a) => self.next_due.min(a.next_due()),
+            None => self.next_due,
+        }
     }
 
     /// Reads and reports if a read is due at `now`; otherwise nothing.
     /// Empty when nothing changed.
     pub fn tick(&mut self, now: Duration) -> Vec<Event> {
-        if now < self.next_due {
-            return Vec::new();
+        let mut events = Vec::new();
+        if now >= self.next_due {
+            self.last_scan = now;
+            self.next_due = now + self.screen.sessions_interval();
+            events = self.scan();
         }
-        self.last_scan = now;
-        self.next_due = now + self.screen.sessions_interval();
-        self.scan()
+        // After the sessions: the archive never delays a live-session event.
+        if let Some(archive) = &mut self.archive {
+            archive.tick(now);
+        }
+        events
     }
 
     /// Reads `sessions/` once. Empty when nothing changed since the last scan.
@@ -227,6 +246,9 @@ impl Watcher {
         let now = self.read_live();
         let changes = diff(&self.live, &now);
         self.live = now;
+        if let Some(archive) = &mut self.archive {
+            archive.set_live(&self.live.values().cloned().collect::<Vec<_>>(), self.last_scan);
+        }
         let ids: std::collections::HashSet<_> = self.live.values().map(|s| &s.session_id).collect();
         self.transcripts.retain(|id, _| ids.contains(id));
         if !changes.is_empty() {

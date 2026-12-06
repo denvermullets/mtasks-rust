@@ -3,6 +3,7 @@ use super::test_support::{FakeProcesses, TempDir};
 use super::*;
 use std::time::Duration;
 
+mod archive;
 mod usage;
 
 const STARTED: i64 = 1_796_524_775;
