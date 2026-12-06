@@ -8571,11 +8571,13 @@ impl App {
                 // A modifier released while another app had focus never arrived.
                 self.modifiers = keyboard::Modifiers::default();
                 self.terminals.set_window_focused(true);
+                self.claude_send(crate::claude::watcher::Command::SetWindowFocus(true));
                 return self.drive_sync(SchedEvent::FocusGained);
             }
             Message::WindowUnfocused => {
                 self.modifiers = keyboard::Modifiers::default();
                 self.terminals.set_window_focused(false);
+                self.claude_send(crate::claude::watcher::Command::SetWindowFocus(false));
                 return self.drive_sync(SchedEvent::FocusLost);
             }
             Message::QuitRequested => return self.quit(),

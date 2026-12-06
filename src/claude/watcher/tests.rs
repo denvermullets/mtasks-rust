@@ -1,6 +1,7 @@
 use super::probe::format_proc_start;
 use super::test_support::{FakeProcesses, TempDir};
 use super::*;
+use std::time::Duration;
 
 const STARTED: i64 = 1_796_524_775;
 /// The fixture's wall clock, epoch ms.
@@ -298,4 +299,116 @@ fn without_a_proc_start_a_stale_transcript_does_not() {
     let mut w = fx.watcher();
     recent_transcript_fixture(&fx, 3 * 60 * 60 * 1000);
     assert!(w.scan().is_empty());
+}
+
+// Cadence: an injected clock (a Duration since the watcher started).
+
+fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+/// The whole seconds in `from..=to` whose tick read the folder. The pid
+/// file's status time moves every second, so a read shows up as an event.
+fn reads_between(fx: &Fixture, w: &mut Watcher, from: u64, to: u64) -> Vec<u64> {
+    let mut at = Vec::new();
+    for t in from..=to {
+        fx.write_session(11, "sess-a", "idle", 10_000 + t as i64);
+        if !w.tick(secs(t)).is_empty() {
+            at.push(t);
+        }
+    }
+    at
+}
+
+fn screen_cmd(pane: bool) -> Command {
+    Command::SetScreen { sessions_on_screen: vec![], any_claude_pane: pane }
+}
+
+#[test]
+fn with_no_claude_pane_the_folder_is_read_every_10_seconds() {
+    let fx = Fixture::new();
+    fx.run_session(11, "sess-a", "idle");
+    let mut w = fx.watcher();
+    assert_eq!(reads_between(&fx, &mut w, 0, 30), vec![0, 10, 20, 30]);
+}
+
+#[test]
+fn with_a_claude_pane_open_it_is_read_every_2_seconds() {
+    let fx = Fixture::new();
+    fx.run_session(11, "sess-a", "idle");
+    let mut w = fx.watcher();
+    w.tick(secs(0));
+    w.command(screen_cmd(true), secs(0));
+    assert_eq!(reads_between(&fx, &mut w, 1, 8), vec![2, 4, 6, 8]);
+}
+
+#[test]
+fn closing_the_last_claude_pane_slows_back_to_10_seconds() {
+    let fx = Fixture::new();
+    fx.run_session(11, "sess-a", "idle");
+    let mut w = fx.watcher();
+    w.command(screen_cmd(true), secs(0));
+    w.tick(secs(0));
+    w.command(screen_cmd(false), secs(1));
+    assert_eq!(reads_between(&fx, &mut w, 1, 20), vec![10, 20]);
+}
+
+#[test]
+fn an_unfocused_window_reads_once_a_minute_even_with_a_pane_open() {
+    let fx = Fixture::new();
+    fx.run_session(11, "sess-a", "idle");
+    let mut w = fx.watcher();
+    w.command(screen_cmd(true), secs(0));
+    w.tick(secs(0));
+    w.command(Command::SetWindowFocus(false), secs(1));
+    assert_eq!(reads_between(&fx, &mut w, 1, 125), vec![60, 120]);
+}
+
+#[test]
+fn regaining_focus_catches_up_at_once() {
+    let fx = Fixture::new();
+    fx.run_session(11, "sess-a", "idle");
+    let mut w = fx.watcher();
+    w.tick(secs(0));
+    w.command(Command::SetWindowFocus(false), secs(1));
+    fx.write_session(11, "sess-a", "busy", 99_000);
+    assert!(w.tick(secs(5)).is_empty());
+    w.command(Command::SetWindowFocus(true), secs(5));
+    assert!(matches!(changes(w.tick(secs(5))).as_slice(), [SessionChange::StatusChanged(_)]));
+}
+
+#[test]
+fn opening_a_claude_pane_reads_soon_rather_than_after_the_old_interval() {
+    let fx = Fixture::new();
+    fx.run_session(11, "sess-a", "idle");
+    let mut w = fx.watcher();
+    w.tick(secs(0));
+    fx.write_session(11, "sess-a", "busy", 99_000);
+    w.command(screen_cmd(true), secs(3));
+    assert_eq!(w.next_due(), secs(2));
+    assert!(!w.tick(secs(3)).is_empty());
+}
+
+#[test]
+fn an_idle_app_produces_no_events_and_a_tick_before_it_is_due_does_not_read() {
+    let fx = Fixture::new();
+    fx.run_session(11, "sess-a", "idle");
+    let mut w = fx.watcher();
+    assert!(!w.tick(secs(0)).is_empty());
+    for t in 1..=300 {
+        assert!(w.tick(secs(t)).is_empty(), "event at {t}s");
+    }
+    fx.write_session(11, "sess-a", "busy", 5);
+    assert!(w.tick(secs(305)).is_empty());
+}
+
+#[test]
+fn repeating_the_same_screen_does_not_move_the_schedule() {
+    let fx = Fixture::new();
+    let mut w = fx.watcher();
+    w.tick(secs(0));
+    let due = w.next_due();
+    w.command(screen_cmd(false), secs(4));
+    w.command(Command::SetWindowFocus(true), secs(4));
+    assert_eq!(w.next_due(), due);
 }

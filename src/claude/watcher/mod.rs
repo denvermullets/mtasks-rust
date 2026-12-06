@@ -9,6 +9,7 @@
 //! Pid files are re-read every scan; no session id is ever cached per
 //! Terminal. `*.key` files and `lsof` are never touched.
 
+mod cadence;
 mod probe;
 mod runner;
 mod session;
@@ -25,6 +26,7 @@ pub use session::Status;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Where the watcher reads from, and how it asks about processes.
 #[derive(Clone)]
@@ -94,7 +96,13 @@ pub enum Event {
 
 /// What the app tells the watcher.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Command {}
+pub enum Command {
+    /// The window gained or lost focus. Gaining it catches up at once.
+    SetWindowFocus(bool),
+    /// What Claude panes show: the sessions on screen, and whether any
+    /// Claude pane is open at all.
+    SetScreen { sessions_on_screen: Vec<String>, any_claude_pane: bool },
+}
 
 pub struct Watcher {
     config: WatcherConfig,
@@ -102,16 +110,63 @@ pub struct Watcher {
     /// Transcript files already found, by session id (the id, never a
     /// Terminal, is the key). A missing file is looked for again each scan.
     transcripts: HashMap<String, PathBuf>,
+    screen: cadence::Screen,
+    /// When the sessions folder was last read, on the caller's clock.
+    last_scan: Duration,
+    /// When it is next due, on the same clock.
+    next_due: Duration,
 }
 
 impl Watcher {
     pub fn new(config: WatcherConfig) -> Self {
-        Watcher { config, live: BTreeMap::new(), transcripts: HashMap::new() }
+        Watcher { config, live: BTreeMap::new(), transcripts: HashMap::new(),
+            screen: cadence::Screen::default(),
+            last_scan: Duration::ZERO,
+            next_due: Duration::ZERO,
+        }
     }
 
     /// The live sessions as of the last scan, by pid.
     pub fn live(&self) -> Vec<LiveSession> {
         self.live.values().cloned().collect()
+    }
+
+    /// Applies a command from the app. It only moves the schedule (never
+    /// reads files): the next `tick` does the reading.
+    pub fn command(&mut self, command: Command, now: Duration) {
+        let was = self.screen.clone();
+        match command {
+            Command::SetWindowFocus(focused) => self.screen.window_focused = focused,
+            Command::SetScreen { sessions_on_screen, any_claude_pane } => {
+                self.screen.sessions_on_screen = sessions_on_screen.into_iter().collect();
+                self.screen.any_claude_pane = any_claude_pane;
+            }
+        }
+        if self.screen == was {
+            return;
+        }
+        if self.screen.window_focused && !was.window_focused {
+            // Back in front: catch up now.
+            self.next_due = now;
+        } else {
+            self.next_due = self.last_scan + self.screen.sessions_interval();
+        }
+    }
+
+    /// When the next read is due, on the caller's clock.
+    pub fn next_due(&self) -> Duration {
+        self.next_due
+    }
+
+    /// Reads and reports if a read is due at `now`; otherwise nothing.
+    /// Empty when nothing changed.
+    pub fn tick(&mut self, now: Duration) -> Vec<Event> {
+        if now < self.next_due {
+            return Vec::new();
+        }
+        self.last_scan = now;
+        self.next_due = now + self.screen.sessions_interval();
+        self.scan()
     }
 
     /// Reads `sessions/` once. Empty when nothing changed since the last scan.

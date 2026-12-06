@@ -8,10 +8,7 @@
 use super::{Command, Event, Watcher, WatcherConfig};
 use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, Stream, StreamExt};
-use std::time::Duration;
-
-/// Placeholder cadence until the watcher owns its schedule.
-const SCAN_EVERY: Duration = Duration::from_secs(10);
+use std::time::Instant;
 
 /// How the app talks to the running watcher.
 #[derive(Debug, Clone)]
@@ -45,12 +42,25 @@ pub fn run(config: WatcherConfig) -> impl Stream<Item = Output> {
             return;
         }
         let mut watcher = Some(Watcher::new(config));
+        let start = Instant::now();
         loop {
-            let _ = tokio::time::timeout(SCAN_EVERY, commands.next()).await;
-            // The scan reads files: keep it off the async workers.
+            let Some(w) = watcher.as_mut() else { return };
+            // Sleep until the next due read, or a command, whichever is first.
+            let wait = w.next_due().saturating_sub(start.elapsed());
+            match tokio::time::timeout(wait, commands.next()).await {
+                Ok(Some(command)) => w.command(command, start.elapsed()),
+                Ok(None) => return,
+                Err(_) => {}
+            }
             let Some(mut w) = watcher.take() else { return };
+            if start.elapsed() < w.next_due() {
+                watcher = Some(w);
+                continue;
+            }
+            // The read touches files: keep it off the async workers.
+            let now = start.elapsed();
             let Ok((w, events)) = tokio::task::spawn_blocking(move || {
-                let events = w.scan();
+                let events = w.tick(now);
                 (w, events)
             })
             .await

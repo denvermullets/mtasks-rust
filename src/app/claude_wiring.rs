@@ -4,9 +4,16 @@
 use iced::Task;
 
 use super::App;
-use crate::claude::watcher::{Event, Output};
+use crate::claude::watcher::{Command, Event, Output};
 
 impl App {
+    /// Tells the running watcher something; dropped until it has started.
+    pub(super) fn claude_send(&self, command: Command) {
+        if let Some(sender) = &self.claude_watcher {
+            sender.send(command);
+        }
+    }
+
     /// A message from the watcher's subscription.
     pub(super) fn claude_output(&mut self, output: Output) -> Task<super::Message> {
         match output {
