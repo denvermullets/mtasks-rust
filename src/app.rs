@@ -612,6 +612,8 @@ pub enum Message {
     /// Whether Claude Code still keeps an ended session's transcript file
     /// (true = gone), for a pinned pane.
     ClaudeFileGone(String, bool),
+    /// The Usage bar's one-shot wakeup (generation it was scheduled under).
+    ClaudeUsageWake(u64),
     /// The reader acted on a Claude pane's Transcript.
     ClaudeTranscript(crate::views::claude_pane::transcript::Msg),
     /// Any updater input: a task result or a UI action, fed to the machine by
@@ -1442,6 +1444,9 @@ pub struct App {
     claude_sent_screen: Option<(Vec<String>, bool)>,
     /// The drilled-in Subagents last sent as `SetSubagentsOnScreen`.
     claude_sent_subs: Vec<crate::claude::watcher::SubagentRef>,
+    /// Bumped whenever the Usage reading changes; a wakeup from an older
+    /// generation is dropped.
+    claude_usage_wake_gen: u64,
     /// Where the app runs from; `Disabled` in dev builds (no `.app`).
     install: crate::updater::install::InstallContext,
     /// The updater's I/O. Tasks hold a clone of the Arc.
@@ -4627,6 +4632,7 @@ impl App {
             claude_sent_terminals: Vec::new(),
             claude_sent_screen: None,
             claude_sent_subs: Vec::new(),
+            claude_usage_wake_gen: 0,
             install,
             update_edge: std::sync::Arc::new(crate::updater::edge::HttpEdge::from_env()),
             restart_exiting: false,
@@ -8072,6 +8078,7 @@ impl App {
                 // The bar moves on at once; the watcher confirms on its next look.
                 if outcome.is_ok() && matches!(self.claude_usage, crate::claude::watcher::UsageState::NotSetUp) {
                     self.claude_usage = crate::claude::watcher::UsageState::Waiting;
+                    self.claude_usage_wake_gen += 1;
                 }
                 if let Some(f) = self.settings_form.as_mut() {
                     f.usage_status = Some(match outcome {
@@ -8090,6 +8097,7 @@ impl App {
                 self.refresh_usage_state();
                 if outcome.is_ok() {
                     self.claude_usage = crate::claude::watcher::UsageState::NotSetUp;
+                    self.claude_usage_wake_gen += 1;
                 }
                 if let Some(f) = self.settings_form.as_mut() {
                     f.usage_status = Some(match outcome {
@@ -8724,6 +8732,12 @@ impl App {
             Message::ClaudeArchived(id, row) => return self.claude_archived(id, row),
             Message::ClaudeTranscript(msg) => return self.claude_transcript_msg(msg),
             Message::ClaudeFileGone(id, gone) => self.claude_transcripts.set_gone(&id, gone),
+            Message::ClaudeUsageWake(generation) => {
+                // The redraw after this message is the point; just arm the next one.
+                if generation == self.claude_usage_wake_gen {
+                    return self.claude_schedule_usage_wake();
+                }
+            }
             Message::UpdaterWoke => return self.updater_background(updater_wiring::Trigger::Woke),
             Message::UpdateDmgClicked => return self.update_dmg_clicked(),
             Message::Updater(event) => return self.apply_updater_event(event),

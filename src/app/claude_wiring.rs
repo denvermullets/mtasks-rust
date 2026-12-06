@@ -34,7 +34,10 @@ impl App {
                 self.claude_live = live;
                 return self.claude_sync();
             }
-            Output::Event(Event::UsageChanged(state)) => self.claude_usage = state,
+            Output::Event(Event::UsageChanged(state)) => {
+                self.claude_usage = state;
+                return self.claude_schedule_usage_wake();
+            }
             Output::Event(Event::TranscriptRows(rows)) => return self.claude_rows(&rows),
             Output::Event(Event::SubagentGauges(g)) => self.claude_transcripts.apply_stats(&g),
             Output::Event(Event::GaugesChanged(gauges)) => self.claude_gauges.set(gauges),
@@ -44,6 +47,22 @@ impl App {
             Output::Event(_) => {}
         }
         Task::none()
+    }
+
+    /// One sleep until the Usage bar's text next changes by itself (the
+    /// reading going stale, a window resetting); none when nothing will.
+    /// Older sleeps are dropped by the generation. No periodic timer.
+    pub(super) fn claude_schedule_usage_wake(&mut self) -> Task<super::Message> {
+        self.claude_usage_wake_gen += 1;
+        let generation = self.claude_usage_wake_gen;
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        match crate::views::status_bar::next_text_change_ms(&self.claude_usage, now_ms) {
+            Some(at) => {
+                let wait = std::time::Duration::from_millis((at - now_ms).max(0) as u64);
+                Task::perform(tokio::time::sleep(wait), move |()| super::Message::ClaudeUsageWake(generation))
+            }
+            None => Task::none(),
+        }
     }
 
     /// Takes in new Transcript rows. A session's first prompt names its

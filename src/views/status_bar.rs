@@ -154,6 +154,17 @@ fn usage_line(plan: Option<&str>, reading: &Reading, now_ms: i64, off: FixedOffs
     UsageLine { plan: plan.map(str::to_string), windows, as_of }
 }
 
+/// The next moment (epoch ms, after `now_ms`) the bar's text changes by
+/// itself: the reading turning stale, or a window passing its reset. `None`
+/// when nothing will change without new data. The app sleeps once until
+/// then instead of ticking.
+pub fn next_text_change_ms(state: &UsageState, now_ms: i64) -> Option<i64> {
+    let UsageState::Reading { reading, .. } = state else { return None };
+    let stale_at = (reading.read_at_ms.div_euclid(1000) + STALE_AFTER_SECS + 1) * 1000;
+    let resets = [reading.five_hour, reading.seven_day].into_iter().flatten().filter_map(|w| w.resets_at).map(|s| s * 1000);
+    std::iter::once(stale_at).chain(resets).filter(|&t| t > now_ms).min()
+}
+
 /// "in 47m", "in 2h 13m", "in 3d 4h".
 fn format_countdown(secs: i64) -> String {
     let mins = secs.max(0) / 60;
@@ -511,6 +522,32 @@ mod tests {
 
     fn line(r: &Reading) -> UsageLine {
         usage_line(None, r, now() * 1000, off())
+    }
+
+    fn state(read_age_secs: i64, five_resets: i64) -> UsageState {
+        UsageState::Reading { plan: None, reading: reading(read_age_secs, five_resets) }
+    }
+
+    #[test]
+    fn the_bar_wakes_at_the_earliest_of_going_stale_and_a_reset() {
+        let now_ms = now() * 1000;
+        // Stale in 10 minutes + 1s; the 5h window resets in 2h; the week later.
+        let s = state(5 * 60, now() + 2 * 3600);
+        assert_eq!(next_text_change_ms(&s, now_ms), Some(now_ms + (10 * 60 + 1) * 1000));
+        // A reset before the stale moment wins.
+        let s = state(5 * 60, now() + 60);
+        assert_eq!(next_text_change_ms(&s, now_ms), Some(now_ms + 60_000));
+    }
+
+    #[test]
+    fn already_stale_and_reset_leaves_nothing_to_wake_for() {
+        let now_ms = now() * 1000;
+        let mut s = state(3600, now() - 10);
+        if let UsageState::Reading { reading, .. } = &mut s {
+            reading.seven_day = None;
+        }
+        assert_eq!(next_text_change_ms(&s, now_ms), None);
+        assert_eq!(next_text_change_ms(&UsageState::Waiting, now_ms), None);
     }
 
     #[test]
