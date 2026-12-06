@@ -8,6 +8,8 @@
 
 pub mod meta;
 pub mod reader;
+pub mod subagent;
 
 pub use meta::{Compaction, SessionMeta};
 pub use reader::{Fed, TranscriptReader, UsageRecord};
+pub use subagent::{SessionTally, Subagent, SubagentMeta, Totals};
