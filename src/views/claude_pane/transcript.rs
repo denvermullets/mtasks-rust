@@ -14,8 +14,9 @@ use iced::widget::{button, container, row, Column, Space};
 use iced::{Alignment, Background, Border, Color, Element, Length, Theme};
 
 use crate::app::Message;
-use crate::claude::held::{Held, HeldRows, ScrollUi, SessionUi, Transcripts, TurnSlice, INITIAL_TURNS, REVEAL_CHUNK};
-use crate::claude::transcript::rows::{Row, Step};
+use crate::claude::held::{Key, Held, HeldRows, ScrollUi, SessionUi, Transcripts, TurnSlice, INITIAL_TURNS, REVEAL_CHUNK};
+use crate::claude::transcript::rows::{Row, Step, SubagentStatus, SubagentStep};
+use crate::claude::watcher::SubagentGauges;
 use crate::theme as t;
 use crate::views::text;
 
@@ -29,6 +30,10 @@ pub enum Msg {
     ShowEarlier(String),
     /// The scroll area moved: the absolute offset, and whether it is at the end.
     Scrolled { session_id: String, offset: f32, at_bottom: bool },
+    /// A Subagent row: open its Transcript in this pane.
+    Drill { session_id: String, agent_id: String },
+    /// "Back to session".
+    Back(String),
 }
 
 /// Everything the pane's Transcript draws for one session.
@@ -37,15 +42,36 @@ pub struct TranscriptView {
     pub session_id: String,
     pub rows: Held,
     pub ui: SessionUi,
+    /// The Subagent whose Transcript replaces the session's, when open.
+    pub drill: Option<DrillView>,
+}
+
+/// A Subagent's Transcript with its facts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrillView {
+    pub rows: Held,
+    /// The session's row for it: model, status, duration, tokens.
+    pub step: Option<SubagentStep>,
+    pub stats: Option<SubagentGauges>,
 }
 
 impl TranscriptView {
     pub fn new(store: &Transcripts, session_id: &str) -> TranscriptView {
-        TranscriptView {
-            session_id: session_id.to_string(),
-            rows: store.rows(&crate::claude::held::Key::main(session_id)),
-            ui: store.ui_of(session_id),
-        }
+        let ui = store.ui_of(session_id);
+        let rows = store.rows(&Key::main(session_id));
+        let drill = ui.drill.as_ref().map(|agent| DrillView {
+            rows: store.rows(&Key::agent(session_id, agent)),
+            step: rows.get().and_then(|r| {
+                r.rows().iter().find_map(|row| match row {
+                    Row::Step { step: Step::Subagent(s), .. } if s.agent_id.as_deref() == Some(agent) => {
+                        Some(s.clone())
+                    }
+                    _ => None,
+                })
+            }),
+            stats: store.stats(session_id),
+        });
+        TranscriptView { session_id: session_id.to_string(), rows, ui, drill }
     }
 }
 
@@ -56,12 +82,83 @@ pub fn scroll_id(session_id: &str) -> iced::widget::Id {
 
 /// The pane's Transcript.
 pub fn view<'a>(v: &TranscriptView) -> Element<'a, Message> {
-    match v.rows.get() {
-        Some(rows) if !rows.is_empty() => transcript(&v.session_id, rows, v.ui.current()),
+    if let Some(d) = &v.drill {
+        return drill_view(&v.session_id, d, &v.ui.sub);
+    }
+    list(&v.session_id, v.rows.get(), v.ui.current())
+}
+
+fn list<'a>(session_id: &str, rows: Option<&HeldRows>, scroll: &ScrollUi) -> Element<'a, Message> {
+    match rows {
+        Some(rows) if !rows.is_empty() => transcript(session_id, rows, scroll),
         _ => container(text("No messages yet").size(12).color(t::text_muted()))
             .center_x(Length::Fill)
             .padding(16)
             .into(),
+    }
+}
+
+/// A Subagent's Transcript under "Back to session" and its facts.
+fn drill_view<'a>(session_id: &str, d: &DrillView, scroll: &ScrollUi) -> Element<'a, Message> {
+    let back = button(row![text("\u{2039}").size(14), text("Back to session").size(11)].spacing(4).align_y(Alignment::Center))
+        .padding([1, 6])
+        .on_press(Message::ClaudeTranscript(Msg::Back(session_id.to_string())))
+        .style(plain);
+    let step = d.step.as_ref();
+    let name = step.and_then(|s| s.description.clone()).unwrap_or_else(|| "Subagent".into());
+    let (status, colour) = match step.map(|s| s.status) {
+        Some(SubagentStatus::Finished) => ("Done", t::priority_low()),
+        _ => ("Working", t::accent()),
+    };
+    let model = step.and_then(|s| s.model.clone());
+    let gauges = d.stats.as_ref().map(|g| &g.gauges);
+    // Known once it finished (the watcher totals a Subagent's tokens then).
+    let tokens = step.and_then(|s| s.tokens);
+    let context =
+        gauges.and_then(|g| g.context.as_ref()).map(|c| format!("{:.0}% of {}", c.percent_used, compact_tokens(c.window)));
+    let cost = gauges.map(|g| match g.cost_usd {
+        Some(usd) => format!("~${usd:.2}"),
+        None => "unavailable".to_string(),
+    });
+    let mut facts = Column::new().spacing(4).push(
+        row![sym("\u{273B}", claude_orange()), text(name).size(13).color(t::text_strong())]
+            .spacing(6)
+            .align_y(Alignment::Center),
+    );
+    let took = step.and_then(|s| s.duration_ms).map(|ms| format!(" \u{b7} {}", duration_text(ms))).unwrap_or_default();
+    facts = facts.push(
+        row![
+            dot(colour),
+            text(status).size(11).color(t::text_secondary()),
+            text(format!("\u{b7} {}{took}", model.unwrap_or_default())).size(11).color(t::text_muted()),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    );
+    for (label, value) in [("Tokens", tokens.map(compact_tokens)), ("Context", context), ("Est. cost", cost)] {
+        if let Some(value) = value {
+            facts = facts.push(
+                row![
+                    container(text(label).size(11).color(t::text_muted())).width(70),
+                    text(value).size(11).color(t::text_primary())
+                ]
+                .spacing(6),
+            );
+        }
+    }
+    iced::widget::column![back, facts, iced::widget::rule::horizontal(1), list(session_id, d.rows.get(), scroll)]
+        .spacing(8)
+        .height(Length::Fill)
+        .into()
+}
+
+/// "1.2M", "128k", "950".
+fn compact_tokens(n: u64) -> String {
+    match n {
+        1_000_000.. => format!("{:.1}M", n as f64 / 1e6),
+        10_000.. => format!("{}k", n / 1000),
+        1_000.. => format!("{:.1}k", n as f64 / 1e3),
+        _ => n.to_string(),
     }
 }
 
@@ -77,7 +174,7 @@ pub fn transcript<'a>(session_id: &str, rows: &HeldRows, scroll: &ScrollUi) -> E
     }
     for i in first..total {
         if let Some(turn) = rows.turn(i) {
-            col = col.push(turn_block(turn));
+            col = col.push(turn_block(session_id, turn));
         }
     }
     let id = session_id.to_string();
@@ -152,7 +249,7 @@ fn dot<'a>(colour: Color) -> Element<'a, Message> {
         .into()
 }
 
-fn turn_block<'a>(turn: TurnSlice<'_>) -> Element<'a, Message> {
+fn turn_block<'a>(session_id: &str, turn: TurnSlice<'_>) -> Element<'a, Message> {
     let mut col = Column::new().spacing(3);
     if let Some(Row::Prompt { text: prompt, time, duration_ms, .. }) = turn.prompt {
         let took = duration_ms.filter(|d| *d > 0).or_else(|| span_ms(*time, turn.steps));
@@ -185,7 +282,7 @@ fn turn_block<'a>(turn: TurnSlice<'_>) -> Element<'a, Message> {
         );
     }
     for r in &turn.steps[hidden..] {
-        steps = steps.push(step_row(r));
+        steps = steps.push(step_row(Some(session_id), r));
     }
     col.push(steps).into()
 }
@@ -219,7 +316,7 @@ fn short_path(path: &str) -> String {
     format!("\u{2026}/{}", parts[parts.len() - 3..].join("/"))
 }
 
-fn step_row<'a>(r: &Row) -> Element<'a, Message> {
+fn step_row<'a>(session_id: Option<&str>, r: &Row) -> Element<'a, Message> {
     let Row::Step { step, .. } = r else { return Space::new().into() };
     let secondary = t::text_secondary();
     let mut line = row![].spacing(6).align_y(Alignment::Center);
@@ -275,12 +372,24 @@ fn step_row<'a>(r: &Row) -> Element<'a, Message> {
             if let Some(ms) = s.duration_ms {
                 line = line.push(text(duration_text(ms)).size(10).color(t::text_faint()));
             }
-            use crate::claude::transcript::rows::SubagentStatus;
             let status = match s.status {
                 SubagentStatus::Running => t::accent(),
                 SubagentStatus::Finished => t::priority_low(),
             };
             line = line.push(dot(status));
+            // Picking a linked Subagent opens its Transcript in this pane.
+            if let (Some(agent_id), Some(session_id)) = (&s.agent_id, session_id) {
+                line = line.push(text("\u{203A}").size(13).color(t::text_muted()));
+                return button(line)
+                    .padding([3, 4])
+                    .width(Length::Fill)
+                    .on_press(Message::ClaudeTranscript(Msg::Drill {
+                        session_id: session_id.to_string(),
+                        agent_id: agent_id.clone(),
+                    }))
+                    .style(plain)
+                    .into();
+            }
         }
         Step::Other { name } => {
             line = line.push(sym("\u{b7}", secondary)).push(nowrap(name.clone(), 12.0, t::text_muted()));

@@ -1421,6 +1421,8 @@ pub struct App {
     claude_sent_terminals: Vec<crate::claude::watcher::TerminalFg>,
     /// The screen state last sent to the watcher.
     claude_sent_screen: Option<(Vec<String>, bool)>,
+    /// The drilled-in Subagents last sent as `SetSubagentsOnScreen`.
+    claude_sent_subs: Vec<crate::claude::watcher::SubagentRef>,
     /// Where the app runs from; `Disabled` in dev builds (no `.app`).
     install: crate::updater::install::InstallContext,
     /// The updater's I/O. Tasks hold a clone of the Arc.
@@ -4602,6 +4604,7 @@ impl App {
             claude_transcripts: Default::default(),
             claude_sent_terminals: Vec::new(),
             claude_sent_screen: None,
+            claude_sent_subs: Vec::new(),
             install,
             update_edge: std::sync::Arc::new(crate::updater::edge::HttpEdge::from_env()),
             restart_exiting: false,

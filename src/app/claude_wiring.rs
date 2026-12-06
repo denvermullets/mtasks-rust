@@ -27,6 +27,7 @@ impl App {
                 // Whatever was decided before it started.
                 self.claude_sent_terminals.clear();
                 self.claude_sent_screen = None;
+                self.claude_sent_subs.clear();
                 self.claude_sync();
             }
             Output::Event(Event::SessionsChanged { live, .. }) => {
@@ -35,6 +36,7 @@ impl App {
             }
             Output::Event(Event::UsageChanged(state)) => self.claude_usage = state,
             Output::Event(Event::TranscriptRows(rows)) => return self.claude_rows(&rows),
+            Output::Event(Event::SubagentGauges(g)) => self.claude_transcripts.apply_stats(&g),
             // Gauges and Subagent changes: consumed by later Claude pane tickets.
             Output::Event(_) => {}
         }
@@ -60,6 +62,26 @@ impl App {
     pub(super) fn claude_transcript_msg(&mut self, msg: transcript::Msg) -> Task<super::Message> {
         match msg {
             transcript::Msg::ShowEarlier(session_id) => self.claude_transcripts.show_earlier(&session_id),
+            transcript::Msg::Drill { session_id, agent_id } => {
+                self.claude_transcripts.drill_in(&session_id, &agent_id);
+                self.claude_sync_subagents();
+                return iced::widget::operation::snap_to_end(transcript::scroll_id(&session_id));
+            }
+            transcript::Msg::Back(session_id) => {
+                self.claude_transcripts.back(&session_id);
+                self.claude_sync_subagents();
+                // Back where the reader left the session.
+                let scroll = *self.claude_transcripts.ui_mut(&session_id).current();
+                let id = transcript::scroll_id(&session_id);
+                return if scroll.at_bottom {
+                    iced::widget::operation::snap_to_end(id)
+                } else {
+                    iced::widget::operation::scroll_to(
+                        id,
+                        iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: scroll.offset },
+                    )
+                };
+            }
             transcript::Msg::Scrolled { session_id, offset, at_bottom } => {
                 let scroll = self.claude_transcripts.ui_mut(&session_id).current_mut();
                 scroll.offset = offset;
@@ -96,6 +118,15 @@ impl App {
         self.claude_sync_screen();
     }
 
+    /// `SetSubagentsOnScreen`, when the drilled-in Subagents changed.
+    fn claude_sync_subagents(&mut self) {
+        let subs = self.claude_transcripts.drilled();
+        if subs != self.claude_sent_subs {
+            self.claude_sent_subs = subs.clone();
+            self.claude_send(Command::SetSubagentsOnScreen(subs));
+        }
+    }
+
     /// `SetScreen`: the sessions the visible Claude panes show, and whether
     /// any Claude pane is open.
     pub(super) fn claude_sync_screen(&mut self) {
@@ -117,6 +148,7 @@ impl App {
         sessions.dedup();
         // Rows are held only for sessions a pane shows.
         self.claude_transcripts.retain(&sessions);
+        self.claude_sync_subagents();
         let screen = (sessions, any);
         if self.claude_sent_screen.as_ref() != Some(&screen) {
             self.claude_sent_screen = Some(screen.clone());

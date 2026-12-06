@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::claude::transcript::rows::Row;
-use crate::claude::watcher::TranscriptRows;
+use crate::claude::watcher::{SubagentGauges, SubagentRef, TranscriptRows};
 
 /// One Transcript's rows in file order (`rows[i].seq() == i`), with where
 /// each turn starts so a view slices turns without regrouping.
@@ -150,17 +150,21 @@ impl Default for ScrollUi {
 /// Per-session view state, dropped when no pane shows the session.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SessionUi {
+    /// The Subagent whose Transcript replaces the session's (JRST-724).
+    pub drill: Option<String>,
     pub main: ScrollUi,
+    /// The drilled-in Subagent's scroll state.
+    pub sub: ScrollUi,
 }
 
 impl SessionUi {
     /// The scroll state of what the pane shows now.
     pub fn current(&self) -> &ScrollUi {
-        &self.main
+        if self.drill.is_some() { &self.sub } else { &self.main }
     }
 
     pub fn current_mut(&mut self) -> &mut ScrollUi {
-        &mut self.main
+        if self.drill.is_some() { &mut self.sub } else { &mut self.main }
     }
 }
 
@@ -171,6 +175,8 @@ pub struct Transcripts {
     ui: HashMap<String, SessionUi>,
     /// Sessions some pane shows. Rows for any other are ignored.
     wanted: BTreeSet<String>,
+    /// Figures of the drilled-in Subagents, by session.
+    stats: HashMap<String, SubagentGauges>,
 }
 
 impl Transcripts {
@@ -179,6 +185,7 @@ impl Transcripts {
         self.wanted = sessions.iter().cloned().collect();
         self.held.retain(|k, _| self.wanted.contains(&k.session_id));
         self.ui.retain(|id, _| self.wanted.contains(id));
+        self.stats.retain(|id, _| self.wanted.contains(id));
     }
 
     /// Takes in an event. Returns its key and whether the view should be
@@ -188,6 +195,12 @@ impl Transcripts {
             return None;
         }
         let key = Key { session_id: ev.session_id.clone(), agent_id: ev.agent_id.clone() };
+        if let Some(agent) = &key.agent_id {
+            // Only the drilled-in Subagent's rows are held.
+            if self.ui.get(&key.session_id).and_then(|u| u.drill.as_deref()) != Some(agent.as_str()) {
+                return None;
+            }
+        }
         let held = self.held.entry(key.clone()).or_default();
         let appended = Arc::make_mut(held).apply(ev);
         let at_bottom = self.ui_mut(&key.session_id).current().at_bottom;
@@ -211,10 +224,58 @@ impl Transcripts {
     /// "Show N earlier turns": builds up to `REVEAL_CHUNK` more turns of the
     /// session's Transcript.
     pub fn show_earlier(&mut self, session_id: &str) {
-        let total = self.held.get(&Key::main(session_id)).map_or(0, |h| h.turn_count());
+        let key = match self.ui.get(session_id).and_then(|u| u.drill.as_deref()) {
+            Some(agent) => Key::agent(session_id, agent),
+            None => Key::main(session_id),
+        };
+        let total = self.held.get(&key).map_or(0, |h| h.turn_count());
         let scroll = self.ui_mut(session_id).current_mut();
         let hidden = total.saturating_sub(INITIAL_TURNS + scroll.extra_turns);
         scroll.extra_turns += hidden.min(REVEAL_CHUNK);
+    }
+
+    /// Opens a Subagent's Transcript in the session's pane. Its rows come
+    /// from the watcher (a reset event), so any old copy goes.
+    pub fn drill_in(&mut self, session_id: &str, agent_id: &str) {
+        self.drop_subagent(session_id);
+        let ui = self.ui_mut(session_id);
+        ui.drill = Some(agent_id.to_string());
+        ui.sub = ScrollUi::default();
+    }
+
+    /// Back to the session; its scroll state was kept.
+    pub fn back(&mut self, session_id: &str) {
+        self.drop_subagent(session_id);
+        self.ui_mut(session_id).drill = None;
+    }
+
+    fn drop_subagent(&mut self, session_id: &str) {
+        self.held.retain(|k, _| !(k.session_id == session_id && k.agent_id.is_some()));
+        self.stats.remove(session_id);
+    }
+
+    /// The Subagents whose Transcript is open, for `SetSubagentsOnScreen`.
+    pub fn drilled(&self) -> Vec<SubagentRef> {
+        let mut v: Vec<SubagentRef> = self
+            .ui
+            .iter()
+            .filter(|(id, _)| self.wanted.contains(*id))
+            .filter_map(|(id, u)| Some(SubagentRef { session_id: id.clone(), agent_id: u.drill.clone()? }))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Takes in the figures of the drilled-in Subagent (others are ignored).
+    pub fn apply_stats(&mut self, g: &SubagentGauges) {
+        let session = &g.gauges.session_id;
+        if self.ui.get(session).and_then(|u| u.drill.as_deref()) == Some(g.agent_id.as_str()) {
+            self.stats.insert(session.clone(), g.clone());
+        }
+    }
+
+    pub fn stats(&self, session_id: &str) -> Option<SubagentGauges> {
+        self.stats.get(session_id).cloned()
     }
 
     pub fn first_prompt(&self, session_id: &str) -> Option<&str> {
@@ -296,6 +357,32 @@ mod tests {
         t.show_earlier("s");
         // 100 turns: 10 + 40 + 40 + 10 left over, never more than exist.
         assert_eq!(t.ui_of("s").main.extra_turns, 90);
+    }
+
+    #[test]
+    fn drilling_in_holds_only_that_subagents_rows_and_back_keeps_the_scroll() {
+        let mut t = Transcripts::default();
+        t.retain(&["s".to_string()]);
+        let sub = |agent: &str| TranscriptRows {
+            session_id: "s".into(),
+            agent_id: Some(agent.into()),
+            reset: true,
+            appended: vec![prompt(0, "x")],
+            updated: vec![],
+        };
+        assert!(t.apply(&sub("A1")).is_none());
+        t.ui_mut("s").current_mut().offset = 300.0;
+        t.ui_mut("s").current_mut().at_bottom = false;
+        t.drill_in("s", "A1");
+        assert_eq!(t.drilled(), vec![SubagentRef { session_id: "s".into(), agent_id: "A1".into() }]);
+        assert!(t.apply(&sub("A2")).is_none());
+        assert!(t.apply(&sub("A1")).is_some());
+        assert!(t.rows(&Key::agent("s", "A1")).get().is_some());
+        t.back("s");
+        assert!(t.drilled().is_empty());
+        assert!(t.rows(&Key::agent("s", "A1")).get().is_none());
+        assert_eq!(t.ui_of("s").current().offset, 300.0);
+        assert!(!t.ui_of("s").current().at_bottom);
     }
 
     #[test]
