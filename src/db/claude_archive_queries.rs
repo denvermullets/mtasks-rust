@@ -341,7 +341,16 @@ pub fn series(conn: &Connection, q: &ArchiveQuery) -> Result<Series> {
 }
 
 pub fn series_with(conn: &Connection, q: &ArchiveQuery, price: Pricer) -> Result<Series> {
-    let weekly = q.range.is_weekly();
+    series_bucketed(conn, q, price, q.range.is_weekly())
+}
+
+/// The series with one bucket per local day whatever the range (the
+/// calendar heatmap draws days even for 90d and All).
+pub fn daily_series(conn: &Connection, q: &ArchiveQuery) -> Result<Series> {
+    series_bucketed(conn, q, &message_cost, false)
+}
+
+fn series_bucketed(conn: &Connection, q: &ArchiveQuery, price: Pricer, weekly: bool) -> Result<Series> {
     let rows = load(conn, q, false)?;
     let slot = |d: NaiveDate| if weekly { monday_of(d) } else { d };
 
@@ -792,6 +801,17 @@ mod tests {
         let last = s.buckets.last().unwrap();
         assert_eq!((last.parts[0].total_tokens(), last.parts[1].total_tokens()), (5, 7));
         assert_eq!(last.total.total_tokens(), 12);
+    }
+
+    #[test]
+    fn daily_series_stays_daily_for_weekly_ranges() {
+        let mut c = mem();
+        put(&mut c, vec![bucket("a", None, OPUS, "2026-12-09T10:00:00Z", 5, 0)]);
+        let mut qq = q();
+        qq.range = Range::All;
+        let s = daily_series(&c, &qq).unwrap();
+        assert!(!s.weekly);
+        assert_eq!(s.buckets.last().unwrap().total.total_tokens(), 5);
     }
 
     const HAIKU: &str = "claude-haiku-4-5";

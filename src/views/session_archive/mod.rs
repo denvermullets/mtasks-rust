@@ -6,6 +6,7 @@
 //! search); never per frame. A generation counter drops results of a query
 //! that a newer one has superseded.
 
+mod calendar;
 mod chart;
 pub mod fmt;
 mod ui;
@@ -44,11 +45,21 @@ impl Metric {
     }
 }
 
+/// Chart (stacked bars) or Calendar (heatmap of days).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    #[default]
+    Chart,
+    Calendar,
+}
+
 /// Everything the page shows for one [`ArchiveQuery`].
 #[derive(Debug, Clone)]
 pub struct Overview {
     pub totals: Totals,
     pub series: Series,
+    /// One bucket per day; only loaded while the Calendar is showing.
+    pub daily: Option<Series>,
 }
 
 /// What the Session archive Tab keeps while it is open.
@@ -57,6 +68,7 @@ pub struct SessionArchiveState {
     range: Range,
     metric: Metric,
     split: Split,
+    mode: Mode,
     overview: Option<Overview>,
     error: Option<String>,
     /// Bumped per request; a result for an older one is ignored.
@@ -70,11 +82,13 @@ pub enum ArchiveMsg {
     SetRange(Range),
     SetMetric(Metric),
     SetSplit(Split),
+    SetMode(Mode),
 }
 
 /// Run every overview query for `query` (blocking; call off the UI thread).
-pub fn load_overview(conn: &rusqlite::Connection, query: &ArchiveQuery) -> rusqlite::Result<Overview> {
-    Ok(Overview { totals: q::totals(conn, query)?, series: q::series(conn, query)? })
+pub fn load_overview(conn: &rusqlite::Connection, query: &ArchiveQuery, with_daily: bool) -> rusqlite::Result<Overview> {
+    let daily = if with_daily { Some(q::daily_series(conn, query)?) } else { None };
+    Ok(Overview { totals: q::totals(conn, query)?, series: q::series(conn, query)?, daily })
 }
 
 impl SessionArchiveState {
@@ -92,11 +106,12 @@ impl SessionArchiveState {
         self.generation += 1;
         let generation = self.generation;
         let query = self.query();
+        let with_daily = self.mode == Mode::Calendar;
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
                     let conn = crate::db::connection::open().map_err(|e| e.to_string())?;
-                    load_overview(&conn, &query).map(Box::new).map_err(|e| e.to_string())
+                    load_overview(&conn, &query, with_daily).map(Box::new).map_err(|e| e.to_string())
                 })
                 .await
                 .map_err(|e| e.to_string())?
@@ -130,6 +145,16 @@ impl SessionArchiveState {
                 self.reload()
             }
             ArchiveMsg::SetSplit(_) => Task::none(),
+            ArchiveMsg::SetMode(m) if m != self.mode => {
+                self.mode = m;
+                // The calendar needs the daily series; the chart already has its own.
+                if m == Mode::Calendar {
+                    self.reload()
+                } else {
+                    Task::none()
+                }
+            }
+            ArchiveMsg::SetMode(_) => Task::none(),
             // Both figures are already loaded; only the drawing changes.
             ArchiveMsg::SetMetric(m) => {
                 self.metric = m;
@@ -196,11 +221,24 @@ fn metric_chips<'a>(current: Metric) -> Element<'a, Message> {
     .into()
 }
 
-fn chart_card<'a>(o: &'a Overview, metric: Metric, split: Split) -> Element<'a, Message> {
+fn chart_card<'a>(o: &'a Overview, metric: Metric, split: Split, mode: Mode) -> Element<'a, Message> {
+    let mode_chips = row![
+        ui::chip("Chart", mode == Mode::Chart, Message::Archive(ArchiveMsg::SetMode(Mode::Chart))),
+        ui::chip("Calendar", mode == Mode::Calendar, Message::Archive(ArchiveMsg::SetMode(Mode::Calendar))),
+    ]
+    .spacing(2);
+    let body: Element<'a, Message> = match (mode, &o.daily) {
+        (Mode::Calendar, Some(daily)) => calendar::view(daily, metric),
+        (Mode::Calendar, None) => text("Loading\u{2026}").size(12).color(t::text_muted()).into(),
+        (Mode::Chart, _) => column![chart::legend(&o.series.keys, split), chart::view(&o.series, metric)].spacing(8).into(),
+    };
+    let mut controls = row![mode_chips].spacing(12).align_y(Alignment::Center);
+    if mode == Mode::Chart {
+        controls = controls.push(split_chips(split));
+    }
     let mut col = column![
-        row![split_chips(split), iced::widget::Space::new().width(Length::Fill), metric_chips(metric)].align_y(Alignment::Center),
-        chart::legend(&o.series.keys, split),
-        chart::view(&o.series, metric)
+        row![controls, iced::widget::Space::new().width(Length::Fill), metric_chips(metric)].align_y(Alignment::Center),
+        body
     ]
     .spacing(8);
     let unpriced: u64 = o.series.buckets.iter().map(|b| b.total.unpriced_tokens).sum();
@@ -219,7 +257,7 @@ pub fn view<'a>(state: &'a SessionArchiveState) -> Element<'a, Message> {
     let body: Element<'a, Message> = match (&state.overview, &state.error) {
         (_, Some(e)) => text(format!("Couldn't read the archive: {e}")).size(12).color(t::text_muted()).into(),
         (None, _) => text("Loading\u{2026}").size(12).color(t::text_muted()).into(),
-        (Some(o), _) => column![totals_view(&o.totals), chart_card(o, state.metric, state.split)].spacing(14).into(),
+        (Some(o), _) => column![totals_view(&o.totals), chart_card(o, state.metric, state.split, state.mode)].spacing(14).into(),
     };
     let content = column![row![text("Session archive").size(18).color(t::text_strong()), iced::widget::Space::new().width(Length::Fill), range_chips(state.range)].align_y(Alignment::Center), body].spacing(12);
     container(crate::views::scrollbar::scrollable(container(content).padding(16)).height(Length::Fill))
@@ -245,9 +283,9 @@ mod tests {
     fn a_stale_generation_is_ignored() {
         let mut s = SessionArchiveState::default();
         s.generation = 2;
-        let _ = s.update(ArchiveMsg::Loaded(1, Ok(Box::new(Overview { totals: Totals::default(), series: Series { weekly: false, keys: vec![], buckets: vec![] } }))));
+        let _ = s.update(ArchiveMsg::Loaded(1, Ok(Box::new(Overview { totals: Totals::default(), series: Series { weekly: false, keys: vec![], buckets: vec![] }, daily: None }))));
         assert!(s.overview.is_none());
-        let _ = s.update(ArchiveMsg::Loaded(2, Ok(Box::new(Overview { totals: Totals::default(), series: Series { weekly: false, keys: vec![], buckets: vec![] } }))));
+        let _ = s.update(ArchiveMsg::Loaded(2, Ok(Box::new(Overview { totals: Totals::default(), series: Series { weekly: false, keys: vec![], buckets: vec![] }, daily: None }))));
         assert!(s.overview.is_some());
     }
 
@@ -270,6 +308,15 @@ mod tests {
     }
 
     #[test]
+    fn the_calendar_toggle_reloads_for_daily_data_only_when_entering() {
+        let mut s = SessionArchiveState::default();
+        let _ = s.update(ArchiveMsg::SetMode(Mode::Calendar));
+        assert_eq!((s.mode, s.generation), (Mode::Calendar, 1));
+        let _ = s.update(ArchiveMsg::SetMode(Mode::Chart));
+        assert_eq!((s.mode, s.generation), (Mode::Chart, 1));
+    }
+
+    #[test]
     fn the_range_picker_changes_the_query_and_reloads_once() {
         let mut s = SessionArchiveState::default();
         assert_eq!(s.query().range, Range::Days30);
@@ -287,7 +334,7 @@ mod tests {
         let b = TokenBucket { session_id: "s".into(), model: "mystery-model".into(), hour, input_tokens: 10, ..Default::default() };
         write_batch(&mut c, &[b], &[]).unwrap();
         let query = ArchiveQuery::new(now, 0);
-        let o = load_overview(&c, &query).unwrap();
+        let o = load_overview(&c, &query, false).unwrap();
         assert_eq!(o.totals.sessions, 1);
         assert!(o.totals.usage.has_unpriced());
     }
