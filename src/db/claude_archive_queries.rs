@@ -90,11 +90,14 @@ pub struct ArchiveQuery {
     /// Exact model id as stored in the buckets.
     pub model: Option<String>,
     pub split: Split,
+    /// Case-insensitive text matched against session titles and first
+    /// prompts. Only [`session_list`] reads it.
+    pub search: Option<String>,
 }
 
 impl ArchiveQuery {
     pub fn new(now: DateTime<Utc>, tz_offset_secs: i32) -> Self {
-        Self { now, tz_offset_secs, range: Range::default(), period: None, folder: None, model: None, split: Split::default() }
+        Self { now, tz_offset_secs, range: Range::default(), period: None, folder: None, model: None, split: Split::default(), search: None }
     }
 
     fn off(&self) -> Duration {
@@ -436,6 +439,121 @@ pub fn filter_options(conn: &Connection, q: &ArchiveQuery) -> Result<(Vec<String
     let folders: BTreeSet<_> = rows.iter().map(|r| r.folder.clone()).collect();
     let models: BTreeSet<_> = rows.iter().map(|r| r.model.clone()).collect();
     Ok((folders.into_iter().collect(), models.into_iter().collect()))
+}
+
+/// One row of the session list. Tokens, cost and Subagent count cover only
+/// the window (range, period and filters), so the rows sum to [`totals`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionRow {
+    pub session_id: String,
+    pub title: Option<String>,
+    pub first_prompt: Option<String>,
+    /// Session folder (`""` when unknown).
+    pub folder: String,
+    /// ISO start, `None` when the transcript never showed one.
+    pub started_at: Option<String>,
+    /// Whole seconds from start to end, when both are known.
+    pub duration_secs: Option<i64>,
+    /// The model with the most tokens on the main thread (any thread when the
+    /// main thread has none in the window).
+    pub main_model: Option<String>,
+    pub subagent_count: usize,
+    pub usage: Usage,
+}
+
+impl SessionRow {
+    /// The title, else the first prompt, else `None`.
+    pub fn display_title(&self) -> Option<&str> {
+        self.title.as_deref().or(self.first_prompt.as_deref())
+    }
+}
+
+/// Sessions with tokens in the window, newest start first (unknown start
+/// last), narrowed by `q.search` when set.
+pub fn session_list(conn: &Connection, q: &ArchiveQuery) -> Result<Vec<SessionRow>> {
+    session_list_with(conn, q, &message_cost)
+}
+
+pub fn session_list_with(conn: &Connection, q: &ArchiveQuery, price: Pricer) -> Result<Vec<SessionRow>> {
+    let rows = load(conn, q, true)?;
+    struct Acc<'a> {
+        folder: &'a str,
+        usage: Usage,
+        subs: HashSet<&'a str>,
+        main_models: BTreeMap<&'a str, u64>,
+        all_models: BTreeMap<&'a str, u64>,
+    }
+    let mut by_session: BTreeMap<&str, Acc> = BTreeMap::new();
+    for r in &rows {
+        let a = by_session.entry(r.session_id.as_str()).or_insert_with(|| Acc {
+            folder: r.folder.as_str(),
+            usage: Usage::default(),
+            subs: HashSet::new(),
+            main_models: BTreeMap::new(),
+            all_models: BTreeMap::new(),
+        });
+        a.usage.add(r, price);
+        *a.all_models.entry(r.model.as_str()).or_default() += r.tokens();
+        if r.is_subagent() {
+            a.subs.insert(r.agent_id.as_str());
+        } else {
+            *a.main_models.entry(r.model.as_str()).or_default() += r.tokens();
+        }
+    }
+    let needle = q.search.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_lowercase);
+    let mut get = conn.prepare(
+        "SELECT title, first_prompt, started_at, ended_at FROM claude_sessions WHERE session_id = ?1",
+    )?;
+    let mut out = Vec::new();
+    for (id, a) in by_session {
+        let meta: Option<(Option<String>, Option<String>, Option<String>, Option<String>)> =
+            optional(get.query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))))?;
+        let (title, first_prompt, started_at, ended_at) = meta.unwrap_or_default();
+        if let Some(n) = &needle {
+            let hit = |t: &Option<String>| t.as_deref().is_some_and(|t| t.to_lowercase().contains(n.as_str()));
+            if !hit(&title) && !hit(&first_prompt) {
+                continue;
+            }
+        }
+        let duration_secs = match (&started_at, &ended_at) {
+            (Some(s), Some(e)) => match (DateTime::parse_from_rfc3339(s), DateTime::parse_from_rfc3339(e)) {
+                (Ok(s), Ok(e)) => Some((e - s).num_seconds().max(0)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let models = if a.main_models.is_empty() { &a.all_models } else { &a.main_models };
+        // Biggest, ties broken by name for a stable answer.
+        let main_model = models
+            .iter()
+            .max_by(|x, y| x.1.cmp(y.1).then_with(|| y.0.cmp(x.0)))
+            .map(|(m, _)| m.to_string());
+        out.push(SessionRow {
+            session_id: id.to_string(),
+            title,
+            first_prompt,
+            folder: a.folder.to_string(),
+            started_at,
+            duration_secs,
+            main_model,
+            subagent_count: a.subs.len(),
+            usage: a.usage,
+        });
+    }
+    out.sort_by(|a, b| {
+        a.started_at.is_none().cmp(&b.started_at.is_none())
+            .then_with(|| b.started_at.cmp(&a.started_at))
+            .then_with(|| a.session_id.cmp(&b.session_id))
+    });
+    Ok(out)
+}
+
+fn optional<T>(r: Result<T>) -> Result<Option<T>> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(test)]
@@ -815,5 +933,121 @@ mod tests {
         let (folders, models) = filter_options(&c, &qq).unwrap();
         assert_eq!(folders, ["/work/api", "/work/web"]);
         assert_eq!(models, [HAIKU, OPUS]);
+    }
+
+    fn meta(c: &Connection, id: &str, title: Option<&str>, prompt: Option<&str>, start: &str, end: &str) {
+        upsert_session(
+            c,
+            &ClaudeSession {
+                session_id: id.into(),
+                cwd: Some(format!("/work/{id}")),
+                title: title.map(String::from),
+                first_prompt: prompt.map(String::from),
+                started_at: Some(start.into()),
+                ended_at: Some(end.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+
+    fn listed(c: &mut Connection) {
+        meta(c, "old", Some("Old work"), Some("do the old thing"), "2026-12-05T09:00:00Z", "2026-12-05T10:30:00Z");
+        meta(c, "new", None, Some("Fix the Login bug"), "2026-12-09T09:00:00Z", "2026-12-09T09:00:45Z");
+        meta(c, "mid", Some("Refactor billing"), Some("please REFACTOR"), "2026-12-08T09:00:00Z", "2026-12-08T09:10:00Z");
+        put(
+            c,
+            vec![
+                bucket("old", None, OPUS, "2026-12-05T09:00:00Z", 10, 0),
+                bucket("new", None, OPUS, "2026-12-09T09:00:00Z", 100, 0),
+                bucket("new", None, HAIKU, "2026-12-09T09:00:00Z", 500, 0),
+                bucket("new", Some("x"), HAIKU, "2026-12-09T09:00:00Z", 5000, 0),
+                bucket("new", Some("y"), HAIKU, "2026-12-09T09:00:00Z", 5000, 0),
+                bucket("mid", None, OPUS, "2026-12-08T09:00:00Z", 20, 0),
+            ],
+        );
+    }
+
+    #[test]
+    fn session_list_is_newest_first_with_every_row_field() {
+        let mut c = mem();
+        listed(&mut c);
+        let list = session_list(&c, &q()).unwrap();
+        assert_eq!(list.iter().map(|r| r.session_id.as_str()).collect::<Vec<_>>(), ["new", "mid", "old"]);
+        let n = &list[0];
+        assert_eq!(n.title, None);
+        assert_eq!(n.display_title(), Some("Fix the Login bug"));
+        assert_eq!(n.folder, "/work/new");
+        assert_eq!(n.started_at.as_deref(), Some("2026-12-09T09:00:00Z"));
+        assert_eq!(n.duration_secs, Some(45));
+        // Main thread only: Haiku has 500, Opus 100; the Subagents' 10000 do not count.
+        assert_eq!(n.main_model.as_deref(), Some(HAIKU));
+        assert_eq!(n.subagent_count, 2);
+        assert_eq!(n.usage.total_tokens(), 10_600);
+        assert!(n.usage.usd() > 0.0);
+        assert_eq!(list[1].display_title(), Some("Refactor billing"));
+        assert_eq!(list[2].duration_secs, Some(5400));
+        assert_eq!(list[2].subagent_count, 0);
+        // The rows sum to the totals.
+        let t = totals(&c, &q()).unwrap();
+        assert_eq!(list.iter().map(|r| r.usage.total_tokens()).sum::<u64>(), t.usage.total_tokens());
+    }
+
+    #[test]
+    fn unknown_start_sorts_last_and_missing_metadata_is_tolerated() {
+        let mut c = mem();
+        listed(&mut c);
+        put(&mut c, vec![bucket("ghost", None, OPUS, "2026-12-09T10:00:00Z", 1, 0)]);
+        let list = session_list(&c, &q()).unwrap();
+        let last = list.last().unwrap();
+        assert_eq!(last.session_id, "ghost");
+        assert_eq!((last.display_title(), last.duration_secs, last.started_at.as_deref()), (None, None, None));
+    }
+
+    #[test]
+    fn search_matches_title_and_first_prompt_case_insensitively() {
+        let mut c = mem();
+        listed(&mut c);
+        let ids = |s: &str| {
+            let mut qq = q();
+            qq.search = Some(s.into());
+            session_list(&c, &qq).unwrap().into_iter().map(|r| r.session_id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids("billing"), ["mid"]); // title
+        assert_eq!(ids("BILLING"), ["mid"]);
+        assert_eq!(ids("login"), ["new"]); // first prompt, mixed-case source
+        assert_eq!(ids("refactor"), ["mid"]); // title and prompt: listed once
+        assert_eq!(ids("  the old "), ["old"]);
+        assert!(ids("nothing like this").is_empty());
+        assert_eq!(ids("").len(), 3); // empty search = no search
+    }
+
+    #[test]
+    fn range_period_and_filters_narrow_the_list() {
+        let mut c = mem();
+        listed(&mut c);
+        let ids = |qq: &ArchiveQuery| {
+            session_list(&c, qq).unwrap().into_iter().map(|r| r.session_id).collect::<Vec<_>>()
+        };
+        let mut qq = q();
+        put(&mut c, vec![bucket("ancient", None, OPUS, "2026-09-01T10:00:00Z", 1, 0)]);
+        let ids = |qq: &ArchiveQuery| {
+            session_list(&c, qq).unwrap().into_iter().map(|r| r.session_id).collect::<Vec<_>>()
+        };
+        qq.range = Range::Days7;
+        assert_eq!(ids(&qq), ["new", "mid", "old"]);
+        qq.range = Range::All;
+        assert_eq!(ids(&qq), ["new", "mid", "old", "ancient"]);
+        qq.range = Range::Days7;
+        qq.period = Some(Period::Day(day("2026-12-08")));
+        assert_eq!(ids(&qq), ["mid"]);
+        qq.period = None;
+        qq.folder = Some("/work/old".into());
+        assert_eq!(ids(&qq), ["old"]);
+        qq.folder = None;
+        qq.model = Some(HAIKU.into());
+        assert_eq!(ids(&qq), ["new"]);
+        let row = &session_list(&c, &qq).unwrap()[0];
+        assert_eq!(row.usage.total_tokens(), 10_500); // Opus tokens filtered out
     }
 }
