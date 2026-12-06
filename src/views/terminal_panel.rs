@@ -1276,7 +1276,16 @@ pub fn view<'a>(p: PanelView<'a>) -> Element<'a, Message> {
         }
     }
     for item in p.claude_items {
+        let slot = item.slot;
         names = names.push(claude_strip_button(item));
+        // Closes only the pane: the Claude session isn't touched and nothing
+        // is asked.
+        names = names.push(
+            button(text("\u{00d7}").size(13))
+                .padding([0, 4])
+                .on_press(Message::Terminal(TerminalMessage::CloseClaudePane(slot)))
+                .style(button::text),
+        );
     }
     if let Some(note) = p.note {
         names = names.push(text(note).size(12).color(t::text_muted()));

@@ -317,6 +317,22 @@ impl PanelState {
         self.tidy_groups(|m| m != id);
     }
 
+    /// Close the Claude pane at `slot` (the session is untouched: a pane is
+    /// only a view of it), by the collapse rule. Returns whether `slot` held
+    /// one; any other pane is left alone.
+    pub fn close_claude(&mut self, slot: usize) -> bool {
+        if !self.tree.contents().get(slot).is_some_and(PaneContent::is_claude) {
+            return false;
+        }
+        self.focused_pane = self.tree.remove_pane_at(slot, self.focused_pane);
+        true
+    }
+
+    /// Whether the focused pane is a Claude pane.
+    pub fn focused_is_claude(&self) -> bool {
+        self.tree.contents().get(self.focused_pane).is_some_and(PaneContent::is_claude)
+    }
+
     /// Whether the Tab has a following Claude pane, showing or parked.
     pub fn has_following(&self) -> bool {
         self.tree.following_position().is_some()

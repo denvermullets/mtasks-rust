@@ -140,6 +140,9 @@ pub enum TerminalMessage {
     ShowClaudePane,
     /// A Claude pane's strip button: focus the pane at this position.
     FocusPane(usize),
+    /// A Claude pane's x: close only that pane. The Claude session is not
+    /// touched and nothing is asked.
+    CloseClaudePane(usize),
     /// The strip menu's "Unsplit": back to one pane showing the focused
     /// Terminal. The others stay open in the strip.
     Unsplit,
@@ -865,6 +868,9 @@ impl TerminalState {
                 self.panel.visible = true;
                 self.focused = true;
             }
+            TerminalMessage::CloseClaudePane(slot) => {
+                self.close_claude_pane(slot);
+            }
             TerminalMessage::FocusPane(slot) => {
                 self.renaming = None;
                 self.panel.focus(slot);
@@ -1164,6 +1170,27 @@ impl TerminalState {
             (Some(_), true) => F::Terminal,
             (Some(_), false) => F::App,
         }
+    }
+
+    /// Close the Claude pane at `slot`; its siblings grow. True when it was one.
+    fn close_claude_pane(&mut self, slot: usize) -> bool {
+        if !self.panel.close_claude(slot) {
+            return false;
+        }
+        self.reshow_panes();
+        self.sent_size.clear();
+        true
+    }
+
+    /// Cmd+W while the panel has the keyboard and a Claude pane has focus:
+    /// closes only that pane. Returns false (nothing done) in every other
+    /// case, so the caller closes the Tab as before.
+    pub fn close_focused_claude_pane(&mut self, scope: Option<&Scope>) -> bool {
+        if scope.is_none() || !self.panel.visible || !self.focused || !self.panel.focused_is_claude() {
+            return false;
+        }
+        let slot = self.panel.focused_pane;
+        self.close_claude_pane(slot)
     }
 
     /// Whether "Show Claude pane" can act: the panel is showing and either has
@@ -2822,6 +2849,36 @@ mod tests {
         let _ = t.update(TerminalMessage::ShowClaudePane, Some(&a()));
         assert_eq!((t.panel.pane_count(), t.panel.focused_pane), (2, 1), "no duplicate");
         assert_eq!(t.owned_by(&a()).len(), 1, "no Terminal was opened");
+    }
+
+    #[test]
+    fn closing_a_claude_pane_closes_only_the_pane() {
+        let mut t = single_k1();
+        let _ = t.update(TerminalMessage::ShowClaudePane, Some(&a()));
+        let _ = t.update(TerminalMessage::CloseClaudePane(1), Some(&a()));
+        assert_eq!(t.panel.pane_count(), 1);
+        assert_eq!(t.panel.slots()[0], t.roster.id_of_key("k1"), "the Terminal still shows");
+        assert_eq!(t.owned_by(&a()).len(), 1, "and is still open");
+        // A slot that is a Terminal is not closed by this.
+        let _ = t.update(TerminalMessage::CloseClaudePane(0), Some(&a()));
+        assert_eq!(t.owned_by(&a()).len(), 1);
+        assert_eq!(t.panel.pane_count(), 1);
+    }
+
+    #[test]
+    fn cmd_w_closes_a_focused_claude_pane_and_otherwise_leaves_the_shortcut_alone() {
+        let mut t = single_k1();
+        let _ = t.update(TerminalMessage::ShowClaudePane, Some(&a()));
+        // The panel has the keyboard and the Claude pane has focus.
+        assert!(t.close_focused_claude_pane(Some(&a())));
+        assert_eq!(t.panel.pane_count(), 1);
+        // The Terminal is focused now: Cmd+W is the Tab's.
+        assert!(!t.close_focused_claude_pane(Some(&a())));
+        // A Claude pane focused while the app has the keyboard: also the Tab's.
+        let _ = t.update(TerminalMessage::ShowClaudePane, Some(&a()));
+        t.focused = false;
+        assert!(!t.close_focused_claude_pane(Some(&a())));
+        assert_eq!(t.panel.pane_count(), 2);
     }
 
     #[test]

@@ -106,6 +106,10 @@ impl App {
             }
             TabMessage::Close(index) => return self.close_tab(index, false),
             TabMessage::CloseActive => {
+                // A focused Claude pane takes the shortcut: it closes alone.
+                if self.terminals.close_focused_claude_pane(self.panel_scope().as_ref()) {
+                    return Task::none();
+                }
                 self.ensure_tab_set();
                 if let Some(index) = self.tab_set.as_ref().map(|s| s.active_index()) {
                     return self.close_tab(index, false);
