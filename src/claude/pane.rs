@@ -312,6 +312,7 @@ pub struct Feed<'a> {
     pub panes: &'a ClaudePanes,
     pub now_ms: i64,
     pub home: Option<&'a str>,
+    pub gauges: &'a crate::claude::gauge_store::GaugeStore,
 }
 
 #[cfg(test)]

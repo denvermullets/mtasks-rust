@@ -11,6 +11,7 @@
 
 pub mod archive;
 pub mod figures;
+pub mod gauge_store;
 pub mod pane;
 pub mod price;
 pub mod transcript;

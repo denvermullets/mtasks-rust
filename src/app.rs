@@ -554,6 +554,8 @@ pub enum Message {
     OpenSettings,
     /// Open or focus the Session archive Tab.
     OpenSessionArchive,
+    /// Click on a Claude pane gauge: toggle its detail (session id).
+    ClaudeGaugeToggle(String, crate::claude::gauge_store::GaugeKind),
     /// Open the "What's new" modal (the bundled changelog).
     OpenWhatsNew,
     SettingsBaseUrlChanged(String),
@@ -1409,6 +1411,8 @@ pub struct App {
     claude_live: Vec<crate::claude::watcher::LiveSession>,
     /// The account's Usage as the watcher last read it.
     claude_usage: crate::claude::watcher::UsageState,
+    /// The Claude pane gauges: last figures per session, open detail.
+    claude_gauges: crate::claude::gauge_store::GaugeStore,
     /// The user's home folder, for writing paths with `~` in Claude panes.
     claude_home: Option<String>,
     /// Which session each Claude pane shows (see `claude::pane`).
@@ -4593,6 +4597,7 @@ impl App {
             claude_watcher: None,
             claude_live: Vec::new(),
             claude_usage: crate::claude::watcher::UsageState::NotSetUp,
+            claude_gauges: Default::default(),
             claude_home: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()),
             claude_panes: Default::default(),
             claude_sent_terminals: Vec::new(),
@@ -8001,6 +8006,7 @@ impl App {
 
             Message::OpenSettings => return self.open_settings_tab(),
             Message::OpenSessionArchive => return self.open_session_archive_tab(),
+            Message::ClaudeGaugeToggle(session, kind) => self.claude_gauges.toggle(&session, kind),
 
             Message::SettingsSectionSelected(section) => {
                 if let Some(ref mut form) = self.settings_form {

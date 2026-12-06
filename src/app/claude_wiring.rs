@@ -33,7 +33,8 @@ impl App {
                 self.claude_sync();
             }
             Output::Event(Event::UsageChanged(state)) => self.claude_usage = state,
-            // Transcript rows and gauges: consumed by the Claude pane (JRST-702 chain).
+            Output::Event(Event::GaugesChanged(gauges)) => self.claude_gauges.set(gauges),
+            // Transcript rows and Subagents: consumed by the Claude pane (JRST-713 chain).
             Output::Event(_) => {}
         }
         Task::none()
@@ -46,6 +47,7 @@ impl App {
             panes: &self.claude_panes,
             now_ms: chrono::Utc::now().timestamp_millis(),
             home: self.claude_home.as_deref(),
+            gauges: &self.claude_gauges,
         }
     }
 
