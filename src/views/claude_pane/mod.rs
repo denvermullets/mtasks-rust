@@ -55,11 +55,20 @@ pub struct SessionHeader {
 
 /// What the Claude panel draws.
 pub fn body<'a>(pane: ClaudePaneView) -> Element<'a, Message> {
+    // A press anywhere in the panel that no button took marks it focused.
+    iced::widget::mouse_area(content(pane))
+        .on_press(Message::Terminal(TerminalMessage::FocusClaudePanel))
+        .into()
+}
+
+fn content<'a>(pane: ClaudePaneView) -> Element<'a, Message> {
     let pinned = pane.pinned;
     let picker = pane.picker.map(picker_list);
     match pane.subject {
         Subject::NoSession => {
-            let head = row![Space::new().width(Length::Fill), chip(pinned, None)].align_y(Alignment::Center);
+            let head = row![Space::new().width(Length::Fill), chip(pinned, None), close_button()]
+                .spacing(8)
+                .align_y(Alignment::Center);
             let mut col = column![head, centred(EMPTY_TEXT)].spacing(6).height(Length::Fill);
             if let Some(list) = picker {
                 col = col.push(list);
@@ -167,6 +176,15 @@ fn chip<'a>(pinned: bool, session: Option<&str>) -> Element<'a, Message> {
     button(content).padding([1, 6]).on_press_maybe(message).style(chip_style).into()
 }
 
+/// The header's x: closes the panel only, never the Claude session.
+fn close_button<'a>() -> Element<'a, Message> {
+    button(text("\u{d7}").size(14))
+        .padding([0, 6])
+        .on_press(Message::Terminal(TerminalMessage::CloseClaudePanel))
+        .style(chip_style)
+        .into()
+}
+
 /// Opens the pin picker (a pinned pane can be re-pinned to another session).
 fn pick_button<'a>() -> Element<'a, Message> {
     button(text("Pick\u{2026}").size(11))
@@ -208,9 +226,10 @@ fn header<'a>(h: &SessionHeader, chip: Element<'a, Message>) -> Element<'a, Mess
         )
         .clip(true)
         .width(Length::Fill),
-        text(h.status.clone()).size(11).color(status_color),
+        text(h.status.clone()).size(11).color(status_color).wrapping(iced::widget::text::Wrapping::None),
         pick_button(),
         chip,
+        close_button(),
     ]
     .spacing(8)
     .align_y(Alignment::Center)

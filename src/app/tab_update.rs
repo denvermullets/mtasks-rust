@@ -105,6 +105,11 @@ impl App {
                 }
             }
             TabMessage::Close(index) => return self.close_tab(index, false),
+            // With keyboard focus in the Claude panel, Cmd+W closes only the
+            // panel (never its session, a Terminal or the Tab).
+            TabMessage::CloseActive if self.terminals.claude_has_focus() => {
+                return self.update(Message::Terminal(crate::terminal::TerminalMessage::CloseClaudePanel));
+            }
             TabMessage::CloseActive => {
                 self.ensure_tab_set();
                 if let Some(index) = self.tab_set.as_ref().map(|s| s.active_index()) {

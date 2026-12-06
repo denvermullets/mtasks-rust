@@ -142,6 +142,9 @@ pub enum TerminalMessage {
     ShowClaudePanel,
     /// Focus the pane at this position.
     FocusPane(usize),
+    /// A click inside the Claude panel: keyboard focus is the panel's, so
+    /// Cmd+W closes it (`TerminalState::claude_has_focus`).
+    FocusClaudePanel,
     /// The Claude panel's x: close only the panel. The Claude session is not
     /// touched and nothing is asked.
     CloseClaudePanel,
@@ -360,6 +363,9 @@ pub struct TerminalState {
     /// Docked right: the panel body's laid-out size, once measured.
     body: Option<Size>,
     focused: bool,
+    /// The last click landed in the Claude panel (not persisted). Cleared by
+    /// a click in a Terminal pane or outside the panel.
+    claude_focused: bool,
     window: Size,
     cell: Option<(f32, f32)>,
     font: TermFont,
@@ -442,6 +448,7 @@ impl TerminalState {
             properties_open: false,
             body: None,
             focused: false,
+            claude_focused: false,
             window: Size::new(1100.0, 700.0),
             cell: None,
             font: TermFont::default(),
@@ -612,13 +619,17 @@ impl TerminalState {
                 match panel::toggle(scope.is_some(), self.panel.visible, has, self.focused) {
                     Toggle::Ignore => {}
                     Toggle::Show { create } => {
+                        self.claude_focused = false;
                         self.panel.visible = true;
                         self.focused = true;
                         if let (true, Some(scope)) = (create, scope) {
                             self.create(scope, self.panel.focused_pane);
                         }
                     }
-                    Toggle::SetFocus(f) => self.focused = f,
+                    Toggle::SetFocus(f) => {
+                        self.focused = f;
+                        self.claude_focused = false;
+                    }
                 }
             }
             TerminalMessage::Hover(slot, link) => {
@@ -640,6 +651,7 @@ impl TerminalState {
             }
             TerminalMessage::Mouse(slot, m) => {
                 if matches!(m.action, MouseAction::Press(_)) {
+                    self.claude_focused = false;
                     self.focus_slot(slot);
                     self.focused = true;
                 }
@@ -648,6 +660,7 @@ impl TerminalState {
                 }
             }
             TerminalMessage::Focus(slot) => {
+                self.claude_focused = false;
                 self.focus_slot(slot);
                 self.focused = true;
             }
@@ -656,13 +669,17 @@ impl TerminalState {
                     return self.update(TerminalMessage::ToggleFocus, scope);
                 }
             }
-            TerminalMessage::FocusApp => self.focused = false,
+            TerminalMessage::FocusApp => {
+                self.focused = false;
+                self.claude_focused = false;
+            }
             TerminalMessage::Moved(x, y) => self.pointer = Some((x, y)),
             TerminalMessage::PressedAt => {
                 // Unknown until the pointer moves after focus was taken.
                 let leaves = self.pointer.is_some_and(|(x, y)| self.press_leaves(x, y));
                 if leaves {
                     self.focused = false;
+                    self.claude_focused = false;
                 }
             }
             TerminalMessage::DragStart => {
@@ -884,8 +901,17 @@ impl TerminalState {
                 self.panel.claude.open();
                 self.panel.visible = true;
                 self.focused = true;
+                self.claude_focused = false;
+            }
+            TerminalMessage::FocusClaudePanel => {
+                if self.claude_visible() {
+                    // The keyboard leaves the shell; Cmd+W reaches the app.
+                    self.focused = false;
+                    self.claude_focused = true;
+                }
             }
             TerminalMessage::CloseClaudePanel => {
+                self.claude_focused = false;
                 self.panel.claude.close();
                 self.claude_picker = false;
             }
@@ -910,6 +936,7 @@ impl TerminalState {
                 self.panel.claude.follow();
             }
             TerminalMessage::FocusPane(slot) => {
+                self.claude_focused = false;
                 self.renaming = None;
                 self.panel.focus(slot);
                 self.focused = true;
@@ -1073,6 +1100,9 @@ impl TerminalState {
         if scope.is_none() || !self.panel.visible {
             self.focused = false;
         }
+        if scope.is_none() || !self.claude_visible() {
+            self.claude_focused = false;
+        }
         let on_screen = scope.is_some() && self.panel.visible;
         self.on_screen = on_screen;
         if let Some(s) = scope {
@@ -1195,6 +1225,16 @@ impl TerminalState {
             }
         }
         self.sent_size.clear();
+    }
+
+    /// Keyboard focus is in the Claude panel (the last click was inside it and
+    /// it is on screen): Cmd+W closes the panel, not a Terminal or the Tab.
+    pub fn claude_has_focus(&self) -> bool {
+        self.claude_focused && !self.focused && self.claude_visible()
+    }
+
+    fn claude_visible(&self) -> bool {
+        self.panel.visible && self.panel.claude.open
     }
 
     /// Whether key presses go to the Terminal instead of the app's shortcuts.
@@ -1582,8 +1622,10 @@ impl TerminalState {
                     .map(|_| Message::Terminal(TerminalMessage::GitTick)),
             );
         }
-        if self.takes_keys(modal_open) {
+        if self.takes_keys(modal_open) || self.claude_has_focus() {
             // Needs the cursor position, which a press event doesn't carry.
+            // Also runs while the Claude panel has focus, so a click outside
+            // it clears that.
             subs.push(event::listen_with(|e, _status, _id| match e {
                 iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
                     Some(Message::Terminal(TerminalMessage::Moved(position.x, position.y)))
@@ -1593,6 +1635,8 @@ impl TerminalState {
                 }
                 _ => None,
             }));
+        }
+        if self.takes_keys(modal_open) {
             subs.push(event::listen_with(|e, _status, _id| match e {
                 iced::Event::Keyboard(keyboard::Event::KeyPressed {
                     physical_key,
@@ -3025,6 +3069,37 @@ mod tests {
         let stored = t.stored_panel();
         let reloaded = PanelState::from_stored(&stored, |_| None);
         assert!(reloaded.claude.open);
+    }
+
+    #[test]
+    fn a_click_in_the_claude_panel_focuses_it_and_a_terminal_click_clears_it() {
+        let mut t = single_k1();
+        let _ = t.update(TerminalMessage::FocusClaudePanel, Some(&a()));
+        assert!(!t.claude_has_focus(), "a closed panel takes no focus");
+        let _ = t.update(TerminalMessage::ShowClaudePanel, Some(&a()));
+        assert!(!t.claude_has_focus(), "opening it does not focus it");
+        let _ = t.update(TerminalMessage::FocusClaudePanel, Some(&a()));
+        assert!(t.claude_has_focus());
+        assert!(!t.takes_keys(false), "the shell no longer gets the keys");
+        let _ = t.update(TerminalMessage::FocusPane(0), Some(&a()));
+        assert!(!t.claude_has_focus());
+    }
+
+    #[test]
+    fn claude_focus_ends_on_app_focus_close_and_hide() {
+        let mut t = single_k1();
+        let _ = t.update(TerminalMessage::ShowClaudePanel, Some(&a()));
+        for end in [TerminalMessage::FocusApp, TerminalMessage::CloseClaudePanel, TerminalMessage::Focus(0)] {
+            let _ = t.update(TerminalMessage::ShowClaudePanel, Some(&a()));
+            let _ = t.update(TerminalMessage::FocusClaudePanel, Some(&a()));
+            assert!(t.claude_has_focus());
+            let _ = t.update(end, Some(&a()));
+            assert!(!t.claude_has_focus());
+        }
+        let _ = t.update(TerminalMessage::ShowClaudePanel, Some(&a()));
+        let _ = t.update(TerminalMessage::FocusClaudePanel, Some(&a()));
+        t.sync(None);
+        assert!(!t.claude_has_focus(), "no scope, no focus");
     }
 
     #[test]
