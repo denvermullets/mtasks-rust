@@ -15,7 +15,7 @@ pub mod fmt;
 mod ui;
 
 use chrono::Utc;
-use iced::widget::{column, container, row, text_input};
+use iced::widget::{column, container, row};
 use iced::{Alignment, Element, Length, Task};
 
 use crate::app::Message;

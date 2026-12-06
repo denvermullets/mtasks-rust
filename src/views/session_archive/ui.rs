@@ -76,14 +76,6 @@ pub fn mono<'a>(s: impl Into<String>, c: Color) -> Element<'a, Message> {
     text(s.into()).size(11).font(crate::fonts::code()).color(c).wrapping(iced::widget::text::Wrapping::None).into()
 }
 
-pub fn card_style(_theme: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(t::bg_card())),
-        border: Border { radius: 6.0.into(), ..Default::default() },
-        ..Default::default()
-    }
-}
-
 /// Style for something pickable (a bar, a calendar cell): a ring while
 /// picked, a lighter one on hover. Draws no fill, so the content shows.
 pub fn pick_style(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {

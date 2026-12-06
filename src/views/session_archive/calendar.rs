@@ -3,9 +3,9 @@
 
 use std::collections::HashMap;
 
-use chrono::{Datelike, Duration, NaiveDate};
+use chrono::{Duration, NaiveDate};
 use iced::widget::{button, column, container, row, Column, Space};
-use iced::{Alignment, Background, Border, Color, Element, Length, Theme};
+use iced::{Alignment, Background, Border, Color, Element, Theme};
 
 use crate::app::Message;
 use crate::db::claude_archive_queries::{monday_of, Period, Series};
@@ -117,6 +117,7 @@ fn cell<'a>(c: Color, day: NaiveDate, on: bool) -> Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Datelike;
     use crate::db::claude_archive_queries::{ChartBucket, Usage};
 
     fn day(s: &str) -> NaiveDate {
