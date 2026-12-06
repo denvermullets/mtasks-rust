@@ -144,6 +144,12 @@ pub enum TerminalMessage {
     /// A Claude pane's x: close only that pane. The Claude session is not
     /// touched and nothing is asked.
     CloseClaudePane(usize),
+    /// The Following/Pinned chip on a following pane: pin the pane at this
+    /// position to this session (also what the pin picker sends).
+    PinClaudePane(usize, String),
+    /// The chip on a pinned pane: follow again. Refused when the Tab
+    /// already has a following pane.
+    FollowClaudePane(usize),
     /// The strip menu's "Unsplit": back to one pane showing the focused
     /// Terminal. The others stay open in the strip.
     Unsplit,
@@ -875,6 +881,17 @@ impl TerminalState {
             }
             TerminalMessage::CloseClaudePane(slot) => {
                 self.close_claude_pane(slot);
+            }
+            TerminalMessage::PinClaudePane(slot, session_id) => {
+                self.panel.pin_claude(slot, &session_id);
+            }
+            TerminalMessage::FollowClaudePane(slot) => {
+                if !self.panel.follow_claude(slot) {
+                    let note = "This tab already has a following Claude pane".to_string();
+                    if !self.notices.contains(&note) {
+                        self.notices.push(note);
+                    }
+                }
             }
             TerminalMessage::FocusPane(slot) => {
                 self.renaming = None;
