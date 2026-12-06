@@ -3,13 +3,14 @@
 //! paths, +/- counts and exit status. `RowBuilder` is incremental: feed it new lines and it
 //! reports only the rows that are new (or that an earlier row's result completed).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use super::meta::real_prompt_text;
 use super::reader::{str_at, timestamp_of};
+use super::subagent::Subagent;
 
 const PROMPT_MAX: usize = 300;
 const DETAIL_MAX: usize = 120;
@@ -24,8 +25,32 @@ pub enum Step {
     Edit { path: Option<String>, added: u32, removed: u32 },
     /// `exit` is `None` until the tool_result arrives.
     Bash { command: Option<String>, exit: Option<i32> },
+    /// A Subagent started through the `Agent` tool.
+    Subagent(SubagentStep),
     /// Any tool this reader doesn't know: a generic row, never an error.
     Other { name: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubagentStatus {
+    Running,
+    Finished,
+}
+
+/// The row for a Subagent, at the point its `Agent` tool_use appears in the parent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubagentStep {
+    /// The parent's `Agent` tool_use id; equals the Subagent's `meta.toolUseId`.
+    pub tool_use_id: String,
+    /// Set once the Subagent's files are linked; open its Transcript with this.
+    pub agent_id: Option<String>,
+    pub description: Option<String>,
+    pub model: Option<String>,
+    pub status: SubagentStatus,
+    /// Only once finished and known from the Subagent's own timestamps.
+    pub duration_ms: Option<u64>,
+    /// Only once finished and linked: all tokens the Subagent used.
+    pub tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -109,6 +134,10 @@ pub struct RowBuilder {
     /// tool_use id -> row seq, for attaching results.
     by_tool_use: HashMap<String, usize>,
     open_prompt: Option<usize>,
+    /// Subagents linked by `toolUseId`, kept so a row created later can pick them up.
+    linked: HashMap<String, Subagent>,
+    /// `Agent` tool_use ids whose (non-async) tool_result has arrived.
+    result_done: HashSet<String>,
 }
 
 impl RowBuilder {
@@ -187,9 +216,25 @@ impl RowBuilder {
                 continue;
             };
             let seq = *seq;
-            if let Row::Step { step: Step::Bash { exit, .. }, .. } = &mut self.rows[seq] {
-                *exit = Some(bash_exit(b));
-                updated.push(seq);
+            match &mut self.rows[seq] {
+                Row::Step { step: Step::Bash { exit, .. }, .. } => {
+                    *exit = Some(bash_exit(b));
+                    updated.push(seq);
+                }
+                Row::Step { step: Step::Subagent(s), .. } => {
+                    let is_async = line.get("toolUseResult").is_some_and(|t| {
+                        t.get("isAsync").and_then(Value::as_bool) == Some(true)
+                            || t.get("status").and_then(Value::as_str) == Some("async_launched")
+                    });
+                    if !is_async {
+                        let id = s.tool_use_id.clone();
+                        self.result_done.insert(id.clone());
+                        if self.refresh_subagent(&id) {
+                            updated.push(seq);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -208,9 +253,44 @@ impl RowBuilder {
             let id = b.get("id").and_then(Value::as_str).map(str::to_owned);
             let seq = self.push(|seq| Row::Step { seq, time, step }, delta);
             if let Some(id) = id {
-                self.by_tool_use.insert(id, seq);
+                self.by_tool_use.insert(id.clone(), seq);
+                // Pick up Subagent files linked before this row existed.
+                self.refresh_subagent(&id);
             }
         }
+    }
+
+    /// Link a Subagent (its `meta.toolUseId` decides which row) or refresh it with new
+    /// totals. Returns the row if it changed. A Subagent whose `Agent` tool_use hasn't been
+    /// seen yet is kept and applied when the row appears.
+    pub fn link_subagent(&mut self, sub: &Subagent) -> Option<Row> {
+        let id = sub.meta.tool_use_id.clone()?;
+        self.linked.insert(id.clone(), sub.clone());
+        let seq = *self.by_tool_use.get(&id)?;
+        self.refresh_subagent(&id).then(|| self.rows[seq].clone())
+    }
+
+    /// Recompute a Subagent row from the linked files and the tool_result. True if changed.
+    fn refresh_subagent(&mut self, tool_use_id: &str) -> bool {
+        let Some(&seq) = self.by_tool_use.get(tool_use_id) else { return false };
+        let linked = self.linked.get(tool_use_id);
+        let done = self.result_done.contains(tool_use_id);
+        let Row::Step { step: Step::Subagent(s), .. } = &mut self.rows[seq] else { return false };
+        let before = s.clone();
+        if let Some(sub) = linked {
+            s.agent_id = Some(sub.agent_id.clone());
+            if let Some(d) = &sub.meta.description {
+                s.description = Some(d.clone());
+            }
+            if let Some(m) = sub.model() {
+                s.model = Some(m.to_owned());
+            }
+        }
+        let finished = done || linked.is_some_and(|l| l.meta.finished);
+        s.status = if finished { SubagentStatus::Finished } else { SubagentStatus::Running };
+        s.duration_ms = if finished { linked.and_then(Subagent::duration_ms) } else { None };
+        s.tokens = if finished { linked.map(|l| l.totals.total_tokens()) } else { None };
+        *s != before
     }
 }
 
@@ -250,6 +330,15 @@ fn tool_step(block: &Value) -> Step {
             command: str_at(input, "command").map(|c| truncate(c.lines().next().unwrap_or(""), DETAIL_MAX)),
             exit: None,
         },
+        "Agent" | "Task" => Step::Subagent(SubagentStep {
+            tool_use_id: str_at(block, "id").unwrap_or_default(),
+            agent_id: None,
+            description: s("description"),
+            model: s("model"),
+            status: SubagentStatus::Running,
+            duration_ms: None,
+            tokens: None,
+        }),
         other => Step::Other { name: other.to_owned() },
     }
 }
@@ -378,6 +467,92 @@ mod tests {
         assert_eq!(b.rows().len(), 9);
         // An empty feed changes nothing.
         assert_eq!(b.feed(&[]), Delta::default());
+    }
+
+    const AGENT_CALL: &str = concat!(
+        r#"{"type":"user","timestamp":"2026-12-01T10:00:00Z","message":{"content":"go"}}"#, "\n",
+        r#"{"type":"assistant","timestamp":"2026-12-01T10:00:01Z","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_A","name":"Read","input":{"file_path":"/x"}}]}}"#, "\n",
+        r#"{"type":"assistant","timestamp":"2026-12-01T10:00:02Z","message":{"id":"m2","content":[{"type":"tool_use","id":"toolu_B","name":"Agent","input":{"description":"survey the code","prompt":"..."}}]}}"#, "\n",
+        r#"{"type":"user","timestamp":"2026-12-01T10:00:03Z","toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"A1"},"message":{"content":[{"type":"tool_result","tool_use_id":"toolu_B","content":"launched"}]}}"#, "\n",
+        r#"{"type":"assistant","timestamp":"2026-12-01T10:00:04Z","message":{"id":"m3","content":[{"type":"tool_use","id":"toolu_C","name":"Bash","input":{"command":"ls"}}]}}"#, "\n",
+    );
+
+    fn subagent(finished: bool) -> Subagent {
+        use super::super::subagent::{parse_meta, SessionTally};
+        let json = format!(
+            r#"{{"agentType":"Explore","description":"survey (meta)","model":"claude-sonnet-5-5","toolUseId":"toolu_B","finished":{finished}}}"#
+        );
+        let side = |id: &str, ts: &str| {
+            super::super::reader::fixtures::assistant(id, ts, 100, 20, 0, 0)
+                .replacen(r#"{"type":"assistant","#, r#"{"isSidechain":true,"agentId":"A1","type":"assistant","#, 1)
+        };
+        let text = format!("{}\n{}\n", side("s1", "2026-12-01T10:00:10Z"), side("s2", "2026-12-01T10:01:10Z"));
+        let mut t = SessionTally::default();
+        t.set_meta("A1", parse_meta(&json));
+        t.ingest(&TranscriptReader::new().feed(text.as_bytes()));
+        t.subagents.remove("A1").unwrap()
+    }
+
+    #[test]
+    fn subagent_row_sits_at_the_agent_tool_use_and_links_by_tool_use_id() {
+        let mut b = RowBuilder::new();
+        let d = b.feed(&TranscriptReader::new().feed(AGENT_CALL.as_bytes()).lines);
+        let steps: Vec<&Step> = d.appended.iter().filter(|r| matches!(r, Row::Step { .. })).map(step).collect();
+        assert!(matches!(steps[0], Step::Read { .. }));
+        assert!(matches!(steps[2], Step::Bash { .. }));
+        let Step::Subagent(s) = steps[1] else { panic!("{:?}", steps[1]) };
+        assert_eq!((s.description.as_deref(), s.agent_id.as_ref()), (Some("survey the code"), None));
+        assert_eq!(s.status, SubagentStatus::Running);
+
+        // Link the right Subagent (and not one for another tool_use).
+        let mut other = subagent(false);
+        other.meta.tool_use_id = Some("toolu_ZZZ".into());
+        assert_eq!(b.link_subagent(&other), None);
+        let row = b.link_subagent(&subagent(false)).expect("row changed");
+        assert_eq!(row.seq(), 2);
+        let Step::Subagent(s) = step(&row) else { panic!() };
+        assert_eq!(s.agent_id.as_deref(), Some("A1"));
+        assert_eq!(s.description.as_deref(), Some("survey (meta)"));
+        assert_eq!(s.model.as_deref(), Some("claude-sonnet-5-5"));
+        assert_eq!((s.status, s.duration_ms, s.tokens), (SubagentStatus::Running, None, None));
+    }
+
+    #[test]
+    fn subagent_row_finishes_from_meta_or_foreground_tool_result() {
+        let mut b = RowBuilder::new();
+        b.feed(&TranscriptReader::new().feed(AGENT_CALL.as_bytes()).lines);
+        b.link_subagent(&subagent(false));
+        let row = b.link_subagent(&subagent(true)).expect("finished");
+        let Step::Subagent(s) = step(&row) else { panic!() };
+        assert_eq!(s.status, SubagentStatus::Finished);
+        assert_eq!(s.duration_ms, Some(60_000));
+        assert_eq!(s.tokens, Some(240));
+        assert_eq!(b.link_subagent(&subagent(true)), None, "unchanged");
+
+        // A foreground Agent call finishes when its (non-async) tool_result arrives.
+        let mut b = RowBuilder::new();
+        let mut r = TranscriptReader::new();
+        b.feed(&r.feed(AGENT_CALL.as_bytes()).lines);
+        let d = b.feed(&r.feed(concat!(
+            r#"{"type":"user","toolUseResult":{"status":"completed"},"message":{"content":[{"type":"tool_result","tool_use_id":"toolu_B","content":"done"}]}}"#, "\n"
+        ).as_bytes()).lines);
+        let Step::Subagent(s) = step(&d.updated[0]) else { panic!() };
+        assert_eq!(s.status, SubagentStatus::Finished);
+        assert_eq!(s.tokens, None);
+    }
+
+    #[test]
+    fn agent_tool_use_without_files_still_yields_a_row() {
+        let (b, d) = build(AGENT_CALL);
+        assert_eq!(d.appended.len(), 4);
+        assert!(matches!(step(&b.rows()[2]), Step::Subagent(s) if s.agent_id.is_none()));
+        // Files that show up before the row exists are applied when it does.
+        let mut b = RowBuilder::new();
+        assert_eq!(b.link_subagent(&subagent(true)), None);
+        let d = b.feed(&TranscriptReader::new().feed(AGENT_CALL.as_bytes()).lines);
+        let Step::Subagent(s) = step(&d.appended[2]) else { panic!() };
+        assert_eq!(s.agent_id.as_deref(), Some("A1"));
+        assert_eq!(s.status, SubagentStatus::Finished);
     }
 
     #[test]
