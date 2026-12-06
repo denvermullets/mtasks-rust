@@ -1494,6 +1494,10 @@ fn tree_view<'a>(
 ) -> Element<'a, Message> {
     let PaneNode::Split { axis, children } = node else {
         return match slots.next() {
+            // PROTOTYPE (JRST-666): later panes show the Session archive.
+            Some(pv) if crate::views::session_archive_prototype::takes_slot(pv.slot) => {
+                crate::views::session_archive_prototype::view(pv.slot)
+            }
             Some(pv) => container(pane_body(pv)).width(Length::Fill).height(Length::Fill).into(),
             None => iced::widget::Space::new().into(),
         };

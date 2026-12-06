@@ -1,5 +1,7 @@
 pub mod attachments;
 pub mod board;
+/// PROTOTYPE (JRST-666), throwaway.
+pub mod session_archive_prototype;
 pub mod card_layout;
 pub mod body;
 pub mod command_palette;
