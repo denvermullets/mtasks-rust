@@ -4,6 +4,8 @@
 //! standard speed), seeded from JRST-660 and updated per Release. There is
 //! no runtime fetch and no manifest field.
 
+pub mod cost;
+
 /// Rates in USD per MTok.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rates {
