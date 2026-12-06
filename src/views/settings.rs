@@ -21,15 +21,17 @@ pub enum SettingsSection {
     Terminal,
     Notifications,
     Connection,
+    Usage,
     Updates,
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 5] = [
+    pub const ALL: [SettingsSection; 6] = [
         SettingsSection::Appearance,
         SettingsSection::Terminal,
         SettingsSection::Notifications,
         SettingsSection::Connection,
+        SettingsSection::Usage,
         SettingsSection::Updates,
     ];
 
@@ -39,6 +41,7 @@ impl SettingsSection {
             SettingsSection::Terminal => "Terminal",
             SettingsSection::Notifications => "Notifications",
             SettingsSection::Connection => "Connection",
+            SettingsSection::Usage => "Usage",
             SettingsSection::Updates => "Updates",
         }
     }
@@ -52,6 +55,7 @@ impl SettingsSection {
             SettingsSection::Connection => {
                 "The JAIT server this app syncs with. Save to apply a new URL or token."
             }
+            SettingsSection::Usage => "Show your Claude plan Usage, taken from Claude Code's status line.",
             SettingsSection::Updates => "This install's version and how it updates.",
         }
     }
@@ -77,6 +81,10 @@ pub struct SettingsFormState {
     pub testing: bool,
     /// Explains why Check for updates did nothing (dev builds).
     pub update_note: Option<String>,
+    /// Whether the Usage script is installed in Claude's settings.
+    pub usage_set_up: bool,
+    /// The last Set up / Remove outcome, shown under the Usage rows.
+    pub usage_status: Option<String>,
 }
 
 impl SettingsFormState {
@@ -96,6 +104,8 @@ impl SettingsFormState {
             status: None,
             testing: false,
             update_note: None,
+            usage_set_up: false,
+            usage_status: None,
         }
     }
 }
@@ -115,6 +125,7 @@ pub fn view<'a>(
         SettingsSection::Terminal => terminal_rows(form),
         SettingsSection::Notifications => notification_rows(form),
         SettingsSection::Connection => connection_rows(form),
+        SettingsSection::Usage => usage_rows(form),
         SettingsSection::Updates => updates_rows(updates, form.update_note.as_deref(), ctx),
     };
     let page = row![]
@@ -411,6 +422,32 @@ fn terminal_rows<'a>(form: &'a SettingsFormState) -> Vec<Element<'a, Message>> {
             None,
             picker(fonts::TERMINAL_SIZES.to_vec(), form.terminal_size, Message::SettingsTerminalSizeChanged),
         ),
+    ]
+}
+
+/// Settings → Usage: whether the Usage script is installed, and the action.
+/// The only places JAIT edits Claude's own settings are this section's
+/// Set up and Remove.
+fn usage_rows<'a>(form: &'a SettingsFormState) -> Vec<Element<'a, Message>> {
+    let state = if form.usage_set_up { "Set up" } else { "Not set up" };
+    let mut action = row![]
+        .spacing(space::S3)
+        .align_y(Alignment::Center)
+        .push(container(status_text_el(form.usage_status.as_deref())).width(Length::Fill));
+    if !form.usage_set_up {
+        action = action.push(secondary_button("Set up Usage".into(), Some(Message::SettingsUsageSetUp)));
+    }
+    vec![
+        value_row("Usage", state.into()),
+        text(
+            "Set up Usage backs up ~/.claude/settings.json, then sets a small script as Claude Code's \
+             status line. It keeps your plan's 5h and weekly numbers and passes everything on to the \
+             status line you had before.",
+        )
+        .size(type_scale::XS)
+        .color(t::text_muted())
+        .into(),
+        action.into(),
     ]
 }
 

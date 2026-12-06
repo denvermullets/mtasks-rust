@@ -8,6 +8,10 @@
 //! Nothing here reads Claude Code's login token, the Keychain or any `*.key`
 //! file, calls Anthropic, or runs `claude`.
 
+// The watcher and the Usage bar (other tickets) are the readers; until they
+// land, the reading side is only exercised by tests.
+#![allow(dead_code)]
+
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};

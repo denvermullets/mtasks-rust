@@ -576,6 +576,8 @@ pub enum Message {
     TestConnection,
     TestConnectionResult(Result<usize, String>),
     SaveSettings,
+    /// Settings → Usage: back up Claude's settings and install the Usage script.
+    SettingsUsageSetUp,
 
     // Updates (project 320)
     /// "Check for updates" (Settings button; the palette entry reuses it): a
@@ -1565,6 +1567,26 @@ impl App {
                     })
             })
             .collect()
+    }
+
+    /// Claude Code's global settings file. Only Settings → Usage's Set up and
+    /// Remove ever write it.
+    fn claude_settings_path() -> Option<std::path::PathBuf> {
+        dirs::home_dir().map(|h| h.join(".claude").join("settings.json"))
+    }
+
+    /// The app's data folder (where the Usage script and Usage file live).
+    fn app_data_dir() -> std::path::PathBuf {
+        connection::db_path().parent().map(|p| p.to_path_buf()).unwrap_or_default()
+    }
+
+    /// Re-read whether the Usage script is installed, for the Settings page.
+    fn refresh_usage_state(&mut self) {
+        let set_up = Self::claude_settings_path()
+            .is_some_and(|p| crate::claude::usage::is_set_up(&p, &Self::app_data_dir()));
+        if let Some(f) = self.settings_form.as_mut() {
+            f.usage_set_up = set_up;
+        }
     }
 
     fn db(&self) -> rusqlite::Connection {
@@ -7908,7 +7930,25 @@ impl App {
                 if let Some(ref mut form) = self.settings_form {
                     form.section = section;
                 }
+                if section == settings::SettingsSection::Usage {
+                    self.refresh_usage_state();
+                }
             }
+
+            Message::SettingsUsageSetUp => {
+                let outcome = match Self::claude_settings_path() {
+                    Some(p) => crate::claude::usage::set_up(&p, &Self::app_data_dir()),
+                    None => Err("Couldn't find your home folder".to_string()),
+                };
+                self.refresh_usage_state();
+                if let Some(f) = self.settings_form.as_mut() {
+                    f.usage_status = Some(match outcome {
+                        Ok(()) => "Usage is set up. It appears after Claude's next reply.".to_string(),
+                        Err(e) => format!("Failed: {e}"),
+                    });
+                }
+            }
+
 
             Message::OpenWhatsNew => self.modal = Modal::WhatsNew,
 
