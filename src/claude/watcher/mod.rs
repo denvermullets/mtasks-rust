@@ -131,7 +131,39 @@ pub enum Command {
     /// tab or focus changes. A changed attribution is reported by the very
     /// next `tick`.
     SetTerminals(Vec<TerminalFg>),
+    /// Write the Session archive's pending buckets now (Clean quit). The
+    /// watcher marks the `FlushAck` when they are written.
+    FlushNow(FlushAck),
 }
+
+/// Lets the app wait, briefly, for a `FlushNow` to finish before it exits.
+#[derive(Debug, Clone)]
+pub struct FlushAck(Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
+
+impl FlushAck {
+    pub fn new() -> Self {
+        FlushAck(Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())))
+    }
+
+    fn done(&self) {
+        *self.0 .0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.0 .1.notify_all();
+    }
+
+    /// Blocks until the flush is done or `timeout` passes. True when done.
+    pub fn wait(&self, timeout: Duration) -> bool {
+        let guard = self.0 .0.lock().unwrap_or_else(|e| e.into_inner());
+        let (guard, _) = self.0 .1.wait_timeout_while(guard, timeout, |done| !*done).unwrap_or_else(|e| e.into_inner());
+        *guard
+    }
+}
+
+impl PartialEq for FlushAck {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for FlushAck {}
 
 pub struct Watcher {
     config: WatcherConfig,
@@ -186,6 +218,13 @@ impl Watcher {
                     // Reported by the next tick, not 2-60 seconds from now.
                     self.next_due = now;
                 }
+                return;
+            }
+            Command::FlushNow(ack) => {
+                if let Some(archive) = &mut self.archive {
+                    archive.flush_now();
+                }
+                ack.done();
                 return;
             }
             Command::SetWindowFocus(focused) => self.screen.window_focused = focused,
@@ -248,6 +287,11 @@ impl Watcher {
         self.live = now;
         if let Some(archive) = &mut self.archive {
             archive.set_live(&self.live.values().cloned().collect::<Vec<_>>(), self.last_scan);
+            for change in &changes {
+                if let SessionChange::Ended(ended) = change {
+                    archive.session_ended(ended);
+                }
+            }
         }
         let ids: std::collections::HashSet<_> = self.live.values().map(|s| &s.session_id).collect();
         self.transcripts.retain(|id, _| ids.contains(id));

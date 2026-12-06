@@ -1409,6 +1409,8 @@ pub struct App {
     claude_live: Vec<crate::claude::watcher::LiveSession>,
     /// The account's Usage as the watcher last read it.
     claude_usage: crate::claude::watcher::UsageState,
+    /// Set at Clean quit: the watcher marks it when the Session archive is written.
+    claude_flush_ack: Option<crate::claude::watcher::FlushAck>,
     /// Where the app runs from; `Disabled` in dev builds (no `.app`).
     install: crate::updater::install::InstallContext,
     /// The updater's I/O. Tasks hold a clone of the Arc.
@@ -4574,6 +4576,7 @@ impl App {
             claude_watcher: None,
             claude_live: Vec::new(),
             claude_usage: crate::claude::watcher::UsageState::NotSetUp,
+            claude_flush_ack: None,
             install,
             update_edge: std::sync::Arc::new(crate::updater::edge::HttpEdge::from_env()),
             restart_exiting: false,
@@ -4660,6 +4663,12 @@ impl App {
     /// drops an in-flight download. Keep it quick; the Terminal wait that
     /// follows can take up to `QUIT_WAIT`.
     fn on_quit_confirmed(&mut self) -> Task<Message> {
+        // Write the Session archive's pending buckets; `QuitReady` waits for it.
+        if self.claude_watcher.is_some() && self.claude_flush_ack.is_none() {
+            let ack = crate::claude::watcher::FlushAck::new();
+            self.claude_send(crate::claude::watcher::Command::FlushNow(ack.clone()));
+            self.claude_flush_ack = Some(ack);
+        }
         self.install_on_quit()
     }
 
@@ -8661,6 +8670,10 @@ impl App {
             Message::QuitRequested => return self.quit(),
             Message::QuitConfirmed => return self.quit_with(true),
             Message::QuitReady => {
+                if let Some(ack) = self.claude_flush_ack.take() {
+                    // A flush is one short transaction; never hold the quit longer than this.
+                    ack.wait(std::time::Duration::from_secs(3));
+                }
                 // Lets a pending system terminate go ahead (a no-op for the close button).
                 crate::quit::reply_to_terminate(true);
                 return iced::exit();

@@ -4,17 +4,17 @@ use std::time::Duration;
 use super::fixture::*;
 use crate::db::claude_archive as db;
 
-const T0: &str = "2026-12-01T10:00:00Z";
-const T1: &str = "2026-12-01T10:30:00Z";
-const T2: &str = "2026-12-01T11:05:00Z";
+pub(super) const T0: &str = "2026-12-01T10:00:00Z";
+pub(super) const T1: &str = "2026-12-01T10:30:00Z";
+pub(super) const T2: &str = "2026-12-01T11:05:00Z";
 
-fn secs(n: u64) -> Duration {
+pub(super) fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
 /// A session with duplicate content-block lines, an hour change, a title, a
 /// first prompt and one Subagent with a sidecar.
-fn fixture_session(env: &Env, id: &str) {
+pub(super) fn fixture_session(env: &Env, id: &str) {
     let main = env.main_path(id);
     append(
         &main,

@@ -18,6 +18,8 @@ pub(crate) mod fixture;
 mod source;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_end;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -30,7 +32,7 @@ use serde_json::Value;
 
 use crate::claude::transcript::meta::SessionMeta;
 use crate::claude::transcript::reader::{complete_len, timestamp_of, TranscriptReader};
-use crate::claude::transcript::subagent::{meta_path_for, read_meta_file};
+use crate::claude::transcript::subagent::read_meta_file;
 use crate::claude::watcher::LiveSession;
 use crate::db::claude_archive::{self as db, ClaudeSession, ClaudeSubagent, Flush, ImportCursor, TokenBucket};
 use crate::db::TS_FORMAT;
@@ -79,6 +81,10 @@ struct Thread {
     started: Option<String>,
     /// Compactions already stored for bytes this run will not re-read.
     compaction_base: i64,
+    /// A Subagent's `meta.json` sidecar.
+    sidecar: Option<PathBuf>,
+    /// The model a Subagent's own records show (used when its sidecar has none).
+    observed_model: Option<String>,
 }
 
 /// What has been read since the last flush.
@@ -301,6 +307,8 @@ impl Importer {
                     last_ts: None,
                     started,
                     compaction_base: base,
+                    sidecar: src.sidecar(),
+                    observed_model: None,
                 },
             );
         }
@@ -341,7 +349,6 @@ impl Importer {
             self.seed(&src, path, start);
         }
         let need_prompt = src.agent_id.is_none() && start < PROMPT_SEARCH;
-        let sub_meta = src.sidecar().map(|p| read_meta_file(&p)).unwrap_or_default();
         let thread = self.thread(&src);
         let keep_all = need_prompt && thread.meta.first_prompt.is_none();
         let filtered = filter_lines(&buf[..consumed], keep_all);
@@ -380,43 +387,10 @@ impl Importer {
             b.requests += 1;
         }
 
-        // The session / Subagent row as it stands now.
-        let ts = |t: DateTime<Utc>| t.format(TS_FORMAT).to_string();
-        let started = thread.started.clone().or(thread.first_ts.map(ts));
-        thread.started = started.clone();
-        match &src.agent_id {
-            None => {
-                let m = &thread.meta;
-                pending.sessions.insert(
-                    src.session_id.clone(),
-                    ClaudeSession {
-                        session_id: src.session_id.clone(),
-                        cwd: m.cwd.clone(),
-                        git_branch: m.git_branch.clone(),
-                        title: m.title.clone(),
-                        first_prompt: m.first_prompt.clone(),
-                        started_at: started,
-                        ended_at: if ended { thread.last_ts.map(ts) } else { None },
-                        version: m.version.clone(),
-                        compaction_count: thread.compaction_base + m.compaction_count() as i64,
-                    },
-                );
-            }
-            Some(agent) => {
-                pending.subagents.insert(
-                    (src.session_id.clone(), agent.clone()),
-                    ClaudeSubagent {
-                        session_id: src.session_id.clone(),
-                        agent_id: agent.clone(),
-                        agent_type: sub_meta.agent_type.clone(),
-                        description: sub_meta.description.clone(),
-                        model: sub_meta.model.clone().or(observed_model),
-                        started_at: started,
-                        ended_at: if ended || sub_meta.finished { thread.last_ts.map(ts) } else { None },
-                    },
-                );
-            }
+        if thread.observed_model.is_none() {
+            thread.observed_model = observed_model;
         }
+        self.write_rows(&src.thread(), ended, pending);
 
         // The cursor, saved with the buckets.
         let hash = if start == 0 || state.size < HASH_BYTES {
@@ -439,6 +413,79 @@ impl Importer {
         );
         self.files.insert(path.to_path_buf(), new_state);
         if read_to < len { Step::More } else { Step::Done }
+    }
+
+    /// Puts the session (or Subagent) row of a thread as it stands now into
+    /// `pending`. `ended`: the session is no longer running, so the row gets
+    /// the last record's timestamp as its end time.
+    fn write_rows(&mut self, key: &ThreadKey, ended: bool, pending: &mut Pending) {
+        let Some(thread) = self.threads.get_mut(key) else { return };
+        let ts = |t: DateTime<Utc>| t.format(TS_FORMAT).to_string();
+        let started = thread.started.clone().or(thread.first_ts.map(ts));
+        thread.started = started.clone();
+        match &key.1 {
+            None => {
+                let m = &thread.meta;
+                pending.sessions.insert(
+                    key.0.clone(),
+                    ClaudeSession {
+                        session_id: key.0.clone(),
+                        cwd: m.cwd.clone(),
+                        git_branch: m.git_branch.clone(),
+                        title: m.title.clone(),
+                        first_prompt: m.first_prompt.clone(),
+                        started_at: started,
+                        ended_at: if ended { thread.last_ts.map(ts) } else { None },
+                        version: m.version.clone(),
+                        compaction_count: thread.compaction_base + m.compaction_count() as i64,
+                    },
+                );
+            }
+            Some(agent) => {
+                let side = thread.sidecar.as_deref().map(read_meta_file).unwrap_or_default();
+                pending.subagents.insert(
+                    (key.0.clone(), agent.clone()),
+                    ClaudeSubagent {
+                        session_id: key.0.clone(),
+                        agent_id: agent.clone(),
+                        agent_type: side.agent_type,
+                        description: side.description,
+                        model: side.model.or(thread.observed_model.clone()),
+                        started_at: started,
+                        ended_at: if ended || side.finished { thread.last_ts.map(ts) } else { None },
+                    },
+                );
+            }
+        }
+    }
+
+    /// A session ended: reads its transcript and Subagents to the end one
+    /// last time, stamps the end time with the last record's timestamp, and
+    /// writes everything pending.
+    pub fn session_ended(&mut self, session: &LiveSession) {
+        self.live.retain(|l| l.0 != session.session_id);
+        let mut pending = std::mem::take(&mut self.pending);
+        let live_ids: Vec<String> = self.live.iter().map(|l| l.0.clone()).collect();
+        if let Some(main) = &session.transcript {
+            for file in source::session_files(&self.projects, main) {
+                while self.import_file(&file, &mut pending, SLICE, &live_ids) == Step::More {}
+            }
+        }
+        // Rows are refreshed even for files that did not change since the
+        // last read: only now do they get an end time.
+        let keys: Vec<ThreadKey> = self.threads.keys().filter(|k| k.0 == session.session_id).cloned().collect();
+        for key in keys {
+            self.write_rows(&key, true, &mut pending);
+        }
+        self.flush(&mut pending);
+        self.pending = pending;
+    }
+
+    /// Reads every live session to its end and writes everything pending
+    /// now (Clean quit).
+    pub fn flush_now(&mut self) {
+        self.read_live();
+        self.flush_pending();
     }
 
     /// Re-learns the `message.id`s just before `offset`, so a response whose
