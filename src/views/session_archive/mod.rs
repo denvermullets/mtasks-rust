@@ -53,6 +53,13 @@ pub enum Mode {
     Calendar,
 }
 
+/// Which filter menu is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterMenu {
+    Folder,
+    Model,
+}
+
 /// Everything the page shows for one [`ArchiveQuery`].
 #[derive(Debug, Clone)]
 pub struct Overview {
@@ -60,6 +67,9 @@ pub struct Overview {
     pub series: Series,
     /// One bucket per day; only loaded while the Calendar is showing.
     pub daily: Option<Series>,
+    /// Folders and models with tokens in the range, for the filter menus.
+    pub folders: Vec<String>,
+    pub models: Vec<String>,
 }
 
 /// What the Session archive Tab keeps while it is open.
@@ -69,6 +79,9 @@ pub struct SessionArchiveState {
     metric: Metric,
     split: Split,
     mode: Mode,
+    folder: Option<String>,
+    model: Option<String>,
+    menu: Option<FilterMenu>,
     overview: Option<Overview>,
     error: Option<String>,
     /// Bumped per request; a result for an older one is ignored.
@@ -83,12 +96,17 @@ pub enum ArchiveMsg {
     SetMetric(Metric),
     SetSplit(Split),
     SetMode(Mode),
+    /// Open this filter menu, or close the open one with `None`.
+    Menu(Option<FilterMenu>),
+    SetFolder(Option<String>),
+    SetModel(Option<String>),
 }
 
 /// Run every overview query for `query` (blocking; call off the UI thread).
 pub fn load_overview(conn: &rusqlite::Connection, query: &ArchiveQuery, with_daily: bool) -> rusqlite::Result<Overview> {
     let daily = if with_daily { Some(q::daily_series(conn, query)?) } else { None };
-    Ok(Overview { totals: q::totals(conn, query)?, series: q::series(conn, query)?, daily })
+    let (folders, models) = q::filter_options(conn, query)?;
+    Ok(Overview { totals: q::totals(conn, query)?, series: q::series(conn, query)?, daily, folders, models })
 }
 
 impl SessionArchiveState {
@@ -98,6 +116,8 @@ impl SessionArchiveState {
         let mut query = ArchiveQuery::new(Utc::now(), offset);
         query.range = self.range;
         query.split = self.split;
+        query.folder = self.folder.clone();
+        query.model = self.model.clone();
         query
     }
 
@@ -155,6 +175,20 @@ impl SessionArchiveState {
                 }
             }
             ArchiveMsg::SetMode(_) => Task::none(),
+            ArchiveMsg::Menu(m) => {
+                self.menu = if self.menu == m { None } else { m };
+                Task::none()
+            }
+            ArchiveMsg::SetFolder(f) => {
+                self.menu = None;
+                self.folder = f;
+                self.reload()
+            }
+            ArchiveMsg::SetModel(m) => {
+                self.menu = None;
+                self.model = m;
+                self.reload()
+            }
             // Both figures are already loaded; only the drawing changes.
             ArchiveMsg::SetMetric(m) => {
                 self.metric = m;
@@ -202,6 +236,44 @@ fn range_chips<'a>(current: Range) -> Element<'a, Message> {
         r = r.push(ui::chip(label, current == range, Message::Archive(ArchiveMsg::SetRange(range))));
     }
     r.into()
+}
+
+/// A filter chip that opens a menu of `options` ("All" clears it).
+fn filter_menu<'a>(
+    kind: FilterMenu,
+    all_label: &'static str,
+    current: Option<&'a String>,
+    options: &'a [String],
+    show: fn(&str) -> String,
+    pick: fn(Option<String>) -> ArchiveMsg,
+    open: bool,
+) -> Element<'a, Message> {
+    let label = current.map_or(all_label.to_string(), |c| show(c));
+    let anchor = ui::chip(format!("{label} \u{25BE}"), current.is_some(), Message::Archive(ArchiveMsg::Menu(Some(kind))));
+    let menu = open.then(|| {
+        let mut items = column![ui::chip(all_label, current.is_none(), Message::Archive(pick(None)))].spacing(1);
+        for o in options {
+            items = items.push(ui::chip(show(o), current == Some(o), Message::Archive(pick(Some(o.clone())))));
+        }
+        let list = crate::views::scrollbar::scrollable(container(items).padding(4)).height(Length::Shrink);
+        container(container(list).max_height(260).width(220))
+            .style(|_t: &iced::Theme| container::Style {
+                background: Some(iced::Background::Color(t::bg_secondary())),
+                border: iced::Border { color: t::border(), width: 1.0, radius: 6.0.into() },
+                ..Default::default()
+            })
+            .into()
+    });
+    crate::views::dropdown::dropdown(anchor, menu, 220.0, Message::Archive(ArchiveMsg::Menu(None))).align_left().into()
+}
+
+fn filters_view<'a>(state: &'a SessionArchiveState, o: &'a Overview) -> Element<'a, Message> {
+    row![
+        filter_menu(FilterMenu::Folder, "All folders", state.folder.as_ref(), &o.folders, fmt::folder, ArchiveMsg::SetFolder, state.menu == Some(FilterMenu::Folder)),
+        filter_menu(FilterMenu::Model, "All models", state.model.as_ref(), &o.models, fmt::model, ArchiveMsg::SetModel, state.menu == Some(FilterMenu::Model)),
+    ]
+    .spacing(6)
+    .into()
 }
 
 fn split_chips<'a>(current: Split) -> Element<'a, Message> {
@@ -257,7 +329,7 @@ pub fn view<'a>(state: &'a SessionArchiveState) -> Element<'a, Message> {
     let body: Element<'a, Message> = match (&state.overview, &state.error) {
         (_, Some(e)) => text(format!("Couldn't read the archive: {e}")).size(12).color(t::text_muted()).into(),
         (None, _) => text("Loading\u{2026}").size(12).color(t::text_muted()).into(),
-        (Some(o), _) => column![totals_view(&o.totals), chart_card(o, state.metric, state.split, state.mode)].spacing(14).into(),
+        (Some(o), _) => column![filters_view(state, o), totals_view(&o.totals), chart_card(o, state.metric, state.split, state.mode)].spacing(14).into(),
     };
     let content = column![row![text("Session archive").size(18).color(t::text_strong()), iced::widget::Space::new().width(Length::Fill), range_chips(state.range)].align_y(Alignment::Center), body].spacing(12);
     container(crate::views::scrollbar::scrollable(container(content).padding(16)).height(Length::Fill))
@@ -283,9 +355,9 @@ mod tests {
     fn a_stale_generation_is_ignored() {
         let mut s = SessionArchiveState::default();
         s.generation = 2;
-        let _ = s.update(ArchiveMsg::Loaded(1, Ok(Box::new(Overview { totals: Totals::default(), series: Series { weekly: false, keys: vec![], buckets: vec![] }, daily: None }))));
+        let _ = s.update(ArchiveMsg::Loaded(1, Ok(Box::new(Overview { totals: Totals::default(), series: Series { weekly: false, keys: vec![], buckets: vec![] }, daily: None, folders: vec![], models: vec![] }))));
         assert!(s.overview.is_none());
-        let _ = s.update(ArchiveMsg::Loaded(2, Ok(Box::new(Overview { totals: Totals::default(), series: Series { weekly: false, keys: vec![], buckets: vec![] }, daily: None }))));
+        let _ = s.update(ArchiveMsg::Loaded(2, Ok(Box::new(Overview { totals: Totals::default(), series: Series { weekly: false, keys: vec![], buckets: vec![] }, daily: None, folders: vec![], models: vec![] }))));
         assert!(s.overview.is_some());
     }
 
@@ -314,6 +386,21 @@ mod tests {
         assert_eq!((s.mode, s.generation), (Mode::Calendar, 1));
         let _ = s.update(ArchiveMsg::SetMode(Mode::Chart));
         assert_eq!((s.mode, s.generation), (Mode::Chart, 1));
+    }
+
+    #[test]
+    fn filters_reload_with_the_filter_and_clear_back() {
+        let mut s = SessionArchiveState::default();
+        let _ = s.update(ArchiveMsg::Menu(Some(FilterMenu::Folder)));
+        assert_eq!(s.menu, Some(FilterMenu::Folder));
+        let _ = s.update(ArchiveMsg::SetFolder(Some("/a".into())));
+        let _ = s.update(ArchiveMsg::SetModel(Some("m".into())));
+        let query = s.query();
+        assert_eq!((query.folder.as_deref(), query.model.as_deref(), s.menu), (Some("/a"), Some("m"), None));
+        let _ = s.update(ArchiveMsg::SetFolder(None));
+        let _ = s.update(ArchiveMsg::SetModel(None));
+        let query = s.query();
+        assert_eq!((query.folder, query.model, s.generation), (None, None, 4));
     }
 
     #[test]
