@@ -42,6 +42,8 @@ pub mod projects;
 pub mod recurring_issue_form;
 pub mod recurring_issues;
 pub mod roadmap;
+pub mod session_archive;
+pub mod shortcuts;
 pub mod settings;
 pub mod spinner;
 pub mod status_bar;
