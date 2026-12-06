@@ -20,6 +20,8 @@ impl App {
             Output::Ready(sender) => self.claude_watcher = Some(sender),
             Output::Event(Event::SessionsChanged { live, .. }) => self.claude_live = live,
             Output::Event(Event::UsageChanged(state)) => self.claude_usage = state,
+            // Transcript rows and gauges: consumed by the Claude pane (JRST-702 chain).
+            Output::Event(_) => {}
         }
         Task::none()
     }

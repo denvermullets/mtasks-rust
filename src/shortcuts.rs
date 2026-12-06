@@ -99,17 +99,6 @@ pub const GROUPS: &[Group] = &[
     },
 ];
 
-/// The hint on the left of the bottom bar.
-pub fn bar_hint(in_inbox: bool, on_project: bool) -> &'static str {
-    if in_inbox {
-        "[j/k] move  [f] unread/all  [Enter] open  [r] read  [R] read all  [?]help"
-    } else if on_project {
-        "[e]dit description [/]properties [S]ync [?]help"
-    } else {
-        "[c]reate [e]dit [s]tatus [p]riority [l]abels [j] project [D]elete [v]iew [S]ync [?]help"
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

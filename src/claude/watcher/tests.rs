@@ -4,6 +4,9 @@ use super::*;
 use std::time::Duration;
 
 mod archive;
+mod gauges;
+mod subagent;
+mod tail;
 mod usage;
 
 const STARTED: i64 = 1_796_524_775;
@@ -66,7 +69,7 @@ fn changes(events: Vec<Event>) -> Vec<SessionChange> {
         .into_iter()
         .flat_map(|e| match e {
             Event::SessionsChanged { changes, .. } => changes,
-            Event::UsageChanged(_) => Vec::new(),
+            _ => Vec::new(),
         })
         .collect()
 }
