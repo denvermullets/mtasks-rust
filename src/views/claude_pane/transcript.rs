@@ -97,7 +97,7 @@ pub fn view<'a>(v: &TranscriptView, narrow: bool) -> Element<'a, Message> {
 
 fn list<'a>(session_id: &str, rows: Option<&HeldRows>, scroll: &ScrollUi, narrow: bool) -> Element<'a, Message> {
     match rows {
-        Some(rows) if !rows.is_empty() => transcript_with(session_id, rows, scroll, narrow),
+        Some(rows) if !rows.is_empty() => transcript_with(session_id, rows, scroll, narrow, true),
         _ => container(text("No messages yet").size(12).color(t::text_muted()))
             .center_x(Length::Fill)
             .padding(16)
@@ -171,11 +171,12 @@ fn compact_tokens(n: u64) -> String {
 
 /// A Transcript from its rows: the newest turns (plus any the reader
 /// revealed) in a scroll area that reports where it is.
+/// Subagent rows are plain here (no drill-in): only the pane can open one.
 pub fn transcript<'a>(session_id: &str, rows: &HeldRows, scroll: &ScrollUi) -> Element<'a, Message> {
-    transcript_with(session_id, rows, scroll, false)
+    transcript_with(session_id, rows, scroll, false, false)
 }
 
-fn transcript_with<'a>(session_id: &str, rows: &HeldRows, scroll: &ScrollUi, narrow: bool) -> Element<'a, Message> {
+fn transcript_with<'a>(session_id: &str, rows: &HeldRows, scroll: &ScrollUi, narrow: bool, drill: bool) -> Element<'a, Message> {
     let total = rows.turn_count();
     let shown = (INITIAL_TURNS + scroll.extra_turns).min(total);
     let first = total - shown;
@@ -185,7 +186,7 @@ fn transcript_with<'a>(session_id: &str, rows: &HeldRows, scroll: &ScrollUi, nar
     }
     for i in first..total {
         if let Some(turn) = rows.turn(i) {
-            col = col.push(turn_block(session_id, turn, narrow));
+            col = col.push(turn_block(session_id, turn, narrow, drill));
         }
     }
     let id = session_id.to_string();
@@ -268,7 +269,7 @@ fn dot<'a>(colour: Color) -> Element<'a, Message> {
         .into()
 }
 
-fn turn_block<'a>(session_id: &str, turn: TurnSlice<'_>, narrow: bool) -> Element<'a, Message> {
+fn turn_block<'a>(session_id: &str, turn: TurnSlice<'_>, narrow: bool, drill: bool) -> Element<'a, Message> {
     let mut col = Column::new().spacing(3);
     if let Some(Row::Prompt { text: prompt, time, duration_ms, .. }) = turn.prompt {
         let took = duration_ms.filter(|d| *d > 0).or_else(|| span_ms(*time, turn.steps));
@@ -301,7 +302,7 @@ fn turn_block<'a>(session_id: &str, turn: TurnSlice<'_>, narrow: bool) -> Elemen
         );
     }
     for r in &turn.steps[hidden..] {
-        steps = steps.push(step_row(Some(session_id), r, narrow));
+        steps = steps.push(step_row(drill.then_some(session_id), r, narrow));
     }
     col.push(steps).into()
 }
