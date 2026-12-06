@@ -8,9 +8,9 @@ use iced::widget::{column, container, row, Column, Row, Space};
 use iced::{Alignment, Color, Element, Length};
 
 use crate::app::Message;
-use crate::db::claude_archive_queries::Series;
+use crate::db::claude_archive_queries::{Series, Split, Usage};
 use crate::theme as t;
-use crate::views::session_archive::{ui, Metric};
+use crate::views::session_archive::{fmt, ui, Metric};
 use crate::views::text;
 
 pub const CHART_HEIGHT: f32 = 150.0;
@@ -31,7 +31,7 @@ pub fn series_color(i: usize) -> Color {
 
 /// The stacked bar chart for `series`, with `metric` on the y-axis.
 pub fn view<'a>(series: &Series, metric: Metric) -> Element<'a, Message> {
-    let value = |u: &crate::db::claude_archive_queries::Usage| metric.value(u);
+    let value = |u: &Usage| metric.value(u);
     let max = series.buckets.iter().map(|b| value(&b.total)).fold(0.0, f64::max);
     let n = series.buckets.len();
     let gap = if n > 40 { 1.0 } else { 2.0 };
@@ -41,8 +41,8 @@ pub fn view<'a>(series: &Series, metric: Metric) -> Element<'a, Message> {
     for (i, b) in series.buckets.iter().enumerate() {
         let mut col = Column::new().width(Length::FillPortion(1)).spacing(1);
         col = col.push(Space::new().height(Length::Fill));
-        for (si, part) in b.parts.iter().enumerate().rev() {
-            let px = if max > 0.0 { (value(part) / max) as f32 * (CHART_HEIGHT - 2.0) } else { 0.0 };
+        for (si, v) in segments(&b.parts, metric).into_iter().enumerate().rev() {
+            let px = if max > 0.0 { (v / max) as f32 * (CHART_HEIGHT - 2.0) } else { 0.0 };
             if px >= 0.5 {
                 col = col.push(ui::block(Length::Fill, px, series_color(si), 1.0));
             }
@@ -64,10 +64,56 @@ pub fn view<'a>(series: &Series, metric: Metric) -> Element<'a, Message> {
 }
 
 /// Legend: a swatch and the name of each stack segment.
-pub fn legend<'a>(keys: &[String]) -> Element<'a, Message> {
+pub fn legend<'a>(keys: &[String], split: Split) -> Element<'a, Message> {
     let mut r = Row::new().spacing(10);
-    for (i, k) in keys.iter().enumerate() {
-        r = r.push(row![ui::swatch(series_color(i)), text(k.clone()).size(11).color(t::text_secondary())].spacing(4).align_y(Alignment::Center));
+    for (i, k) in display_keys(keys, split).into_iter().enumerate() {
+        r = r.push(row![ui::swatch(series_color(i)), text(k).size(11).color(t::text_secondary())].spacing(4).align_y(Alignment::Center));
     }
     r.wrap().into()
+}
+
+/// Slots before the gray "Other" one.
+const NAMED: usize = PALETTE.len();
+
+/// A bar's segment values, one per color slot: parts past the palette fold
+/// into one trailing "Other" segment.
+pub fn segments(parts: &[Usage], metric: Metric) -> Vec<f64> {
+    let mut out: Vec<f64> = parts.iter().take(NAMED).map(|p| metric.value(p)).collect();
+    if parts.len() > NAMED {
+        out.push(parts[NAMED..].iter().map(|p| metric.value(p)).sum());
+    }
+    out
+}
+
+/// Legend names: friendly model / folder names, with everything past the
+/// palette folded into "Other".
+pub fn display_keys(keys: &[String], split: Split) -> Vec<String> {
+    let name = |k: &String| match split {
+        Split::SessionVsSubagent => k.clone(),
+        Split::Model => fmt::model(k),
+        Split::Folder => fmt::folder(k),
+    };
+    let mut out: Vec<String> = keys.iter().take(NAMED).map(name).collect();
+    if keys.len() > NAMED {
+        out.push("Other".to_string());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extra_segments_fold_into_other() {
+        let keys: Vec<String> = (0..9).map(|i| format!("/p/f{i}")).collect();
+        let names = display_keys(&keys, Split::Folder);
+        assert_eq!(names.len(), 8);
+        assert_eq!((names[0].as_str(), names[7].as_str()), ("f0", "Other"));
+        let mut parts = vec![Usage::default(); 9];
+        parts[7].input = 3;
+        parts[8].input = 4;
+        let seg = segments(&parts, Metric::Tokens);
+        assert_eq!((seg.len(), seg[7]), (8, 7.0));
+    }
 }

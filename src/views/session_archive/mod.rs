@@ -15,7 +15,7 @@ use iced::widget::{column, container, row, text_input};
 use iced::{Alignment, Element, Length, Task};
 
 use crate::app::Message;
-use crate::db::claude_archive_queries::{self as q, ArchiveQuery, Range, Series, Totals};
+use crate::db::claude_archive_queries::{self as q, ArchiveQuery, Range, Series, Split, Totals};
 use crate::theme as t;
 use crate::views::text;
 
@@ -56,6 +56,7 @@ pub struct Overview {
 pub struct SessionArchiveState {
     range: Range,
     metric: Metric,
+    split: Split,
     overview: Option<Overview>,
     error: Option<String>,
     /// Bumped per request; a result for an older one is ignored.
@@ -68,6 +69,7 @@ pub enum ArchiveMsg {
     Loaded(u64, Result<Box<Overview>, String>),
     SetRange(Range),
     SetMetric(Metric),
+    SetSplit(Split),
 }
 
 /// Run every overview query for `query` (blocking; call off the UI thread).
@@ -81,6 +83,7 @@ impl SessionArchiveState {
         let offset = chrono::Local::now().offset().local_minus_utc();
         let mut query = ArchiveQuery::new(Utc::now(), offset);
         query.range = self.range;
+        query.split = self.split;
         query
     }
 
@@ -122,6 +125,11 @@ impl SessionArchiveState {
                 self.reload()
             }
             ArchiveMsg::SetRange(_) => Task::none(),
+            ArchiveMsg::SetSplit(sp) if sp != self.split => {
+                self.split = sp;
+                self.reload()
+            }
+            ArchiveMsg::SetSplit(_) => Task::none(),
             // Both figures are already loaded; only the drawing changes.
             ArchiveMsg::SetMetric(m) => {
                 self.metric = m;
@@ -171,6 +179,14 @@ fn range_chips<'a>(current: Range) -> Element<'a, Message> {
     r.into()
 }
 
+fn split_chips<'a>(current: Split) -> Element<'a, Message> {
+    let mut r = row![text("by").size(11).color(t::text_faint())].spacing(2).align_y(Alignment::Center);
+    for (sp, label) in [(Split::SessionVsSubagent, "Session vs Subagent"), (Split::Model, "Model"), (Split::Folder, "Folder")] {
+        r = r.push(ui::chip(label, current == sp, Message::Archive(ArchiveMsg::SetSplit(sp))));
+    }
+    r.into()
+}
+
 fn metric_chips<'a>(current: Metric) -> Element<'a, Message> {
     row![
         ui::chip("Tokens", current == Metric::Tokens, Message::Archive(ArchiveMsg::SetMetric(Metric::Tokens))),
@@ -180,9 +196,10 @@ fn metric_chips<'a>(current: Metric) -> Element<'a, Message> {
     .into()
 }
 
-fn chart_card<'a>(o: &'a Overview, metric: Metric) -> Element<'a, Message> {
+fn chart_card<'a>(o: &'a Overview, metric: Metric, split: Split) -> Element<'a, Message> {
     let mut col = column![
-        row![chart::legend(&o.series.keys), iced::widget::Space::new().width(Length::Fill), metric_chips(metric)].align_y(Alignment::Center),
+        row![split_chips(split), iced::widget::Space::new().width(Length::Fill), metric_chips(metric)].align_y(Alignment::Center),
+        chart::legend(&o.series.keys, split),
         chart::view(&o.series, metric)
     ]
     .spacing(8);
@@ -202,7 +219,7 @@ pub fn view<'a>(state: &'a SessionArchiveState) -> Element<'a, Message> {
     let body: Element<'a, Message> = match (&state.overview, &state.error) {
         (_, Some(e)) => text(format!("Couldn't read the archive: {e}")).size(12).color(t::text_muted()).into(),
         (None, _) => text("Loading\u{2026}").size(12).color(t::text_muted()).into(),
-        (Some(o), _) => column![totals_view(&o.totals), chart_card(o, state.metric)].spacing(14).into(),
+        (Some(o), _) => column![totals_view(&o.totals), chart_card(o, state.metric, state.split)].spacing(14).into(),
     };
     let content = column![row![text("Session archive").size(18).color(t::text_strong()), iced::widget::Space::new().width(Length::Fill), range_chips(state.range)].align_y(Alignment::Center), body].spacing(12);
     container(crate::views::scrollbar::scrollable(container(content).padding(16)).height(Length::Fill))
@@ -243,6 +260,13 @@ mod tests {
         u.input = 5;
         assert_eq!(Metric::Tokens.value(&u), 5.0);
         assert_eq!(Metric::Cost.value(&u), 0.0);
+    }
+
+    #[test]
+    fn the_split_switch_reloads_with_the_split() {
+        let mut s = SessionArchiveState::default();
+        let _ = s.update(ArchiveMsg::SetSplit(Split::Model));
+        assert_eq!((s.query().split, s.generation), (Split::Model, 1));
     }
 
     #[test]
