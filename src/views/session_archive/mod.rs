@@ -9,6 +9,7 @@
 mod breakdown;
 mod calendar;
 mod chart;
+mod list;
 pub mod fmt;
 mod ui;
 
@@ -17,7 +18,7 @@ use iced::widget::{column, container, row, text_input};
 use iced::{Alignment, Element, Length, Task};
 
 use crate::app::Message;
-use crate::db::claude_archive_queries::{self as q, ArchiveQuery, BreakdownBy, BreakdownRow, Range, Series, Split, Totals};
+use crate::db::claude_archive_queries::{self as q, ArchiveQuery, BreakdownBy, BreakdownRow, Range, Series, SessionRow, Split, Totals};
 use crate::theme as t;
 use crate::views::text;
 
@@ -73,6 +74,10 @@ pub struct Overview {
     pub models: Vec<String>,
     pub by_model: Vec<BreakdownRow>,
     pub by_folder: Vec<BreakdownRow>,
+    /// Sessions in the window, newest first, narrowed by `search`.
+    pub list: Vec<SessionRow>,
+    /// The search text `list` was queried with.
+    pub search: Option<String>,
 }
 
 /// What the Session archive Tab keeps while it is open.
@@ -85,6 +90,11 @@ pub struct SessionArchiveState {
     folder: Option<String>,
     model: Option<String>,
     menu: Option<FilterMenu>,
+    search: String,
+    /// How many list rows are drawn; "Show more" raises it.
+    shown: usize,
+    /// Bumped per list-only query (search typing).
+    list_generation: u64,
     overview: Option<Overview>,
     error: Option<String>,
     /// Bumped per request; a result for an older one is ignored.
@@ -101,6 +111,9 @@ pub enum ArchiveMsg {
     SetMode(Mode),
     /// Open this filter menu, or close the open one with `None`.
     Menu(Option<FilterMenu>),
+    Search(String),
+    ShowMore,
+    ListLoaded(u64, Result<Vec<SessionRow>, String>),
     SetFolder(Option<String>),
     SetModel(Option<String>),
 }
@@ -117,6 +130,8 @@ pub fn load_overview(conn: &rusqlite::Connection, query: &ArchiveQuery, with_dai
         models,
         by_model: q::breakdown(conn, query, BreakdownBy::Model)?,
         by_folder: q::breakdown(conn, query, BreakdownBy::Folder)?,
+        list: q::session_list(conn, query)?,
+        search: query.search.clone(),
     })
 }
 
@@ -129,12 +144,17 @@ impl SessionArchiveState {
         query.split = self.split;
         query.folder = self.folder.clone();
         query.model = self.model.clone();
+        query.search = Some(self.search.trim().to_string()).filter(|s| !s.is_empty());
         query
     }
 
     /// Start a (re)load for the current inputs, off the UI thread.
     pub fn reload(&mut self) -> Task<Message> {
         self.generation += 1;
+        self.list_generation += 1;
+        if self.shown == 0 {
+            self.shown = list::PAGE;
+        }
         let generation = self.generation;
         let query = self.query();
         let with_daily = self.mode == Mode::Calendar;
@@ -158,7 +178,16 @@ impl SessionArchiveState {
                     return Task::none();
                 }
                 match result {
-                    Ok(o) => {
+                    Ok(mut o) => {
+                        // A search typed after this query started has its own
+                        // list query in flight; keep the list it will replace.
+                        let want = self.query().search;
+                        if o.search != want {
+                            if let Some(old) = self.overview.take() {
+                                o.list = old.list;
+                                o.search = old.search;
+                            }
+                        }
                         self.overview = Some(*o);
                         self.error = None;
                     }
@@ -186,6 +215,42 @@ impl SessionArchiveState {
                 }
             }
             ArchiveMsg::SetMode(_) => Task::none(),
+            ArchiveMsg::Search(text) => {
+                self.search = text;
+                self.shown = list::PAGE;
+                self.list_generation += 1;
+                let generation = self.list_generation;
+                let query = self.query();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let conn = crate::db::connection::open().map_err(|e| e.to_string())?;
+                            q::session_list(&conn, &query).map_err(|e| e.to_string())
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
+                    },
+                    move |r| Message::Archive(ArchiveMsg::ListLoaded(generation, r)),
+                )
+            }
+            ArchiveMsg::ListLoaded(generation, result) => {
+                if generation == self.list_generation {
+                    let want = self.query().search;
+                    match (result, self.overview.as_mut()) {
+                        (Ok(rows), Some(o)) => {
+                            o.list = rows;
+                            o.search = want;
+                        }
+                        (Err(e), _) => self.error = Some(e),
+                        _ => {}
+                    }
+                }
+                Task::none()
+            }
+            ArchiveMsg::ShowMore => {
+                self.shown += list::PAGE;
+                Task::none()
+            }
             ArchiveMsg::Menu(m) => {
                 self.menu = if self.menu == m { None } else { m };
                 Task::none()
@@ -287,6 +352,10 @@ fn filters_view<'a>(state: &'a SessionArchiveState, o: &'a Overview) -> Element<
     .into()
 }
 
+fn sessions_view<'a>(state: &'a SessionArchiveState, o: &'a Overview) -> Element<'a, Message> {
+    column![ui::section_label("Sessions"), list::search_box(&state.search), list::view(&o.list, state.shown.max(list::PAGE))].spacing(6).into()
+}
+
 fn split_chips<'a>(current: Split) -> Element<'a, Message> {
     let mut r = row![text("by").size(11).color(t::text_faint())].spacing(2).align_y(Alignment::Center);
     for (sp, label) in [(Split::SessionVsSubagent, "Session vs Subagent"), (Split::Model, "Model"), (Split::Folder, "Folder")] {
@@ -340,7 +409,7 @@ pub fn view<'a>(state: &'a SessionArchiveState) -> Element<'a, Message> {
     let body: Element<'a, Message> = match (&state.overview, &state.error) {
         (_, Some(e)) => text(format!("Couldn't read the archive: {e}")).size(12).color(t::text_muted()).into(),
         (None, _) => text("Loading\u{2026}").size(12).color(t::text_muted()).into(),
-        (Some(o), _) => column![filters_view(state, o), totals_view(&o.totals), chart_card(o, state.metric, state.split, state.mode), breakdown::view(&o.by_model, &o.by_folder, state.metric)].spacing(14).into(),
+        (Some(o), _) => column![filters_view(state, o), totals_view(&o.totals), chart_card(o, state.metric, state.split, state.mode), breakdown::view(&o.by_model, &o.by_folder, state.metric), sessions_view(state, o)].spacing(14).into(),
     };
     let content = column![row![text("Session archive").size(18).color(t::text_strong()), iced::widget::Space::new().width(Length::Fill), range_chips(state.range)].align_y(Alignment::Center), body].spacing(12);
     container(crate::views::scrollbar::scrollable(container(content).padding(16)).height(Length::Fill))
@@ -366,9 +435,9 @@ mod tests {
     fn a_stale_generation_is_ignored() {
         let mut s = SessionArchiveState::default();
         s.generation = 2;
-        let _ = s.update(ArchiveMsg::Loaded(1, Ok(Box::new(Overview { totals: Totals::default(), series: Series { weekly: false, keys: vec![], buckets: vec![] }, daily: None, folders: vec![], models: vec![], by_model: vec![], by_folder: vec![] }))));
+        let _ = s.update(ArchiveMsg::Loaded(1, Ok(Box::new(Overview { totals: Totals::default(), series: Series { weekly: false, keys: vec![], buckets: vec![] }, daily: None, folders: vec![], models: vec![], by_model: vec![], by_folder: vec![], list: vec![], search: None }))));
         assert!(s.overview.is_none());
-        let _ = s.update(ArchiveMsg::Loaded(2, Ok(Box::new(Overview { totals: Totals::default(), series: Series { weekly: false, keys: vec![], buckets: vec![] }, daily: None, folders: vec![], models: vec![], by_model: vec![], by_folder: vec![] }))));
+        let _ = s.update(ArchiveMsg::Loaded(2, Ok(Box::new(Overview { totals: Totals::default(), series: Series { weekly: false, keys: vec![], buckets: vec![] }, daily: None, folders: vec![], models: vec![], by_model: vec![], by_folder: vec![], list: vec![], search: None }))));
         assert!(s.overview.is_some());
     }
 
@@ -412,6 +481,20 @@ mod tests {
         let _ = s.update(ArchiveMsg::SetModel(None));
         let query = s.query();
         assert_eq!((query.folder, query.model, s.generation), (None, None, 4));
+    }
+
+    #[test]
+    fn typing_a_search_only_queries_the_list_and_ignores_stale_results() {
+        let mut s = SessionArchiveState::default();
+        let _ = s.update(ArchiveMsg::Loaded(0, Ok(Box::new(Overview { totals: Totals::default(), series: Series { weekly: false, keys: vec![], buckets: vec![] }, daily: None, folders: vec![], models: vec![], by_model: vec![], by_folder: vec![], list: vec![], search: None }))));
+        let _ = s.update(ArchiveMsg::Search("a".into()));
+        let _ = s.update(ArchiveMsg::Search("ab".into()));
+        assert_eq!((s.generation, s.list_generation, s.query().search.as_deref()), (0, 2, Some("ab")));
+        let row = SessionRow { session_id: "x".into(), title: None, first_prompt: None, folder: String::new(), started_at: None, duration_secs: None, main_model: None, subagent_count: 0, usage: q::Usage::default() };
+        let _ = s.update(ArchiveMsg::ListLoaded(1, Ok(vec![row.clone()])));
+        assert!(s.overview.as_ref().unwrap().list.is_empty());
+        let _ = s.update(ArchiveMsg::ListLoaded(2, Ok(vec![row])));
+        assert_eq!(s.overview.as_ref().unwrap().list.len(), 1);
     }
 
     #[test]
