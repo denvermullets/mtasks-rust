@@ -30,11 +30,50 @@ pub enum SplitAxis {
     Across,
 }
 
+/// What a Claude pane shows: the tab's focused Claude session (`Following`)
+/// or one session by id (`Pinned`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClaudePane {
+    Following,
+    Pinned(String),
+}
+
+/// What a Pane holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaneContent {
+    Empty,
+    Terminal(TerminalId),
+    Claude(ClaudePane),
+}
+
+impl PaneContent {
+    /// The Terminal held, if it is one.
+    pub fn terminal(&self) -> Option<TerminalId> {
+        match self {
+            Self::Terminal(id) => Some(*id),
+            _ => None,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
+    pub fn is_claude(&self) -> bool {
+        matches!(self, Self::Claude(_))
+    }
+
+    /// A Terminal, or empty for `None`.
+    pub fn from_terminal(id: Option<TerminalId>) -> Self {
+        id.map_or(Self::Empty, Self::Terminal)
+    }
+}
+
 /// One node: a Pane or a split.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PaneNode {
-    /// A Pane holding a Terminal, or empty (`None`).
-    Pane(Option<TerminalId>),
+    /// A Pane: empty, a Terminal, or a Claude pane.
+    Pane(PaneContent),
     Split { axis: SplitAxis, children: Vec<Child> },
 }
 
@@ -77,17 +116,22 @@ impl std::error::Error for PaneTreeError {}
 impl PaneNode {
     /// An empty Pane.
     pub fn empty() -> Self {
-        Self::Pane(None)
+        Self::Pane(PaneContent::Empty)
     }
 
     /// A Pane holding `id`.
     pub fn filled(id: TerminalId) -> Self {
-        Self::Pane(Some(id))
+        Self::Pane(PaneContent::Terminal(id))
     }
 
-    fn collect_panes(&self, out: &mut Vec<Option<TerminalId>>) {
+    /// A Pane holding a Claude pane.
+    pub fn claude(c: ClaudePane) -> Self {
+        Self::Pane(PaneContent::Claude(c))
+    }
+
+    fn collect_panes(&self, out: &mut Vec<PaneContent>) {
         match self {
-            Self::Pane(t) => out.push(*t),
+            Self::Pane(t) => out.push(t.clone()),
             Self::Split { children, .. } => {
                 for c in children {
                     c.node.collect_panes(out);
@@ -110,12 +154,35 @@ impl PaneTree {
         Self { root: PaneNode::empty() }
     }
 
-    /// Every Pane's Terminal in reading order (depth-first, children in order);
-    /// `None` is an empty Pane. The index here is the Pane's position in tree order.
-    pub fn panes(&self) -> Vec<Option<TerminalId>> {
+    /// Every Pane's content in reading order (depth-first, children in order).
+    /// The index here is the Pane's position in tree order.
+    pub fn contents(&self) -> Vec<PaneContent> {
         let mut v = Vec::new();
         self.root.collect_panes(&mut v);
         v
+    }
+
+    /// Every Pane's Terminal in reading order; `None` is a Pane with no
+    /// Terminal (empty, or a Claude pane: use `contents` to tell them apart).
+    pub fn panes(&self) -> Vec<Option<TerminalId>> {
+        self.contents().iter().map(PaneContent::terminal).collect()
+    }
+
+    /// The Claude panes, with their tree-order positions.
+    pub fn claude_panes(&self) -> Vec<(usize, ClaudePane)> {
+        self.contents()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, c)| match c {
+                PaneContent::Claude(p) => Some((i, p)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Position of the following Claude pane, if the tree has one.
+    pub fn following_position(&self) -> Option<usize> {
+        self.claude_panes().into_iter().find(|(_, c)| *c == ClaudePane::Following).map(|(i, _)| i)
     }
 
     /// Number of Panes, empty ones included.
@@ -196,7 +263,7 @@ fn track_sizes(children: &[Child], total: f32) -> Vec<f32> {
 fn lay_out(node: &PaneNode, r: Rect, dock: Dock, path: &mut SplitPath, out: &mut TreeLayout) {
     match node {
         PaneNode::Pane(t) => {
-            out.panes.push(PaneRect { index: out.panes.len(), terminal: *t, rect: r })
+            out.panes.push(PaneRect { index: out.panes.len(), terminal: t.terminal(), rect: r })
         }
         PaneNode::Split { axis, children } => {
             let sa = screen_axis(*axis, dock);
@@ -328,6 +395,7 @@ impl PaneTree {
 // --- JSON ---
 //
 // {"pane": "<key>"} | {"pane": null}
+// {"claude": null} (following) | {"claude": "<session id>"} (pinned)
 // {"split": "along"|"across", "children": [{"weight": f32, "node": <node>}, ..]}
 
 #[derive(Serialize, Deserialize)]
@@ -335,6 +403,7 @@ impl PaneTree {
 enum NodeJson {
     Split(SplitJson),
     Pane(PaneJson),
+    Claude(ClaudeJson),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -350,6 +419,15 @@ struct PaneJson {
     // `deserialize_with` makes the key required (null is fine, absent is not).
     #[serde(deserialize_with = "Option::deserialize")]
     pane: Option<String>,
+}
+
+/// `{"claude": null}` is a following Claude pane, `{"claude": "<session id>"}`
+/// one pinned to that session.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClaudeJson {
+    #[serde(deserialize_with = "Option::deserialize")]
+    claude: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -388,7 +466,13 @@ impl PaneTree {
 
 fn node_to_json(n: &PaneNode, key_of: &impl Fn(TerminalId) -> Option<String>) -> NodeJson {
     match n {
-        PaneNode::Pane(t) => NodeJson::Pane(PaneJson { pane: t.and_then(key_of) }),
+        PaneNode::Pane(PaneContent::Claude(c)) => NodeJson::Claude(ClaudeJson {
+            claude: match c {
+                ClaudePane::Following => None,
+                ClaudePane::Pinned(id) => Some(id.clone()),
+            },
+        }),
+        PaneNode::Pane(t) => NodeJson::Pane(PaneJson { pane: t.terminal().and_then(key_of) }),
         PaneNode::Split { axis, children } => NodeJson::Split(SplitJson {
             split: *axis,
             children: children
@@ -404,7 +488,13 @@ fn node_from_json(
     id_of: &impl Fn(&str) -> Option<TerminalId>,
 ) -> Result<PaneNode, PaneTreeError> {
     match j {
-        NodeJson::Pane(PaneJson { pane }) => Ok(PaneNode::Pane(pane.and_then(|k| id_of(&k)))),
+        NodeJson::Pane(PaneJson { pane }) => {
+            Ok(PaneNode::Pane(PaneContent::from_terminal(pane.and_then(|k| id_of(&k)))))
+        }
+        NodeJson::Claude(ClaudeJson { claude }) => Ok(PaneNode::claude(match claude {
+            None => ClaudePane::Following,
+            Some(id) => ClaudePane::Pinned(id),
+        })),
         NodeJson::Split(SplitJson { split, children }) => {
             if !(MIN_CHILDREN..=MAX_CHILDREN).contains(&children.len()) {
                 return Err(PaneTreeError::ChildCount(children.len()));
@@ -426,7 +516,7 @@ pub(crate) mod fixtures {
     use super::*;
 
     pub fn shape(name: &str, panes: [Option<TerminalId>; MAX_PANES], cols: [f32; 2], rows: [f32; 2]) -> PaneTree {
-        let pane = |slot: usize| PaneNode::Pane(panes[slot]);
+        let pane = |slot: usize| PaneNode::Pane(PaneContent::from_terminal(panes[slot]));
         let along = |a: PaneNode, b: PaneNode| PaneNode::Split {
             axis: SplitAxis::Along,
             children: vec![Child { weight: cols[0], node: a }, Child { weight: cols[1], node: b }],
@@ -506,7 +596,10 @@ pub struct Normalized {
 ///    and same-axis nesting merges;
 /// 5. a non-finite or non-positive weight resets that split's weights to even;
 /// 6. a focused position out of range becomes the first Pane;
-/// 7. a parked group left with one Pane dissolves (its Terminal goes on its own).
+/// 7. a parked group left with one Pane dissolves (its Terminal goes on its own);
+/// 8. only the first following Claude pane of the Tab (showing tree first, then
+///    groups) stays; later ones are removed like an unknown key. Pinned Claude
+///    panes are never limited.
 ///
 /// Idempotent: the output, written with `to_json` and fed back, is unchanged.
 pub fn normalize(
@@ -515,9 +608,10 @@ pub fn normalize(
     id_of: impl Fn(&str) -> Option<TerminalId>,
 ) -> Normalized {
     let mut placed = std::collections::HashSet::new();
+    let mut following = false;
     let mut on_their_own = Vec::new();
     let mut one = |stored: &StoredTree<'_>| {
-        normalize_one(stored, &id_of, &mut placed, &mut on_their_own)
+        normalize_one(stored, &id_of, &mut placed, &mut following, &mut on_their_own)
     };
     let showing = one(&showing);
     let mut kept = Vec::new();
@@ -546,6 +640,8 @@ fn push_once(v: &mut Vec<TerminalId>, id: TerminalId) {
 /// strings, weights that may be junk (`NAN` stands for "not a usable number").
 enum RawNode {
     Pane(Option<String>),
+    /// A Claude pane: `None` follows, `Some` is pinned to that session id.
+    Claude(Option<String>),
     Split { axis: SplitAxis, children: Vec<(f32, RawNode)> },
 }
 
@@ -568,6 +664,12 @@ fn raw_from_value(v: &serde_json::Value) -> Option<RawNode> {
             })
             .collect::<Option<Vec<_>>>()?;
         Some(RawNode::Split { axis, children })
+    } else if let Some(c) = o.get("claude") {
+        match c {
+            serde_json::Value::Null => Some(RawNode::Claude(None)),
+            serde_json::Value::String(id) => Some(RawNode::Claude(Some(id.clone()))),
+            _ => None,
+        }
     } else {
         match o.get("pane")? {
             serde_json::Value::Null => Some(RawNode::Pane(None)),
@@ -597,6 +699,7 @@ fn normalize_one(
     stored: &StoredTree<'_>,
     id_of: &impl Fn(&str) -> Option<TerminalId>,
     placed: &mut std::collections::HashSet<TerminalId>,
+    following: &mut bool,
     on_their_own: &mut Vec<TerminalId>,
 ) -> NormalizedTree {
     let value: Option<serde_json::Value> = serde_json::from_str(stored.json).ok();
@@ -615,7 +718,7 @@ fn normalize_one(
         return NormalizedTree { tree: PaneTree::single_empty(), focused: 0 };
     };
     // Rule 2.
-    let node = prune_unplaceable(raw, id_of, placed).unwrap_or(PaneNode::Split {
+    let node = prune_unplaceable(raw, id_of, placed, following).unwrap_or(PaneNode::Split {
         axis: SplitAxis::Along,
         children: Vec::new(),
     });
@@ -643,9 +746,15 @@ fn prune_unplaceable(
     raw: RawNode,
     id_of: &impl Fn(&str) -> Option<TerminalId>,
     placed: &mut std::collections::HashSet<TerminalId>,
+    following: &mut bool,
 ) -> Option<PaneNode> {
     match raw {
         RawNode::Pane(None) => Some(PaneNode::empty()),
+        RawNode::Claude(Some(session)) => Some(PaneNode::claude(ClaudePane::Pinned(session))),
+        RawNode::Claude(None) => {
+            let first = !std::mem::replace(following, true);
+            first.then(|| PaneNode::claude(ClaudePane::Following))
+        }
         RawNode::Pane(Some(key)) => {
             let id = id_of(&key)?;
             placed.insert(id).then(|| PaneNode::filled(id))
@@ -655,7 +764,7 @@ fn prune_unplaceable(
             children: children
                 .into_iter()
                 .filter_map(|(weight, n)| {
-                    Some(Child { weight, node: prune_unplaceable(n, id_of, placed)? })
+                    Some(Child { weight, node: prune_unplaceable(n, id_of, placed, following)? })
                 })
                 .collect(),
         }),
@@ -671,7 +780,7 @@ fn cap_panes(node: PaneNode, budget: &mut usize, overflow: &mut Vec<TerminalId>)
                 *budget -= 1;
                 Some(PaneNode::Pane(t))
             } else {
-                overflow.extend(t);
+                overflow.extend(t.terminal());
                 None
             }
         }
@@ -756,7 +865,7 @@ fn pane_slot_mut<'a>(
     node: &'a mut PaneNode,
     target: usize,
     seen: &mut usize,
-) -> Option<&'a mut Option<TerminalId>> {
+) -> Option<&'a mut PaneContent> {
     match node {
         PaneNode::Pane(t) => {
             let here = *seen;
@@ -781,23 +890,34 @@ impl PaneTree {
     /// only filled Pane, it returns `focused`. `focused` may itself be empty or
     /// out of range; the move then starts from that position.
     pub fn cycle_focus(&self, focused: usize, forward: bool) -> Option<usize> {
-        let panes = self.panes();
+        let panes = self.contents();
         let n = panes.len();
         (1..=n)
             .map(|step| if forward { (focused + step) % n } else { (focused % n + n - step % n) % n })
-            .find(|&i| panes[i].is_some())
+            .find(|&i| !panes[i].is_empty())
+    }
+
+    /// The Pane a new Terminal goes in: the first empty one, else `focused`
+    /// (clamped), else (it being a Claude pane) the first Terminal's.
+    pub fn slot_for_new(&self, focused: usize) -> usize {
+        let panes = self.contents();
+        let focused = focused.min(panes.len() - 1);
+        panes
+            .iter()
+            .position(PaneContent::is_empty)
+            .or_else(|| (!panes[focused].is_claude()).then_some(focused))
+            .or_else(|| panes.iter().position(|p| p.terminal().is_some()))
+            .unwrap_or(focused)
     }
 
     /// Put `id` in the first empty Pane in tree order; with none, in the Pane
-    /// at `focused` (clamped to the last Pane), reporting what it displaced.
+    /// at `focused` (clamped to the last Pane), reporting what it displaced. A
+    /// Claude pane is not displaced while a Terminal's Pane can be: when
+    /// `focused` is one, the first Terminal Pane takes the new Terminal.
     pub fn place_new(&mut self, id: TerminalId, focused: usize) -> Placement {
-        let panes = self.panes();
-        let pane = match panes.iter().position(|p| p.is_none()) {
-            Some(i) => i,
-            None => focused.min(panes.len() - 1),
-        };
-        let slot = pane_slot_mut(&mut self.root, pane, &mut 0).expect("index is in range");
-        let displaced = slot.replace(id);
+        let pane = self.slot_for_new(focused);
+        let slot= pane_slot_mut(&mut self.root, pane, &mut 0).expect("index is in range");
+        let displaced = std::mem::replace(slot, PaneContent::Terminal(id)).terminal();
         Placement { pane, displaced }
     }
 }
@@ -1002,32 +1122,32 @@ impl PaneTree {
         x: TerminalId,
         target: usize,
     ) -> Result<CentreDrop, DropRefusal> {
-        let panes = self.panes();
-        let Some(&there) = panes.get(target) else {
+        let panes = self.contents();
+        let Some(there) = panes.get(target).cloned() else {
             return Err(DropRefusal::NoSuchPane);
         };
         match self.position_of_terminal(x) {
             Some(from) if from == target => Err(DropRefusal::AlreadyHere),
             Some(from) => {
                 set_nth_pane(&mut self.root, from, there);
-                set_nth_pane(&mut self.root, target, Some(x));
+                set_nth_pane(&mut self.root, target, PaneContent::Terminal(x));
                 Ok(CentreDrop::Swapped)
             }
             None => {
-                set_nth_pane(&mut self.root, target, Some(x));
-                Ok(CentreDrop::Replaced { displaced: there })
+                set_nth_pane(&mut self.root, target, PaneContent::Terminal(x));
+                Ok(CentreDrop::Replaced { displaced: there.terminal() })
             }
         }
     }
 }
 
-/// Set the `n`th Pane's Terminal. A no-op if `n` is out of range.
-fn set_nth_pane(node: &mut PaneNode, n: usize, value: Option<TerminalId>) {
-    fn go(node: &mut PaneNode, n: &mut usize, value: Option<TerminalId>) -> bool {
+/// Set the `n`th Pane's content. A no-op if `n` is out of range.
+fn set_nth_pane(node: &mut PaneNode, n: usize, value: PaneContent) {
+    fn go(node: &mut PaneNode, n: &mut usize, value: &PaneContent) -> bool {
         match node {
             PaneNode::Pane(t) => {
                 if *n == 0 {
-                    *t = value;
+                    *t = value.clone();
                     return true;
                 }
                 *n -= 1;
@@ -1037,7 +1157,7 @@ fn set_nth_pane(node: &mut PaneNode, n: usize, value: Option<TerminalId>) {
         }
     }
     let mut n = n;
-    go(node, &mut n, value);
+    go(node, &mut n, &value);
 }
 
 // --- edge drop ---
@@ -1923,7 +2043,7 @@ mod focus_tests {
     fn tree(slots: &[Option<u64>]) -> PaneTree {
         let children = slots
             .iter()
-            .map(|s| Child { weight: 1.0, node: PaneNode::Pane(s.map(t)) })
+            .map(|s| Child { weight: 1.0, node: PaneNode::Pane(PaneContent::from_terminal(s.map(t))) })
             .collect();
         PaneTree { root: PaneNode::Split { axis: SplitAxis::Along, children } }
     }
@@ -2629,5 +2749,201 @@ mod hit_test_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod claude_pane_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn t(n: u64) -> TerminalId {
+        TerminalId(n)
+    }
+    fn key_of(id: TerminalId) -> Option<String> {
+        Some(format!("k{}", id.0))
+    }
+    fn id_of(k: &str) -> Option<TerminalId> {
+        k.strip_prefix('k')?.parse().ok().map(TerminalId)
+    }
+    fn child(node: PaneNode) -> Child {
+        Child { weight: 1.0, node }
+    }
+    fn following() -> PaneNode {
+        PaneNode::claude(ClaudePane::Following)
+    }
+    fn pinned(id: &str) -> PaneNode {
+        PaneNode::claude(ClaudePane::Pinned(id.into()))
+    }
+    fn row(nodes: Vec<PaneNode>) -> PaneTree {
+        PaneTree {
+            root: PaneNode::Split { axis: SplitAxis::Along, children: nodes.into_iter().map(child).collect() },
+        }
+    }
+
+    #[test]
+    fn both_claude_forms_round_trip() {
+        let tr = row(vec![PaneNode::filled(t(1)), following(), pinned("sess-1")]);
+        let back = PaneTree::from_json(&tr.to_json(key_of), id_of).unwrap();
+        assert_eq!(back, tr);
+        let single = PaneTree { root: pinned("abc") };
+        assert_eq!(PaneTree::from_json(&single.to_json(key_of), id_of).unwrap(), single);
+    }
+
+    #[test]
+    fn the_stored_forms_are_null_for_following_and_the_id_for_pinned() {
+        let v: serde_json::Value = serde_json::from_str(&PaneTree { root: following() }.to_json(key_of)).unwrap();
+        assert_eq!(v, json!({"claude": null}));
+        let v: serde_json::Value = serde_json::from_str(&PaneTree { root: pinned("s") }.to_json(key_of)).unwrap();
+        assert_eq!(v, json!({"claude": "s"}));
+    }
+
+    #[test]
+    fn terminals_only_trees_still_load() {
+        let old = r#"{"split":"along","children":[{"weight":1.0,"node":{"pane":"k1"}},{"weight":1.0,"node":{"pane":null}}]}"#;
+        let tr = PaneTree::from_json(old, id_of).unwrap();
+        assert_eq!(tr.panes(), vec![Some(t(1)), None]);
+        let n = normalize(StoredTree { json: old, focused: 0 }, &[], id_of);
+        assert_eq!(n.showing.tree, tr);
+    }
+
+    #[test]
+    fn extra_following_panes_are_dropped_on_load() {
+        let s = json!({"split": "along", "children": [
+            {"weight": 1.0, "node": {"claude": null}},
+            {"weight": 1.0, "node": {"pane": "k1"}},
+            {"weight": 1.0, "node": {"claude": null}},
+            {"weight": 1.0, "node": {"claude": "s1"}},
+        ]})
+        .to_string();
+        let n = normalize(StoredTree { json: &s, focused: 0 }, &[], id_of);
+        assert_eq!(
+            n.showing.tree.contents(),
+            vec![
+                PaneContent::Claude(ClaudePane::Following),
+                PaneContent::Terminal(t(1)),
+                PaneContent::Claude(ClaudePane::Pinned("s1".into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn one_following_pane_per_tab_counts_parked_groups_too() {
+        let showing = json!({"split": "along", "children": [
+            {"weight": 1.0, "node": {"pane": "k1"}}, {"weight": 1.0, "node": {"claude": null}}]})
+        .to_string();
+        let group = json!({"split": "along", "children": [
+            {"weight": 1.0, "node": {"pane": "k2"}}, {"weight": 1.0, "node": {"claude": null}}]})
+        .to_string();
+        let n = normalize(
+            StoredTree { json: &showing, focused: 0 },
+            &[StoredTree { json: &group, focused: 0 }],
+            id_of,
+        );
+        assert_eq!(n.showing.tree.following_position(), Some(1));
+        // The group's following pane went; one Pane is left, so it dissolves.
+        assert!(n.groups.is_empty());
+        assert_eq!(n.on_their_own, vec![t(2)]);
+    }
+
+    #[test]
+    fn pinned_panes_are_not_limited_and_normalising_is_idempotent() {
+        let s = json!({"split": "along", "children": [
+            {"weight": 1.0, "node": {"claude": "a"}},
+            {"weight": 1.0, "node": {"claude": "b"}},
+            {"weight": 1.0, "node": {"claude": null}}]})
+        .to_string();
+        let n = normalize(StoredTree { json: &s, focused: 0 }, &[], id_of);
+        assert_eq!(n.showing.tree.pane_count(), 3);
+        let again = n.showing.tree.to_json(key_of);
+        let n2 = normalize(StoredTree { json: &again, focused: 0 }, &[], id_of);
+        assert_eq!(n2.showing.tree, n.showing.tree);
+    }
+
+    #[test]
+    fn past_the_cap_the_first_four_panes_stay_claude_ones_included() {
+        let s = json!({"split": "along", "children": [
+            {"weight": 1.0, "node": {"pane": "k1"}}, {"weight": 1.0, "node": {"pane": "k2"}},
+            {"weight": 1.0, "node": {"pane": "k3"}}, {"weight": 1.0, "node": {"claude": "x"}}]})
+        .to_string();
+        let n = normalize(StoredTree { json: &s, focused: 0 }, &[], id_of);
+        assert_eq!(n.showing.tree.pane_count(), 4);
+        assert!(n.on_their_own.is_empty());
+    }
+
+    #[test]
+    fn a_claude_pane_splits_like_a_terminal_pane() {
+        let mut tr = PaneTree { root: following() };
+        assert_eq!(tr.split_focused(0, (100.0, 50.0), true), Some(1));
+        assert_eq!(tr.contents(), vec![PaneContent::Claude(ClaudePane::Following), PaneContent::Empty]);
+        let mut full = row(vec![PaneNode::filled(t(1)), following(), pinned("s"), PaneNode::empty()]);
+        assert!(!full.can_split());
+        assert_eq!(full.split_focused(1, (100.0, 50.0), true), None);
+    }
+
+    #[test]
+    fn removing_a_claude_pane_collapses_like_a_terminal() {
+        let mut tr = row(vec![PaneNode::filled(t(1)), following(), PaneNode::filled(t(2))]);
+        let focused = tr.remove_pane_at(1, 2);
+        assert_eq!(focused, 1);
+        assert_eq!(tr.panes(), vec![Some(t(1)), Some(t(2))]);
+        let mut two = row(vec![PaneNode::filled(t(1)), following()]);
+        two.remove_pane_at(1, 0);
+        assert_eq!(two, PaneTree { root: PaneNode::filled(t(1)) });
+        let mut alone = PaneTree { root: following() };
+        alone.remove_pane_at(0, 0);
+        assert_eq!(alone, PaneTree::single_empty());
+    }
+
+    #[test]
+    fn removing_a_terminal_leaves_the_claude_pane() {
+        let mut tr = row(vec![PaneNode::filled(t(1)), following()]);
+        assert_eq!(tr.remove_terminal(t(1), 0), Some(0));
+        assert_eq!(tr, PaneTree { root: following() });
+    }
+
+    #[test]
+    fn focus_cycles_through_claude_panes_but_skips_empty_ones() {
+        let tr = row(vec![PaneNode::filled(t(1)), PaneNode::empty(), following()]);
+        assert_eq!(tr.cycle_focus(0, true), Some(2));
+        assert_eq!(tr.cycle_focus(2, true), Some(0));
+        assert_eq!(tr.cycle_focus(0, false), Some(2));
+    }
+
+    #[test]
+    fn a_new_terminal_never_displaces_a_claude_pane_while_a_terminal_can_go() {
+        let mut tr = row(vec![PaneNode::filled(t(1)), following()]);
+        let placed = tr.place_new(t(2), 1);
+        assert_eq!((placed.pane, placed.displaced), (0, Some(t(1))));
+        assert_eq!(tr.following_position(), Some(1));
+        // An empty Pane still comes first.
+        let mut tr = row(vec![following(), PaneNode::empty()]);
+        assert_eq!(tr.place_new(t(3), 0).pane, 1);
+    }
+
+    #[test]
+    fn a_centre_drop_swaps_with_a_claude_pane_and_replaces_it_when_x_is_not_showing() {
+        let mut tr = row(vec![PaneNode::filled(t(1)), following()]);
+        assert_eq!(tr.drop_on_centre(t(1), 1), Ok(CentreDrop::Swapped));
+        assert_eq!(tr.contents(), vec![PaneContent::Claude(ClaudePane::Following), PaneContent::Terminal(t(1))]);
+        let mut tr = row(vec![PaneNode::filled(t(1)), following()]);
+        assert_eq!(tr.drop_on_centre(t(5), 1), Ok(CentreDrop::Replaced { displaced: None }));
+    }
+
+    #[test]
+    fn an_edge_drop_beside_a_claude_pane_respects_the_four_pane_limit() {
+        let mut tr = row(vec![PaneNode::filled(t(1)), following(), pinned("s"), PaneNode::filled(t(2))]);
+        assert_eq!(tr.drop_on_edge(t(9), 1, Edge::Left, true), Err(DropRefusal::FourPanes));
+        let mut tr = row(vec![PaneNode::filled(t(1)), following()]);
+        assert!(tr.drop_on_edge(t(9), 1, Edge::Right, true).is_ok());
+        assert_eq!(tr.pane_count(), 3);
+    }
+
+    #[test]
+    fn layout_gives_a_claude_pane_a_rect_with_no_terminal() {
+        let tr = row(vec![PaneNode::filled(t(1)), following()]);
+        let l = tr.layout((400.0, 200.0), Dock::Bottom);
+        assert_eq!(l.panes.len(), 2);
+        assert_eq!(l.panes[1].terminal, None);
     }
 }

@@ -1,7 +1,7 @@
 //! Panel rules with no Iced and no engine: sizes, which Terminal a pane
 //! shows, and what Cmd+J does. `PanelState` is the active Tab's panel state;
 //! other Tabs park theirs as a `StoredPanel` (keys, not ids).
-use super::pane_tree::{normalize, screen_axis, PaneNode, PaneTree, ScreenAxis, SplitAxis, StoredTree};
+use super::pane_tree::{normalize, screen_axis, PaneContent, PaneNode, PaneTree, ScreenAxis, SplitAxis, StoredTree};
 use super::TerminalId;
 use crate::db::panel_states::{StoredGroup, StoredPanel};
 use crate::window_arrangement::{Arrangement, Dock as ArrangedDock};
@@ -92,7 +92,7 @@ impl Group {
 }
 
 /// Run `f` on every Pane's Terminal slot, in tree order, with its position.
-fn for_each_pane(node: &mut PaneNode, seen: &mut usize, f: &mut impl FnMut(usize, &mut Option<TerminalId>)) {
+fn for_each_pane(node: &mut PaneNode, seen: &mut usize, f: &mut impl FnMut(usize, &mut PaneContent)) {
     match node {
         PaneNode::Pane(t) => {
             f(*seen, t);
@@ -107,7 +107,7 @@ fn for_each_pane(node: &mut PaneNode, seen: &mut usize, f: &mut impl FnMut(usize
 }
 
 impl PaneTree {
-    fn each_pane(&mut self, mut f: impl FnMut(usize, &mut Option<TerminalId>)) {
+    fn each_pane(&mut self, mut f: impl FnMut(usize, &mut PaneContent)) {
         for_each_pane(&mut self.root, &mut 0, &mut f);
     }
 }
@@ -191,12 +191,15 @@ impl PanelState {
         let groups = std::mem::take(&mut self.groups);
         for mut g in groups {
             let focused = g.focused_terminal();
-            while let Some(at) =
-                g.tree.panes().iter().position(|p| p.is_none_or(|id| !keep(id) || seen.contains(&id)))
-            {
+            while let Some(at) = g.tree.contents().iter().position(|p| match p {
+                PaneContent::Empty => true,
+                PaneContent::Terminal(id) => !keep(*id) || seen.contains(id),
+                PaneContent::Claude(_) => false,
+            }) {
                 g.tree.remove_pane_at(at, 0);
             }
-            if g.tree.pane_count() < 2 {
+            // A split with no Terminal can't be reached from the strip.
+            if g.tree.pane_count() < 2 || g.members().next().is_none() {
                 continue;
             }
             seen.extend(g.members());
@@ -206,9 +209,12 @@ impl PanelState {
     }
 
     /// Park the group showing when it is a split, so it can come back.
-    /// A single pane is a Terminal alone and needs no group.
+    /// A single pane is a Terminal alone and needs no group. A Claude pane
+    /// counts as a pane here, so it parks and returns with its split; a split
+    /// with no Terminal has no way back and isn't parked.
     fn park_shown(&mut self) {
-        if self.shown_members().count() < 2 {
+        let filled = self.tree.contents().iter().filter(|c| !c.is_empty()).count();
+        if filled < 2 || self.shown_members().next().is_none() {
             return;
         }
         self.groups.push(Group { tree: self.tree.clone(), focused: self.focused_pane });
@@ -242,7 +248,7 @@ impl PanelState {
     }
 
     fn show_alone(&mut self, id: Option<TerminalId>) {
-        self.tree = PaneTree { root: PaneNode::Pane(id) };
+        self.tree = PaneTree { root: PaneNode::Pane(PaneContent::from_terminal(id)) };
         self.focused_pane = 0;
     }
 
@@ -285,8 +291,8 @@ impl PanelState {
         let trees = std::iter::once(&mut self.tree).chain(self.groups.iter_mut().map(|g| &mut g.tree));
         for tree in trees {
             tree.each_pane(|_, p| {
-                if *p == Some(old) {
-                    *p = Some(new);
+                if p.terminal() == Some(old) {
+                    *p = PaneContent::Terminal(new);
                 }
             });
         }
@@ -317,9 +323,9 @@ impl PanelState {
     pub fn assign(&mut self, slot: usize, id: TerminalId) {
         self.tree.each_pane(|at, p| {
             if at == slot {
-                *p = Some(id);
-            } else if *p == Some(id) {
-                *p = None;
+                *p = PaneContent::Terminal(id);
+            } else if p.terminal() == Some(id) {
+                *p = PaneContent::Empty;
             }
         });
     }
@@ -327,11 +333,7 @@ impl PanelState {
     /// Where "New Terminal" puts its shell: the first empty pane, else the
     /// focused one.
     pub fn slot_for_new(&self) -> usize {
-        self.tree
-            .panes()
-            .iter()
-            .position(Option::is_none)
-            .unwrap_or_else(|| self.focused_pane.min(self.pane_count() - 1))
+        self.tree.slot_for_new(self.focused_pane)
     }
 
     /// Show `id` in the first empty Pane, else the focused one, and focus that
@@ -342,9 +344,9 @@ impl PanelState {
         placed
     }
 
-    /// Whether every pane holds a Terminal (a new one would displace one).
+    /// Whether every pane holds something (a new Terminal would displace one).
     pub fn is_full(&self) -> bool {
-        self.tree.panes().iter().all(Option::is_some)
+        self.tree.contents().iter().all(|c| !c.is_empty())
     }
 
     /// The panes after the team's Terminals changed: a Pane whose Terminal
@@ -356,7 +358,7 @@ impl PanelState {
         let mut seen: Vec<TerminalId> = Vec::new();
         let mut at = 0;
         while at < self.tree.pane_count() {
-            match self.tree.panes()[at] {
+            match self.tree.contents()[at].terminal() {
                 Some(id) if !owned_by_team.contains(&id) || seen.contains(&id) => {
                     self.focused_pane = self.tree.remove_pane_at(at, self.focused_pane);
                 }
