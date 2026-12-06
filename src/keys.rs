@@ -48,6 +48,9 @@ pub fn handle_key_press(
                 Some(Message::Tab(TabMessage::ReopenClosed))
             }
             "b" | "B" if modifiers.command() && !modifiers.shift() => Some(Message::ToggleSidebar),
+            "l" | "L" if modifiers.command() && modifiers.shift() => {
+                Some(Message::Terminal(crate::terminal::TerminalMessage::ToggleClaudePanel))
+            }
             "j" | "J" if modifiers.command() && modifiers.shift() => Some(Message::Terminal(
                 crate::terminal::TerminalMessage::Hide,
             )),
@@ -325,6 +328,25 @@ mod tests {
         assert!(!matches!(
             handle_key_press(Key::Character("u".into()), Modifiers::COMMAND, false, false, true),
             Some(Message::OpenSessionArchive)
+        ));
+    }
+
+    #[test]
+    fn cmd_shift_l_toggles_the_claude_panel() {
+        use crate::terminal::TerminalMessage as T;
+        let mods = Modifiers::COMMAND | Modifiers::SHIFT;
+        for key in ["L", "l"] {
+            assert!(matches!(
+                handle_key_press(Key::Character(key.into()), mods, false, false, true),
+                Some(Message::Terminal(T::ToggleClaudePanel))
+            ));
+        }
+        // Not under a modal or the palette; plain Shift+L is still Labels.
+        assert!(handle_key_press(Key::Character("L".into()), mods, true, false, true).is_none());
+        assert!(handle_key_press(Key::Character("L".into()), mods, true, true, true).is_none());
+        assert!(matches!(
+            handle_key_press(Key::Character("L".into()), Modifiers::SHIFT, false, false, true),
+            Some(Message::OpenLabels)
         ));
     }
 

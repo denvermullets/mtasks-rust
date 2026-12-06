@@ -1500,11 +1500,11 @@ fn menu_row<'a>(label: &'a str, detail: Option<String>, on_press: Option<Message
 /// The menu's "Show Claude panel" row.
 fn claude_menu_row<'a>(claude: crate::palette_results::ClaudePanelCommand) -> Element<'a, Message> {
     use crate::palette_results::ClaudePanelCommand as C;
-    let on = claude == C::Available;
+    let on = claude != C::Hidden;
     menu_row(
-        "Show Claude panel",
+        claude.label().unwrap_or("Show Claude panel"),
         Some("Open the Claude panel for this tab".to_string()),
-        on.then_some(Message::Terminal(TerminalMessage::ShowClaudePanel)),
+        on.then_some(Message::Terminal(TerminalMessage::ToggleClaudePanel)),
     )
 }
 
