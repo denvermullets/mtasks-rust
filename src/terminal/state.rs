@@ -2882,6 +2882,23 @@ mod tests {
     }
 
     #[test]
+    fn choosing_another_terminal_parks_a_claude_pane_with_its_split_and_choosing_back_restores_it() {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a"), record("k2", "a")]);
+        t.restore_panel(&panel("single", [Some("k1"), None, None, None]));
+        t.sync(Some(&a()));
+        let (k1, k2) = (t.roster.id_of_key("k1").unwrap(), t.roster.id_of_key("k2").unwrap());
+        let _ = t.update(TerminalMessage::ShowClaudePane, Some(&a()));
+        let split = t.panel.tree.clone();
+        let _ = t.update(TerminalMessage::Select(k2), Some(&a()));
+        assert_eq!((t.panel.pane_count(), t.panel.slots()[0]), (1, Some(k2)));
+        assert_eq!(t.panel.groups.len(), 1, "k1 and the Claude pane are parked together");
+        let _ = t.update(TerminalMessage::Select(k1), Some(&a()));
+        assert_eq!(t.panel.tree, split);
+        assert!(t.panel.groups.is_empty());
+    }
+
+    #[test]
     fn show_claude_pane_at_four_panes_does_nothing() {
         let mut t = grid_of_four();
         let before = t.panel.tree.clone();
