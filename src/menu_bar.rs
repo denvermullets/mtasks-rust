@@ -32,7 +32,7 @@
 //! `Entry::keyed("Title", || Message::Foo, KeyEquiv::cmd("l"))` for a
 //! menu-owned shortcut, and `Entry::Separator`. No other code changes.
 
-use crate::app::Message;
+use crate::app::{Message, TabMessage, View};
 use iced::futures::stream::BoxStream;
 use iced::futures::StreamExt;
 
@@ -89,6 +89,20 @@ pub struct Menu {
 
 /// The app's menus, in menu-bar order (after the app and Edit menus, before Window).
 pub static MENUS: &[Menu] = &[
+    // Every shortcut here is keys.rs's (Cmd+], Cmd+[, Cmd+P, Cmd+K, Shift+I), so no item owns a key.
+    Menu {
+        title: "Go",
+        entries: &[
+            Entry::item("My Issues", || Message::NavigateToView(View::MyIssues)),
+            Entry::item("Inbox", || Message::NavigateToView(View::Inbox)),
+            Entry::Separator,
+            Entry::item("Next Tab", || Message::Tab(TabMessage::Cycle(1))),
+            Entry::item("Previous Tab", || Message::Tab(TabMessage::Cycle(-1))),
+            Entry::Separator,
+            Entry::item("Next Needs-you Terminal", || Message::GoToNextNeedsYouTerminal),
+            Entry::item("Command Palette\u{2026}", || Message::OpenCommandPalette),
+        ],
+    },
     // Debug builds only: a menu to check the click -> Message path by hand.
     #[cfg(debug_assertions)]
     Menu {
@@ -315,6 +329,37 @@ mod tests {
         assert!(matches!(message_in(TEST_MENUS, 1), Some(Message::ToggleSidebar)));
         assert!(matches!(message_in(TEST_MENUS, 2), Some(Message::CloseModal)));
         assert!(message_in(TEST_MENUS, 3).is_none());
+    }
+
+    /// The message of the item titled `title` in the menu titled `menu`.
+    fn click(menu: &str, title: &str) -> Message {
+        let m = MENUS.iter().find(|m| m.title == menu).expect("menu");
+        m.entries
+            .iter()
+            .find_map(|e| match e {
+                Entry::Item(i) if i.title == title => Some((i.message)()),
+                _ => None,
+            })
+            .expect("item")
+    }
+
+    #[test]
+    fn go_menu_items_send_the_messages_of_their_shortcuts_and_sidebar_entries() {
+        assert!(matches!(click("Go", "My Issues"), Message::NavigateToView(View::MyIssues)));
+        assert!(matches!(click("Go", "Inbox"), Message::NavigateToView(View::Inbox)));
+        assert!(matches!(click("Go", "Next Tab"), Message::Tab(TabMessage::Cycle(1))));
+        assert!(matches!(click("Go", "Previous Tab"), Message::Tab(TabMessage::Cycle(-1))));
+        assert!(matches!(click("Go", "Next Needs-you Terminal"), Message::GoToNextNeedsYouTerminal));
+        assert!(matches!(click("Go", "Command Palette\u{2026}"), Message::OpenCommandPalette));
+    }
+
+    #[test]
+    fn go_menu_has_no_menu_owned_shortcuts() {
+        let go = MENUS.iter().find(|m| m.title == "Go").unwrap();
+        assert!(go.entries.iter().all(|e| match e {
+            Entry::Separator => true,
+            Entry::Item(i) => i.key.is_none(),
+        }));
     }
 
     #[test]
