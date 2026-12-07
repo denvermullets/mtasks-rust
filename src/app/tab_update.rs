@@ -400,6 +400,44 @@ impl App {
         }
     }
 
+    /// JRST-828: tell the Host the open Tabs (id, name, team, project) when
+    /// they differ from what it was last told, and once on connect. Builds
+    /// nothing while the link is down or the Host is off.
+    pub(super) fn send_host_tabs(&mut self) {
+        use crate::host_client::tabs;
+        use jait_proto::control::Call;
+        if !self.host.is_enabled() {
+            return;
+        }
+        let up = self.host.is_up();
+        let mut sync = std::mem::take(&mut self.host_tabs);
+        let list = || {
+            let Some(set) = &self.tab_set else {
+                return Vec::new();
+            };
+            let pages = self.tab_pages(set);
+            let labels = self.tab_labels();
+            let facts = set.tabs().iter().zip(&pages).zip(&labels).map(|((tab, page), (name, _))| tabs::TabFacts {
+                id: tab.id.to_string(),
+                name,
+                team: match &tab.key {
+                    TabKey::Team(id) => Some(id.as_str()),
+                    _ => None,
+                },
+                project: match page {
+                    Page::Project(id) => Some(id.as_str()),
+                    _ => None,
+                },
+            });
+            tabs::build(facts)
+        };
+        let next = sync.next(up, list);
+        self.host_tabs = sync;
+        if let Some(tabs) = next {
+            self.host.handle().map(|h| h.call(Call::SetTabs { tabs }));
+        }
+    }
+
     /// The page each Tab would return to on relaunch, in bar order. The
     /// active Tab reads the live view; a parked one its parked view; a Tab
     /// restored but not focused yet keeps the page it was stored with.

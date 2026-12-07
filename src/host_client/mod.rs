@@ -21,6 +21,7 @@ mod link;
 pub mod roster;
 pub mod login_item;
 mod spawn;
+pub mod tabs;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
