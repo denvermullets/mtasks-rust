@@ -174,6 +174,14 @@ pub async fn serve(ctx: Arc<Ctx>, mut ws: Connection, mut stop: watch::Receiver<
         None => return,
     };
 
+    // A waiting Host upgrade (JRST-842): the desktop shows its restart action.
+    if ctx.is_update_waiting() {
+        let text = ServerMessage::Event(Event::UpdateWaiting { waiting: true }).encode();
+        if ws.send(Message::text(text)).await.is_err() {
+            return;
+        }
+    }
+
     // Hello `resume` (JRST-802): re-attach each Open Terminal the client names,
     // from the seq it last saw. Not-Open ids are skipped. Frames queue on the
     // session's channel and are sent by the loop below, after the roster.

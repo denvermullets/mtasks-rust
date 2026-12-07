@@ -169,6 +169,15 @@ pub enum Call {
     /// Stop every Open Terminal (local socket only): each shell ends, the
     /// records stay Stopped, the Host keeps running (ADR 0008).
     StopAll,
+    /// "Restart Terminals to update" (local socket only, JRST-842): stop every
+    /// Open Terminal so the waiting Host upgrade can run (ADR 0008). Refused
+    /// when no upgrade is waiting; a Busy Terminal needs `confirm`, otherwise
+    /// `NeedsConfirm` and nothing changes. The Host may exec before the answer
+    /// is sent, so the client treats a dropped connection as success.
+    RestartToUpdate {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        confirm: bool,
+    },
     /// The foreground process (group leader) of each listed Terminal's PTY
     /// (local socket only), for the desktop's Claude watcher. Open Terminals
     /// get their pid; Stopped or unknown ones are answered with `pid: None`.
@@ -482,6 +491,10 @@ pub enum Event {
     /// again with [`Call::ListDevices`]. Carries no list: it goes to every
     /// client and the list is local-only.
     DevicesChanged {},
+    /// A newer Host binary is installed (`waiting: true`) and will take over once
+    /// no Terminal is Open, or no longer is. Also sent right after the roster
+    /// when a client connects while one is waiting.
+    UpdateWaiting { waiting: bool },
     /// A device is asking to pair (local socket only); the desktop shows Approve.
     Pairing { pairing_id: String, node_name: String, login: String },
     /// An event from a newer Host. Never sent; decodes to "ignore".
@@ -896,6 +909,23 @@ mod tests {
         assert_eq!(v["type"], "detach");
         assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, call)));
         assert_eq!(Response::ok(6, &Done {}).result_as::<Done>(), Some(Done {}));
+    }
+
+    #[test]
+    fn restart_to_update_roundtrips() {
+        let text = Request::new(4, Call::RestartToUpdate { confirm: true }).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "restart_to_update");
+        assert_eq!(v["confirm"], true);
+        let call = Call::RestartToUpdate { confirm: false };
+        let text = Request::new(5, call.clone()).encode();
+        assert!(!text.contains("confirm"));
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(5, call)));
+        let ev = Event::UpdateWaiting { waiting: true };
+        let text = ServerMessage::Event(ev.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "update_waiting");
+        assert_eq!(ServerMessage::decode(&text).unwrap(), Decoded::Message(ServerMessage::Event(ev)));
     }
 
     #[test]

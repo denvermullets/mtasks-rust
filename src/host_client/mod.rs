@@ -35,6 +35,7 @@ mod spawn;
 pub mod tabs;
 pub mod terminals;
 pub mod version;
+pub mod update;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
