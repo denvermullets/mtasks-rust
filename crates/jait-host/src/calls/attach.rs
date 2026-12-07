@@ -8,6 +8,22 @@ use crate::host::Ctx;
 use crate::live::AttachError;
 use crate::session::Session;
 
+/// `resume`: attach an Open Terminal from `last_seq` (replay if the ring has it,
+/// else a snapshot). A Terminal that is not Open is NotFound.
+pub async fn resume(
+    ctx: &Ctx,
+    session: &Session,
+    id: RequestId,
+    terminal_id: String,
+    last_seq: u64,
+) -> Response {
+    match ctx.resume(session, &terminal_id, last_seq).await {
+        Ok((seq, replayed)) => Response::ok(id, &jait_proto::control::ResumeResult { seq, replayed }),
+        Err(AttachError::NotFound) => Response::err(id, ErrorCode::NotFound, "no such open Terminal"),
+        Err(AttachError::Internal(m)) => Response::err(id, ErrorCode::Internal, m),
+    }
+}
+
 pub async fn handle(ctx: &Ctx, session: &Session, id: RequestId, terminal_id: String) -> Response {
     match ctx.attach(session, &terminal_id).await {
         Ok(seq) => Response::ok(id, &AttachResult { seq }),
