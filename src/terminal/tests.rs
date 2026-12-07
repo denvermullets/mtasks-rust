@@ -397,7 +397,7 @@ fn fifty_spawns_and_closes_leave_nothing_behind() {
     );
 }
 
-/// Only `engine.rs` may name the engine crates, so an unstable API stays in one file.
+/// Only the engine area (`engine.rs` and `engine/`) may name the engine crates, so an unstable API stays in one place.
 #[test]
 fn only_the_engine_file_touches_the_engine_crates() {
     fn scan(dir: &std::path::Path, hits: &mut Vec<String>) {
@@ -417,8 +417,12 @@ fn only_the_engine_file_touches_the_engine_crates() {
     }
     let mut hits = vec![];
     scan(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut hits);
-    assert_eq!(hits.len(), 1, "files naming the engine crates: {hits:?}");
-    assert!(hits[0].ends_with("src/terminal/engine.rs"), "{hits:?}");
+    assert!(!hits.is_empty(), "the scan found nothing");
+    let outside: Vec<_> = hits
+        .iter()
+        .filter(|h| !h.ends_with("src/terminal/engine.rs") && !h.contains("src/terminal/engine/"))
+        .collect();
+    assert!(outside.is_empty(), "files outside the engine area naming the engine crates: {outside:?}");
 }
 
 /// A shell that asks `CSI ?996n`, then prints the 9-byte reply as plain characters.
