@@ -10968,7 +10968,7 @@ impl App {
                 modal_layer(confirm).into()
             }
             Modal::TabCloseConfirm(key) => {
-                let names = self.terminals.busy_names(*key);
+                let names = self.tab_busy_names(*key);
                 let body = match names.as_slice() {
                     [one] => format!("A program is still running in \"{one}\". Closing this Tab will stop it."),
                     many => format!(

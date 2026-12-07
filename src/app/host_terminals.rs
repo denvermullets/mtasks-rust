@@ -51,6 +51,34 @@ impl App {
         }
     }
 
+    /// JRST-870: the Tab's running Host Terminals (none while the link is down).
+    fn host_stop_targets(&self, tab: crate::tabs::TabId) -> Vec<terminals::StopTarget> {
+        if !self.host.is_up() {
+            return Vec::new();
+        }
+        terminals::stop_targets(&self.terminals.record_names(), &tab.to_string(), self.host.roster().entries())
+    }
+
+    /// Names of the Terminals in a Tab with a program running, local or Host.
+    pub(super) fn tab_busy_names(&self, tab: crate::tabs::TabId) -> Vec<String> {
+        let mut names = self.terminals.busy_names(tab);
+        names.extend(self.host_stop_targets(tab).into_iter().filter(|t| t.busy).map(|t| t.name));
+        names
+    }
+
+    /// JRST-870: the Tab is closing but may come back, so its Host Terminals
+    /// stop and keep their records (Stopped; they start on first show). Sent
+    /// untracked; the roster delta is the answer. Call before the strip
+    /// forgets anything.
+    pub(super) fn host_stop_tab(&mut self, tab: crate::tabs::TabId) {
+        let targets = self.host_stop_targets(tab);
+        if let Some(h) = self.host.handle() {
+            for t in targets {
+                h.call(terminals::stop_call(&t.key));
+            }
+        }
+    }
+
     /// Close through the Host; `confirm` once the user agreed to stop a
     /// running program.
     pub(super) fn host_close(&mut self, id: TerminalId, confirm: bool) {

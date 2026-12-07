@@ -169,6 +169,15 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         confirm: bool,
     },
+    /// Stop one Terminal (local socket only, JRST-870): its shell ends and the
+    /// record stays, Stopped; it starts again on its next Attach. A Busy
+    /// Terminal needs `confirm`, otherwise `NeedsConfirm` and nothing changes.
+    /// Stopping an already Stopped Terminal succeeds. Answers `Done {}`.
+    Stop {
+        terminal_id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        confirm: bool,
+    },
     /// Stop every Open Terminal (local socket only): each shell ends, the
     /// records stay Stopped, the Host keeps running (ADR 0008).
     StopAll,
@@ -977,6 +986,20 @@ mod tests {
         assert_eq!(Response::ok(6, &r).result_as::<TabsResult>(), Some(r));
         let ev = serde_json::to_string(&Event::Tabs { tabs: tabs.clone() }).unwrap();
         assert_eq!(serde_json::from_str::<Event>(&ev).unwrap(), Event::Tabs { tabs });
+    }
+
+    #[test]
+    fn stop_roundtrip() {
+        let stop = Call::Stop { terminal_id: "x".into(), confirm: true };
+        let text = Request::new(6, stop.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "stop");
+        assert_eq!(v["confirm"], true);
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, stop)));
+        let plain = Call::Stop { terminal_id: "x".into(), confirm: false };
+        let text = Request::new(7, plain.clone()).encode();
+        assert!(!text.contains("confirm"));
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(7, plain)));
     }
 
     #[test]

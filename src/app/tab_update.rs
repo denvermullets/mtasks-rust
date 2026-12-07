@@ -186,7 +186,7 @@ impl App {
         let Some(tab) = self.tab_set.as_ref().and_then(|s| s.tabs().get(index)).cloned() else {
             return Task::none();
         };
-        if !confirmed && !self.terminals.busy_names(tab.id).is_empty() {
+        if !confirmed && !self.tab_busy_names(tab.id).is_empty() {
             self.modal = super::Modal::TabCloseConfirm(tab.id);
             return Task::none();
         }
@@ -221,6 +221,7 @@ impl App {
         }
         // Shells stop; the records stay for Cmd+Shift+T.
         self.terminals.stop_tab(closed.tab.id);
+        self.host_stop_tab(closed.tab.id);
         if closed.tab.id == from.id {
             self.discard_live_composers();
         }

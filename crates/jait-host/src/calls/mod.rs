@@ -33,6 +33,7 @@ mod set_tabs;
 mod rename;
 mod report_size;
 mod restart_to_update;
+mod stop;
 mod stop_all;
 
 use crate::host::Ctx;
@@ -51,6 +52,7 @@ pub fn is_local_only(call: &Call) -> bool {
             | Call::Reorder { .. }
             | Call::MoveToTab { .. }
             | Call::StopAll
+            | Call::Stop { .. }
             | Call::RestartToUpdate { .. }
             | Call::BeginPairing
             | Call::EndPairing
@@ -94,6 +96,7 @@ pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
         }
         Call::SetTabs { tabs } => set_tabs::handle(ctx, session, req.id, tabs).await,
         Call::ListTabs => set_tabs::list(ctx, req.id).await,
+        Call::Stop { terminal_id, confirm } => stop::handle(ctx, session, req.id, terminal_id, confirm).await,
         Call::StopAll => stop_all::handle(ctx, session, req.id).await,
         Call::RestartToUpdate { confirm } => restart_to_update::handle(ctx, session, req.id, confirm).await,
         Call::ForegroundPid { terminal_ids } => foreground_pid::handle(ctx, session, req.id, terminal_ids).await,
