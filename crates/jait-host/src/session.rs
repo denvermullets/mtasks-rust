@@ -25,7 +25,8 @@ use crate::tailnet::Origin;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_tungstenite::WebSocketStream;
 
-/// How long a client has to send `hello` before it is dropped.
+/// How long an unauthenticated peer has to finish the upgrade and send `hello`
+/// before it is dropped (the approval wait has its own, longer limit).
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What a call handler knows about the connection it is serving.
@@ -135,7 +136,7 @@ pub async fn serve<S>(
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let hello = tokio::select! {
-        r = tokio::time::timeout(HELLO_TIMEOUT, read_hello(&mut ws)) => match r {
+        r = tokio::time::timeout(ctx.hello_timeout(), read_hello(&mut ws)) => match r {
             Ok(Some(h)) => h,
             Ok(None) => return,
             Err(_) => {

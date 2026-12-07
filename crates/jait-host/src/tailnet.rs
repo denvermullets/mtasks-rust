@@ -331,7 +331,9 @@ async fn accept_loop(
                 let Ok((stream, peer)) = accepted else { continue };
                 let (ctx, backend, stop) = (ctx.clone(), backend.clone(), stop.clone());
                 conns.spawn(async move {
-                    if let Some((conn, who)) = handshake(stream, peer.ip(), &backend).await {
+                    // A peer that never finishes the upgrade is dropped at the hello deadline.
+                    let upgraded = tokio::time::timeout(ctx.hello_timeout(), handshake(stream, peer.ip(), &backend));
+                    if let Ok(Some((conn, who))) = upgraded.await {
                         crate::session::serve(ctx, conn, stop, Origin::Tailnet(who)).await;
                     }
                 });

@@ -47,9 +47,21 @@ pub struct Ctx {
     pub tailnet: crate::tailnet::Tailnet,
     /// Live device connections, so removing a device can end them (JRST-857).
     pub device_sessions: crate::device_sessions::DeviceSessions,
+    /// The deadline for an unauthenticated peer's upgrade + `hello` (tests shorten it).
+    hello_timeout: Mutex<std::time::Duration>,
 }
 
 impl Ctx {
+    /// How long a peer has to upgrade and send `hello` before it is dropped.
+    pub fn hello_timeout(&self) -> std::time::Duration {
+        *self.hello_timeout.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Tests only: shorten the hello deadline.
+    pub fn set_hello_timeout(&self, t: std::time::Duration) {
+        *self.hello_timeout.lock().unwrap_or_else(|p| p.into_inner()) = t;
+    }
+
     /// Push an event to every connected client. No clients is fine.
     pub fn broadcast(&self, event: Event) {
         let _ = self.events.send(event);
@@ -233,6 +245,7 @@ impl Host {
             update_waiting: Default::default(),
             tailnet: Default::default(),
             device_sessions: Default::default(),
+            hello_timeout: Mutex::new(crate::session::HELLO_TIMEOUT),
         });
         crate::live::spawn_reaper(&ctx, exits);
         crate::live::spawn_catch_up(&ctx, catch_ups);
@@ -298,8 +311,9 @@ async fn accept_loop(listener: Listener, ctx: Arc<Ctx>, mut stop: watch::Receive
                 let ctx = ctx.clone();
                 let stop = stop.clone();
                 conns.spawn(async move {
-                    // Handshake in the connection's own task: a slow client cannot stall accept.
-                    if let Ok(conn) = peer.handshake().await {
+                    // Handshake in the connection's own task: a slow client cannot stall accept,
+                    // and one that never upgrades is dropped at the hello deadline.
+                    if let Ok(Ok(conn)) = tokio::time::timeout(ctx.hello_timeout(), peer.handshake()).await {
                         crate::session::serve(ctx, conn, stop, crate::tailnet::Origin::Local).await;
                     }
                 });
