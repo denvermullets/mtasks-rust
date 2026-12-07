@@ -9,7 +9,7 @@
 //! Which Terminals the panel shows is a `Scope`: the active Tab's (ADR 0004),
 //! whatever page it is on. The app passes it in with every call.
 //!
-//! The app calls `sync` after every message. It reconciles what the engine is
+//! The app calls `sync` after every message. It reconciles what the Host is
 //! told (visible, size, theme) with what is on screen, sending only changes.
 
 use std::collections::HashMap;
@@ -1121,7 +1121,7 @@ impl TerminalState {
         Task::none()
     }
 
-    /// Reconcile the engine and the canvas with the current strip and layout.
+    /// Reconcile the Host and the canvas with the current strip and layout.
     /// Cheap when nothing changed: it sends only differences.
     pub fn sync(&mut self, scope: Option<&Scope>) {
         if scope.is_none() || !self.panel.visible {
@@ -2644,7 +2644,7 @@ impl TerminalState {
     }
 
     /// The selected text of a Host Terminal's mirror, `None` when it has none
-    /// (or the Terminal is not mirrored: the local engine answers then).
+    /// (or the Terminal is not mirrored yet).
     pub fn host_selection_text(&self, id: TerminalId) -> Option<String> {
         if self.mirrors.is_empty() {
             return None;
@@ -2666,8 +2666,8 @@ impl TerminalState {
     }
 }
 
-/// The notice for a shell whose folder can't be used: the engine starts it in
-/// home instead (`engine::spawn`). `None` when the folder is fine. A folder in
+/// The notice for a shell whose folder can't be used: the Host starts it in
+/// home instead (jait-term's `engine`). `None` when the folder is fine. A folder in
 /// Documents, Desktop or Downloads can look missing when macOS has not let
 /// JAIT read it.
 fn unusable_dir_notice(dir: &std::path::Path) -> Option<String> {
