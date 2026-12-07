@@ -134,6 +134,27 @@ impl App {
         self.terminals.host_place_expected();
     }
 
+    /// JRST-824: tell the Host each shown Host Terminal's Pane size and which
+    /// one is focused, only what changed since the last message. Nothing
+    /// while the link is down (the next connect starts from scratch).
+    pub(super) fn send_host_report(&mut self) {
+        if !self.host.is_enabled() {
+            return;
+        }
+        if !self.host.is_up() {
+            self.host_report.reset();
+            return;
+        }
+        let roster = self.host.roster();
+        let want = self.terminals.host_wants(|key| roster.get(key).is_some());
+        let calls = self.host_report.next(&want);
+        if let Some(handle) = self.host.handle() {
+            for call in calls {
+                handle.call(call);
+            }
+        }
+    }
+
     /// Send the strip's own changes (rename, forgotten Tab) to the Host.
     pub(super) fn send_host_ops(&mut self) {
         let ops = self.terminals.take_outgoing();

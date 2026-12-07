@@ -18,6 +18,7 @@
 mod connection;
 pub mod import;
 mod link;
+pub mod report;
 pub mod roster;
 pub mod login_item;
 mod spawn;
