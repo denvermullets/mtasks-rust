@@ -57,6 +57,7 @@ pub fn stopped_entry(r: &terminals::TerminalRecord) -> RosterEntry {
         busy: false,
         input_holder: None,
         ended: None,
+        position: r.position.max(0) as u32,
     }
 }
 
@@ -161,6 +162,30 @@ impl Roster {
         g.revision
     }
 
+    /// Apply a new Tab/order for Terminals as `(terminal_id, tab_id, position)`
+    /// (from the store after a reorder or move). One revision and one delta
+    /// carrying only the entries that changed; the roster is kept in Tab then
+    /// position order. Returns the current revision (unchanged if nothing differs).
+    pub fn reposition(&self, places: &[(String, String, u32)]) -> Revision {
+        let mut g = self.lock();
+        let mut changed = Vec::new();
+        for (id, tab, pos) in places {
+            if let Some(e) = g.entries.iter_mut().find(|e| e.terminal_id == *id) {
+                if e.tab_id.as_deref() != Some(tab.as_str()) || e.position != *pos {
+                    e.tab_id = Some(tab.clone());
+                    e.position = *pos;
+                    changed.push(e.clone());
+                }
+            }
+        }
+        if changed.is_empty() {
+            return g.revision;
+        }
+        g.entries.sort_by(|a, b| (&a.tab_id, a.position).cmp(&(&b.tab_id, b.position)));
+        self.publish(&mut g, changed, vec![]);
+        g.revision
+    }
+
     /// Bump the revision and broadcast the delta. Caller holds the lock.
     fn publish(&self, g: &mut Inner, upserted: Vec<RosterEntry>, removed: Vec<String>) {
         g.revision += 1;
@@ -191,6 +216,7 @@ mod tests {
             busy: false,
             input_holder: None,
             ended: None,
+            position: 0,
         }
     }
 
