@@ -419,6 +419,8 @@ pub struct TerminalState {
     claude_focus: HashMap<TabId, TerminalId>,
     /// The Claude panel's pin picker is open.
     claude_picker: bool,
+    /// A stored layout kept whole until the Host answers (JRST-819).
+    held_panel: Option<StoredPanel>,
 }
 
 /// A banner about one Terminal, for the app to post. A click on it reveals
@@ -485,6 +487,7 @@ impl TerminalState {
             activity: super::activity::ActivityProbe::new(),
             claude_focus: HashMap::new(),
             claude_picker: false,
+            held_panel: None,
         }
     }
 
@@ -496,6 +499,9 @@ impl TerminalState {
 
     /// The live panel as stored, panes by record key.
     pub fn stored_panel(&self) -> StoredPanel {
+        if let Some(held) = &self.held_panel {
+            return held.clone();
+        }
         self.panel.to_stored(|id| self.roster.key_of(id))
     }
 
@@ -504,6 +510,15 @@ impl TerminalState {
     /// was last sent is kept: `sync` resizes any that the new panel shows at
     /// another size.
     pub fn restore_panel(&mut self, stored: &StoredPanel) {
+        self.restore_panel_when(stored, true);
+    }
+
+    /// `restore_panel`, but with the Host on, Panes for unknown ids may only be
+    /// dropped once the Host has answered (`panel::may_drop_unknown`). Before
+    /// that the stored layout is held and saved as it was, and
+    /// `release_held_panel` re-applies it when the roster arrives.
+    pub fn restore_panel_when(&mut self, stored: &StoredPanel, may_drop: bool) {
+        self.held_panel = (!may_drop).then(|| stored.clone());
         self.panel = PanelState::from_stored(stored, |key| self.roster.id_of_key(key));
         self.renaming = None;
         self.drag = None;
@@ -511,6 +526,16 @@ impl TerminalState {
         self.cancel_chip(None);
         self.move_menu = false;
         self.actions_menu = false;
+    }
+
+    /// The Host's roster arrived: apply a layout that was held back, dropping
+    /// Panes whose ids are still unknown. Returns whether one was held.
+    pub fn release_held_panel(&mut self) -> bool {
+        let Some(held) = self.held_panel.take() else {
+            return false;
+        };
+        self.restore_panel(&held);
+        true
     }
 
     /// Close the strip's menu: its dock and clear-folder items are handled

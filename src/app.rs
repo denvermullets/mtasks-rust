@@ -8907,6 +8907,9 @@ impl App {
                 if reconnect {
                     self.terminals.host_reset();
                 }
+                if self.host.is_enabled() && self.host.roster().is_loaded() {
+                    self.terminals.release_held_panel();
+                }
                 self.host_import_step();
                 self.host_attach_step();
             }

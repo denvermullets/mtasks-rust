@@ -46,9 +46,11 @@ impl HostRoster {
         self.entries.iter().find(|e| e.terminal_id == terminal_id)
     }
 
-    /// Terminals on one Tab, in the Host's order.
+    /// Terminals on one Tab, in the Tab's order (`position`; ties keep the Host's order).
     pub fn for_tab<'a>(&'a self, tab_id: &'a str) -> impl Iterator<Item = &'a RosterEntry> {
-        self.entries.iter().filter(move |e| e.tab_id.as_deref() == Some(tab_id))
+        let mut v: Vec<&RosterEntry> = self.entries.iter().filter(|e| e.tab_id.as_deref() == Some(tab_id)).collect();
+        v.sort_by_key(|e| e.position);
+        v.into_iter()
     }
 
     /// Replace everything with a full roster. A full roster older than what is
@@ -119,6 +121,7 @@ mod tests {
             busy: false,
             input_holder: None,
             ended: None,
+            position: 0,
         }
     }
 
