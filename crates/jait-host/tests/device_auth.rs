@@ -7,8 +7,10 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use jait_host::admission::WhoIs;
+use jait_host::host::Host;
 use jait_host::store::devices::{self, PairedDevice};
 use jait_host::store::tabs::{self, Tab};
+use jait_host::store::{self, DataDir};
 use jait_host::tailnet::{TailStatus, Tailscale, WhoIsError};
 use jait_host::testing::{TestClient, TestHost};
 use jait_proto::control::{
@@ -274,3 +276,51 @@ async fn removing_a_connected_device_closes_it_and_frees_its_input() {
     host.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_change_voids_every_pairing_and_closes_devices() {
+    let (host, port, fake) = start_fake().await;
+    {
+        let db = host.host().ctx().db.lock().unwrap();
+        devices::pair(&db, &paired("d2", "nOTHER", "other", MAC)).unwrap();
+    }
+    let mut desktop = TestClient::connect_as(&host, ClientKind::Desktop).await;
+    let _ = desktop.next_event().await;
+    let mut ws = dial(port, "100.64.0.7", "s3cret").await;
+    // The Mac signs in to another account; the next device to connect trips the check.
+    *fake.login.lock().unwrap() = Some("new@example.com".into());
+    let (a, _) = connect(port, "100.64.0.8", Some("other"), ClientKind::Device).await;
+    assert!(refused(&a).contains("void"), "{a:?}");
+    assert!(rows(&host).is_empty(), "every row removed");
+    assert!(closed(&mut ws).await, "live device closed");
+    let mut saw = false;
+    while let Some(e) = desktop.event_within(Duration::from_secs(2)).await {
+        saw |= matches!(e, Event::DevicesChanged {});
+    }
+    assert!(saw, "the desktop list refreshes");
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_login_is_checked_when_the_host_starts() {
+    let dir = std::env::temp_dir().join(format!("jait-void-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let data = DataDir::at(&dir);
+    data.create().unwrap();
+    {
+        let conn = store::open(&data).unwrap();
+        devices::pair(&conn, &paired("d1", "nPHONE", "s3cret", "old@example.com")).unwrap();
+    }
+    let host = Host::start_with(DataDir::at(&dir), Some((Arc::new(Fake::default()), 0))).unwrap();
+    let ctx = host.ctx().clone();
+    let mut left = 1;
+    for _ in 0..200 {
+        left = devices::list(&ctx.db.lock().unwrap()).unwrap().len();
+        if left == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(left, 0, "stale pairing removed at start");
+    host.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

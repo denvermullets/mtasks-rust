@@ -82,6 +82,35 @@ impl Ctx {
         }
     }
 
+    /// End every live device connection (JRST-859).
+    pub fn close_all_device_sessions(&self) {
+        for session_id in self.device_sessions.close_all() {
+            self.release_input(session_id);
+        }
+    }
+
+    /// If the Mac's Tailscale login is not the one a device paired under, every
+    /// pairing is void: delete all devices, close their connections (ADR 0010,
+    /// JRST-859). Returns how many were removed. Checked at Host start and
+    /// when a device connects, never on a timer.
+    pub fn void_pairings_if_login_changed(&self, mac_login: &str) -> usize {
+        let removed = {
+            let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+            let stale = crate::store::devices::list(&db)
+                .map(|l| l.iter().any(|d| d.login != mac_login))
+                .unwrap_or(false);
+            if !stale {
+                return 0;
+            }
+            crate::store::devices::remove_all(&db).unwrap_or(0)
+        };
+        self.close_all_device_sessions();
+        if removed > 0 {
+            self.devices_changed();
+        }
+        removed
+    }
+
     /// Whether a newer Host is waiting to take over (JRST-842).
     pub fn is_update_waiting(&self) -> bool {
         self.update_waiting.load(std::sync::atomic::Ordering::SeqCst)
@@ -211,7 +240,17 @@ impl Host {
         crate::git_watch::spawn(&ctx);
         let (stop, stop_rx) = watch::channel(false);
         let tailnet_task = tailnet
+            .clone()
             .map(|(backend, port)| crate::tailnet::spawn(&ctx, backend, port, stop_rx.clone()));
+        // A Tailscale login change since the devices paired voids them (JRST-859).
+        if let Some((backend, _)) = &tailnet {
+            let (backend, ctx) = (backend.clone(), ctx.clone());
+            tokio::task::spawn_blocking(move || {
+                if let Some(login) = backend.status().and_then(|s| s.login) {
+                    ctx.void_pairings_if_login_changed(&login);
+                }
+            });
+        }
         let task = tokio::spawn(accept_loop(listener, ctx.clone(), stop_rx));
         Ok(Host { ctx, socket_path, stop, task: Some(task), tailnet_task })
     }

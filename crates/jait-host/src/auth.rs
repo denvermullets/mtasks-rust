@@ -46,6 +46,11 @@ fn admit_tailnet(ctx: &Ctx, hello: &Hello, who: &WhoIs) -> Result<Admitted, Stri
     })
     .ok_or_else(|| "the Mac's Tailscale login is unknown".to_string())?;
 
+    // A login change since pairing voids every device (JRST-859).
+    if ctx.void_pairings_if_login_changed(&mac_login) > 0 {
+        return Err(refusal(RefuseReason::PairingVoid).to_string());
+    }
+
     let presented = match &hello.device_secret {
         Some(secret) => Presented::DeviceSecretHash(devices::hash_secret(secret)),
         None => Presented::Nothing,
