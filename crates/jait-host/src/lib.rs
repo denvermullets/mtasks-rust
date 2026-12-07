@@ -8,3 +8,8 @@ pub mod admission;
 pub mod reporter;
 pub mod store;
 pub mod socket;
+pub mod auth;
+pub mod calls;
+pub mod host;
+pub mod session;
+pub mod testing;
