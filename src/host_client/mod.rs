@@ -17,6 +17,7 @@
 
 pub mod attach;
 mod connection;
+pub mod crash_loop;
 pub mod foreground;
 pub mod git;
 pub mod holder;

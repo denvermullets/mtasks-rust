@@ -1851,9 +1851,9 @@ mod tests {
 /// reached (ADR 0007, JRST-768): the reason and a Retry button. Sized like the
 /// real panel so the page doesn't jump; the Pane layouts underneath are not
 /// touched, and come back with the Host.
-pub fn host_down<'a>(dock: Dock, height: f32, width: f32, why: &str, connecting: bool) -> Element<'a, Message> {
+pub fn host_down<'a>(dock: Dock, height: f32, width: f32, title: &str, why: &str, connecting: bool) -> Element<'a, Message> {
     let mut body = column![
-        text("Terminal Host not reachable").size(14).color(t::text_primary()),
+        text(title.to_string()).size(14).color(t::text_primary()),
         text(why.to_string()).size(12).color(t::text_muted()),
     ]
     .spacing(6)
