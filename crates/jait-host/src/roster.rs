@@ -19,11 +19,11 @@
 
 use std::sync::Mutex;
 
-use jait_proto::control::{Event, Revision, RosterEntry, RosterResult, TerminalState};
+use jait_proto::control::{EndedReason, Event, Revision, RosterEntry, RosterResult, TerminalState};
 use rusqlite::Connection;
 use tokio::sync::broadcast;
 
-use crate::store::terminals;
+use crate::store::{runs, terminals};
 
 /// The first revision a fresh Host reports.
 pub const FIRST_REVISION: Revision = 1;
@@ -56,13 +56,24 @@ pub fn stopped_entry(r: &terminals::TerminalRecord) -> RosterEntry {
         state: TerminalState::Stopped,
         busy: false,
         input_holder: None,
+        ended: None,
     }
 }
 
 impl Roster {
     /// Build the roster from the store: every Terminal `Stopped`.
     pub fn load(conn: &Connection, events: broadcast::Sender<Event>) -> rusqlite::Result<Roster> {
-        let entries = terminals::list(conn)?.iter().map(stopped_entry).collect();
+        let crashed = runs::crashed(conn)?;
+        let entries = terminals::list(conn)?
+            .iter()
+            .map(|r| {
+                let mut e = stopped_entry(r);
+                if crashed.contains(&r.id) {
+                    e.ended = Some(EndedReason::HostCrashed);
+                }
+                e
+            })
+            .collect();
         Ok(Roster::with_entries(entries, events))
     }
 
@@ -179,6 +190,7 @@ mod tests {
             state: TerminalState::Stopped,
             busy: false,
             input_holder: None,
+            ended: None,
         }
     }
 

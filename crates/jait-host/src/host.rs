@@ -36,6 +36,32 @@ impl Ctx {
     pub fn broadcast(&self, event: Event) {
         let _ = self.events.send(event);
     }
+
+    /// Record these Terminals as Open (durable, one transaction) and clear
+    /// any "ended by a crash" mark. Call on the Stopped -> Open transition only
+    /// (JRST-844). The roster mark is cleared as one delta.
+    pub fn terminals_opened(&self, ids: &[&str]) -> rusqlite::Result<()> {
+        {
+            let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+            crate::store::runs::mark_open(&db, ids)?;
+        }
+        self.roster.change(|b| {
+            for id in ids {
+                if let Some(mut e) = self.roster.get(id) {
+                    e.ended = None;
+                    b.upsert(e);
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Record these Terminals as Stopped (durable, one transaction). Call on
+    /// the Open -> Stopped transition only.
+    pub fn terminals_stopped(&self, ids: &[&str]) -> rusqlite::Result<()> {
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        crate::store::runs::mark_stopped(&db, ids)
+    }
 }
 
 #[derive(Debug)]
@@ -70,6 +96,7 @@ impl Host {
         let listener = Listener::bind(data_dir.path()).map_err(StartError::Bind)?;
         let socket_path = listener.path().to_path_buf();
         let (events, _) = broadcast::channel(256);
+        store::runs::recover_after_crash(&conn).map_err(|e| StartError::Store(e.into()))?;
         let roster = Roster::load(&conn, events.clone()).map_err(|e| StartError::Store(e.into()))?;
         let ctx = Arc::new(Ctx {
             data_dir,
@@ -97,6 +124,9 @@ impl Host {
         if let Some(task) = self.task.take() {
             let _ = task.await;
         }
+        // A clean exit: nothing was ended by a crash (ADR 0008, JRST-844).
+        let db = self.ctx.db.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = store::runs::clear_open(&db);
     }
 }
 

@@ -51,6 +51,18 @@ pub struct InputHolder {
     pub device_name: Option<String>,
 }
 
+/// Why a Stopped Terminal stopped, when it did not stop by the user's choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndedReason {
+    /// The Host crashed while the Terminal was Open (ADR 0008). Cleared when
+    /// the Terminal is started again.
+    HostCrashed,
+    /// A reason a newer Host sent that this client doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
 /// One Terminal in the roster.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RosterEntry {
@@ -62,6 +74,9 @@ pub struct RosterEntry {
     pub busy: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_holder: Option<InputHolder>,
+    /// Set on a Stopped Terminal the Host's crash ended (JRST-844).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<EndedReason>,
 }
 
 /// A client request body. Serialised with a `type` tag; the id lives in [`Request`].
@@ -337,6 +352,7 @@ mod tests {
                 kind: ClientKind::Device,
                 device_name: Some("iPhone".into()),
             }),
+            ended: Some(EndedReason::HostCrashed),
         }
     }
 
@@ -460,7 +476,7 @@ mod tests {
         assert_eq!(v["state"], "needs_you");
         assert_eq!(v["input_holder"]["kind"], "device");
         assert_eq!(serde_json::from_value::<RosterEntry>(v).unwrap(), e);
-        let bare = RosterEntry { tab_id: None, input_holder: None, ..e };
+        let bare = RosterEntry { tab_id: None, input_holder: None, ended: None, ..e };
         let text = serde_json::to_string(&bare).unwrap();
         assert_eq!(serde_json::from_str::<RosterEntry>(&text).unwrap(), bare);
     }

@@ -88,6 +88,7 @@ async fn later_changes_arrive_as_deltas_with_the_next_revision() {
         state: TerminalState::Idle,
         busy: false,
         input_holder: None,
+        ended: None,
     };
     host.host().ctx().roster.upsert(entry.clone());
     match c.next_event().await {
