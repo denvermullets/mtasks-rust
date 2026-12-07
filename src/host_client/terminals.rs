@@ -5,7 +5,7 @@
 //! appears, one it closed goes, a rename follows).
 use std::collections::HashSet;
 
-use jait_proto::control::{CreateResult, ErrorCode, Outcome, Response, RosterEntry};
+use jait_proto::control::{Call, CreateResult, ErrorCode, Outcome, Response, RosterEntry};
 
 /// Where a Terminal call goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +70,10 @@ pub fn close_answer(response: &Response) -> CloseAnswer {
 pub struct LocalRecord<'a> {
     pub key: &'a str,
     pub name: &'a str,
+    /// The Tab it is in (its id as text).
+    pub tab: &'a str,
+    /// A move or reorder of it is still unanswered: the roster may be behind.
+    pub arranging: bool,
 }
 
 /// What to change in the strip to match the Host's roster.
@@ -81,12 +85,21 @@ pub struct Plan<'a> {
     pub remove: Vec<String>,
     /// Strip records whose name differs: (key, the Host's name).
     pub rename: Vec<(String, String)>,
+    /// JRST-827: strip records the Host holds in another Tab: (key, Tab id).
+    pub retab: Vec<(String, String)>,
+    /// JRST-827: Tabs whose strip order differs from the Host's: (Tab id,
+    /// keys in the Host's order).
+    pub order: Vec<(String, Vec<String>)>,
 }
 
 impl Plan<'_> {
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
-        self.adopt.is_empty() && self.remove.is_empty() && self.rename.is_empty()
+        self.adopt.is_empty()
+            && self.remove.is_empty()
+            && self.rename.is_empty()
+            && self.retab.is_empty()
+            && self.order.is_empty()
     }
 }
 
@@ -118,7 +131,61 @@ pub fn plan<'a>(
             plan.remove.push(l.key.to_string());
         }
     }
+    arrangement(&mut plan, local, host);
     plan
+}
+
+/// JRST-827: Tab moves and order. A record with an unanswered move or
+/// reorder is left alone, and so is its Tab's order, so the roster catching
+/// up cannot undo what was just done here.
+fn arrangement(plan: &mut Plan, local: &[LocalRecord], host: &[RosterEntry]) {
+    let host_of = |key: &str| host.iter().find(|e| e.terminal_id == key);
+    // Each local record's Tab once the moves are applied, in strip order.
+    let mut placed: Vec<(&str, &str, bool)> = Vec::new();
+    for l in local {
+        let mut tab = l.tab;
+        if !l.arranging {
+            if let Some(t) = host_of(l.key).and_then(|e| e.tab_id.as_deref()).filter(|t| *t != l.tab) {
+                plan.retab.push((l.key.to_string(), t.to_string()));
+                tab = t;
+            }
+        }
+        placed.push((l.key, tab, l.arranging));
+    }
+    let mut tabs: Vec<&str> = Vec::new();
+    for (_, tab, _) in &placed {
+        if !tabs.contains(tab) {
+            tabs.push(tab);
+        }
+    }
+    for tab in tabs {
+        let here: Vec<(&str, bool)> = placed.iter().filter(|p| p.1 == tab).map(|p| (p.0, p.2)).collect();
+        if here.len() < 2 || here.iter().any(|(_, arranging)| *arranging) {
+            continue;
+        }
+        let current: Vec<&str> = here.iter().map(|h| h.0).collect();
+        let mut wanted = current.clone();
+        // Stable: records the Host has no place for go last, in strip order.
+        wanted.sort_by_key(|k| host_of(k).map_or(u32::MAX, |e| e.position));
+        if wanted != current {
+            plan.order.push((tab.to_string(), wanted.into_iter().map(String::from).collect()));
+        }
+    }
+}
+
+/// JRST-827: the Host call for a strip change of a Terminal's place.
+pub fn arrange_call(key: &str, change: Arrange) -> Call {
+    match change {
+        Arrange::MoveToTab(tab) => Call::MoveToTab { terminal_id: key.to_string(), tab_id: tab },
+        Arrange::Reorder(index) => Call::Reorder { terminal_id: key.to_string(), index },
+    }
+}
+
+/// A change of a Terminal's place, as the strip reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Arrange {
+    MoveToTab(String),
+    Reorder(u32),
 }
 
 #[cfg(test)]
@@ -140,7 +207,15 @@ mod tests {
     }
 
     fn rec<'a>(key: &'a str, name: &'a str) -> LocalRecord<'a> {
-        LocalRecord { key, name }
+        LocalRecord { key, name, tab: "t", arranging: false }
+    }
+
+    fn at<'a>(key: &'a str, tab: &'a str, arranging: bool) -> LocalRecord<'a> {
+        LocalRecord { key, name: key, tab, arranging }
+    }
+
+    fn placed(id: &str, tab: &str, position: u32) -> RosterEntry {
+        RosterEntry { position, ..entry(id, id, Some(tab)) }
     }
 
     #[test]
@@ -194,5 +269,48 @@ mod tests {
         assert_eq!(p.rename, vec![("a".to_string(), "New".to_string())]);
         let same = plan(&[rec("a", "New")], &host, &HashSet::new(), |_| true);
         assert!(same.is_empty());
+    }
+
+    #[test]
+    fn a_move_elsewhere_retabs_the_record() {
+        let host = [placed("a", "t2", 0), placed("b", "t1", 1)];
+        let p = plan(&[at("a", "t1", false), at("b", "t1", false)], &host, &HashSet::new(), |_| true);
+        assert_eq!(p.retab, vec![("a".to_string(), "t2".to_string())]);
+        assert!(p.order.is_empty(), "b alone in t1");
+    }
+
+    #[test]
+    fn the_strip_follows_the_hosts_positions() {
+        let host = [placed("a", "t", 2), placed("b", "t", 0), placed("c", "t", 1)];
+        let local = [at("a", "t", false), at("b", "t", false), at("c", "t", false)];
+        let p = plan(&local, &host, &HashSet::new(), |_| true);
+        assert_eq!(p.order, vec![("t".to_string(), vec!["b".to_string(), "c".to_string(), "a".to_string()])]);
+        let in_order = [at("b", "t", false), at("c", "t", false), at("a", "t", false)];
+        assert!(plan(&in_order, &host, &HashSet::new(), |_| true).is_empty());
+    }
+
+    #[test]
+    fn a_record_the_host_has_no_place_for_goes_last() {
+        let host = [placed("a", "t", 0)];
+        let p = plan(&[at("x", "t", false), at("a", "t", false)], &host, &HashSet::new(), |_| true);
+        assert_eq!(p.order, vec![("t".to_string(), vec!["a".to_string(), "x".to_string()])]);
+    }
+
+    #[test]
+    fn an_unanswered_move_or_reorder_is_not_undone_by_the_roster() {
+        let host = [placed("a", "t2", 0), placed("b", "t1", 5), placed("c", "t1", 0)];
+        let local = [at("a", "t1", true), at("b", "t1", true), at("c", "t1", false)];
+        let p = plan(&local, &host, &HashSet::new(), |_| true);
+        assert!(p.retab.is_empty());
+        assert!(p.order.is_empty());
+    }
+
+    #[test]
+    fn strip_changes_become_host_calls() {
+        assert_eq!(
+            arrange_call("k", Arrange::MoveToTab("t".into())),
+            Call::MoveToTab { terminal_id: "k".into(), tab_id: "t".into() }
+        );
+        assert_eq!(arrange_call("k", Arrange::Reorder(3)), Call::Reorder { terminal_id: "k".into(), index: 3 });
     }
 }

@@ -55,6 +55,10 @@ pub enum HostOp {
     Rename { key: String, name: String },
     /// The Terminal's Tab left the reopen history: its record is deleted.
     Forget { key: String },
+    /// JRST-827: the Terminal went to another Tab (the Tab's id, as the Host knows it).
+    MoveToTab { key: String, tab: String },
+    /// JRST-827: the Terminal took this place within its Tab.
+    Reorder { key: String, index: u32 },
 }
 
 #[derive(Debug, Clone)]
@@ -2102,6 +2106,9 @@ impl TerminalState {
         if !self.roster.reassign(id, scope.tab) {
             return false;
         }
+        if let Some(key) = self.roster.key_of(id) {
+            self.outgoing.push(HostOp::MoveToTab { key, tab: scope.tab.to_string() });
+        }
         self.renaming = None;
         self.panel.visible = true;
         // The first empty Pane, else the focused one; the Terminal there goes
@@ -2654,8 +2661,8 @@ impl TerminalState {
     }
 
     /// The (key, name) of every record, for reconciling with the Host.
-    pub fn record_names(&self) -> Vec<(String, String)> {
-        self.roster.records().iter().map(|r| (r.key.clone(), r.name.clone())).collect()
+    pub fn record_names(&self) -> Vec<(String, String, String)> {
+        self.roster.records().iter().map(|r| (r.key.clone(), r.name.clone(), r.tab.to_string())).collect()
     }
 
     pub fn key_of(&self, id: TerminalId) -> Option<String> {
@@ -2664,6 +2671,34 @@ impl TerminalState {
 
     pub fn id_of_key(&self, key: &str) -> Option<TerminalId> {
         self.roster.id_of_key(key)
+    }
+
+    /// JRST-827: move `id` to place `index` within its Tab (clamped). The
+    /// Host hears of it through `take_outgoing`.
+    pub fn reorder(&mut self, id: TerminalId, index: usize) -> bool {
+        if !self.roster.move_to_index(id, index) {
+            return false;
+        }
+        if let Some(key) = self.roster.key_of(id) {
+            let index = self.tab_index_of(id).unwrap_or(index) as u32;
+            self.outgoing.push(HostOp::Reorder { key, index });
+        }
+        true
+    }
+
+    fn tab_index_of(&self, id: TerminalId) -> Option<usize> {
+        let tab = self.roster.get(id)?.tab;
+        self.roster.of_tab(tab).position(|r| r.id == id)
+    }
+
+    /// JRST-827: the Host moved this Terminal to `tab`. Returns whether it moved.
+    pub fn host_retab(&mut self, key: &str, tab: TabId) -> bool {
+        self.roster.retab_from_host(key, tab)
+    }
+
+    /// JRST-827: lay out a Tab's strip in the Host's order.
+    pub fn host_order(&mut self, tab: TabId, keys: &[String]) -> bool {
+        self.roster.set_tab_order(tab, keys)
     }
 
     /// Host calls the strip's changes call for since the last take.
@@ -2984,6 +3019,22 @@ mod tests {
         let _ = t.update(TerminalMessage::RenameSubmit, Some(&a()));
         assert_eq!(t.take_outgoing(), vec![HostOp::Rename { key: "k1".into(), name: "changed".into() }]);
         assert!(t.take_outgoing().is_empty());
+    }
+
+    #[test]
+    fn moving_and_reordering_tell_the_host() {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a"), record("k2", "a"), record("k3", "a")]);
+        let (k1, k3) = (t.id_of_key("k1").unwrap(), t.id_of_key("k3").unwrap());
+        assert!(t.reorder(k3, 0));
+        assert!(!t.reorder(k3, 0), "already first");
+        assert_eq!(t.take_outgoing(), vec![HostOp::Reorder { key: "k3".into(), index: 0 }]);
+        let b = Scope::new(Scope::tab_n(2), "a", None);
+        assert!(t.move_into(k1, &b));
+        assert_eq!(
+            t.take_outgoing(),
+            vec![HostOp::MoveToTab { key: "k1".into(), tab: Scope::tab_n(2).to_string() }]
+        );
     }
 
     #[test]

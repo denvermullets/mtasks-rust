@@ -33,6 +33,9 @@ pub enum Pending {
     Create,
     /// JRST-826: a Close; NeedsConfirm turns into the Busy confirm.
     Close,
+    /// JRST-827: a move to another Tab or a reorder; until it is answered the
+    /// strip's place for that Terminal is not overwritten from the roster.
+    Arrange,
 }
 
 /// A response to a tracked call, left for the app in [`HostState::take_answers`].

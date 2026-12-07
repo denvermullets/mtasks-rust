@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use jait_proto::control::Call;
 
 use super::{App, Modal, ToastKind};
-use crate::host_client::terminals::{self, CloseAnswer, LocalRecord, Route};
+use crate::host_client::terminals::{self, Arrange, CloseAnswer, LocalRecord, Route};
 use crate::host_client::{Answer, Pending};
 use crate::terminal::{HostOp, Scope, TerminalId, TerminalMessage};
 
@@ -19,6 +19,8 @@ pub(super) enum HostCall {
     Create { scope: Scope, slot: usize },
     /// A Close of the Terminal with this record key.
     Close { key: String },
+    /// JRST-827: a move or reorder of the Terminal with this key.
+    Arrange { key: String },
 }
 
 impl App {
@@ -70,8 +72,13 @@ impl App {
             match answer.pending {
                 Pending::Create => self.host_created(answer),
                 Pending::Close => self.host_close_answered(answer),
+                Pending::Arrange => self.host_arranged(answer),
                 _ => {}
             }
+        }
+        if !self.host.is_up() {
+            // Pending calls die with the link; nothing is left to wait for.
+            self.host_calls.retain(|_, c| !matches!(c, HostCall::Arrange { .. }));
         }
         if self.host.is_up() && self.host.roster().is_loaded() {
             self.host_reconcile();
@@ -84,6 +91,12 @@ impl App {
             Ok(key) => self.terminals.host_expect(key, scope, slot),
             Err(why) => self.push_toast(format!("Could not create a Terminal: {why}"), ToastKind::Error, false),
         }
+    }
+
+    /// The Host answered a move or reorder. A refusal needs no action: the
+    /// roster (already reconciled or about to be) is the truth.
+    fn host_arranged(&mut self, answer: &Answer) {
+        self.host_calls.remove(&answer.response.id);
     }
 
     fn host_close_answered(&mut self, answer: &Answer) {
@@ -104,8 +117,18 @@ impl App {
     /// and a Terminal asked of the Host is placed in its Pane.
     fn host_reconcile(&mut self) {
         let names = self.terminals.record_names();
-        let local: Vec<LocalRecord> =
-            names.iter().map(|(key, name)| LocalRecord { key, name }).collect();
+        let arranging: HashSet<&str> = self
+            .host_calls
+            .values()
+            .filter_map(|c| match c {
+                HostCall::Arrange { key } => Some(key.as_str()),
+                _ => None,
+            })
+            .collect();
+        let local: Vec<LocalRecord> = names
+            .iter()
+            .map(|(key, name, tab)| LocalRecord { key, name, tab, arranging: arranging.contains(key.as_str()) })
+            .collect();
         let open_tabs: HashSet<String> = self
             .tab_set
             .as_ref()
@@ -118,7 +141,7 @@ impl App {
             .iter()
             .filter_map(|e| Some((e.terminal_id.clone(), e.name.clone(), e.tab_id.clone()?)))
             .collect();
-        let (remove, rename) = (plan.remove, plan.rename);
+        let (remove, rename, retab, order) = (plan.remove, plan.rename, plan.retab, plan.order);
         self.host_seen.extend(roster.entries().iter().map(|e| e.terminal_id.clone()));
         for (key, name, tab) in adopt {
             if let Some(tab) = crate::tabs::TabId::parse(&tab) {
@@ -130,6 +153,16 @@ impl App {
         }
         for (key, name) in rename {
             self.terminals.host_renamed(&key, &name);
+        }
+        for (key, tab) in retab {
+            if let Some(tab) = crate::tabs::TabId::parse(&tab) {
+                self.terminals.host_retab(&key, tab);
+            }
+        }
+        for (tab, keys) in order {
+            if let Some(tab) = crate::tabs::TabId::parse(&tab) {
+                self.terminals.host_order(tab, &keys);
+            }
         }
         self.terminals.host_place_expected();
     }
@@ -150,12 +183,25 @@ impl App {
         }
         let up = self.host.is_up();
         for op in ops {
-            let (key, call) = match op {
-                HostOp::Rename { key, name } => (key.clone(), Call::Rename { terminal_id: key, name }),
-                HostOp::Forget { key } => (key.clone(), Call::Close { terminal_id: key, confirm: true }),
+            let (key, call, tracked) = match op {
+                HostOp::Rename { key, name } => (key.clone(), Call::Rename { terminal_id: key, name }, false),
+                HostOp::Forget { key } => (key.clone(), Call::Close { terminal_id: key, confirm: true }, false),
+                HostOp::MoveToTab { key, tab } => {
+                    (key.clone(), terminals::arrange_call(&key, Arrange::MoveToTab(tab)), true)
+                }
+                HostOp::Reorder { key, index } => {
+                    (key.clone(), terminals::arrange_call(&key, Arrange::Reorder(index)), true)
+                }
             };
             let known = self.host.roster().get(&key).is_some();
-            if terminals::route_existing(up, known) == Route::Host {
+            if terminals::route_existing(up, known) != Route::Host {
+                continue;
+            }
+            if tracked {
+                if let Some(req) = self.host.call_tracked(call, Pending::Arrange) {
+                    self.host_calls.insert(req, HostCall::Arrange { key });
+                }
+            } else {
                 self.host.handle().map(|h| h.call(call));
             }
         }
