@@ -132,9 +132,15 @@ pub fn approve(ctx: &Ctx, who: &WhoIs) -> Result<(Admitted, String), String> {
         paired_at: now,
         last_seen: Some(now),
     };
-    {
+    let replaced = {
         let db = ctx.db.lock().unwrap_or_else(|p| p.into_inner());
+        let replaced = devices::find_by_stable_id(&db, &who.stable_id).ok().flatten();
         devices::pair(&db, &device).map_err(|_| "the device could not be saved".to_string())?;
+        replaced
+    };
+    // The old pairing's secret is gone: end whatever it still has open.
+    if let Some(old) = replaced.filter(|old| old.id != device.id) {
+        ctx.close_device_sessions(&old.id);
     }
     ctx.devices_changed();
     let admitted =

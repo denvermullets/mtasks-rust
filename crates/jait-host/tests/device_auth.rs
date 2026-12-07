@@ -277,6 +277,24 @@ async fn removing_a_connected_device_closes_it_and_frees_its_input() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn re_pairing_a_node_closes_the_replaced_devices_sessions() {
+    let (host, port) = start().await;
+    let ctx = host.host().ctx().clone();
+    let mut ws = dial(port, "100.64.0.7", "s3cret").await;
+    let who = WhoIs {
+        login: MAC.into(),
+        stable_id: "nPHONE".into(),
+        tagged: false,
+        shared_in: false,
+        node_name: "node-nPHONE".into(),
+    };
+    let (admitted, _secret) = jait_host::auth::approve(&ctx, &who).unwrap();
+    assert_ne!(admitted.device_id.as_deref(), Some("d1"), "a new device row");
+    assert!(closed(&mut ws).await, "the replaced device's socket is closed");
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_login_change_voids_every_pairing_and_closes_devices() {
     let (host, port, fake) = start_fake().await;
     {
