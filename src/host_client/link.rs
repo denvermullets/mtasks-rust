@@ -35,6 +35,9 @@ pub enum Pending {
     Close,
     /// JRST-821: a Resume; NotFound falls back to Attach.
     Resume,
+    /// JRST-827: a move to another Tab or a reorder; until it is answered the
+    /// strip's place for that Terminal is not overwritten from the roster.
+    Arrange,
 }
 
 /// A response to a tracked call, left for the app in [`HostState::take_answers`].
