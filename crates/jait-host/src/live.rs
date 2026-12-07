@@ -242,6 +242,7 @@ impl Ctx {
                 return Err(AttachError::Internal(e.to_string()));
             }
             self.roster.update(id, |e| e.state = TerminalState::Idle);
+            self.status.poke();
         }
 
         let (tx, rx) = oneshot::channel();
@@ -285,6 +286,7 @@ impl Ctx {
         // Reaps the child and joins the threads: off the async workers.
         let _ = tokio::task::spawn_blocking(move || run.engine.shutdown()).await;
         let _ = self.terminals_stopped(&[id]);
+        self.status.forget(id);
         self.roster.update(id, |e| {
             e.state = TerminalState::Stopped;
             e.busy = false;

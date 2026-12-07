@@ -1,0 +1,107 @@
+use std::time::{Duration, Instant};
+
+use jait_host::status;
+use jait_host::store::tabs::{self, Tab};
+use jait_host::testing::{TestClient, TestHost};
+use jait_proto::control::{Call, ClientKind, CreateResult, TerminalState};
+use jait_term::engine::Cmd;
+
+async fn open(host: &TestHost, program: Vec<&str>) -> (TestClient, String) {
+    {
+        let db = host.host().ctx().db.lock().unwrap();
+        tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None }]).unwrap();
+    }
+    let args = program[1..].iter().map(|s| s.to_string()).collect();
+    host.host().ctx().live.set_program(Some((program[0].into(), args)));
+    let mut c = TestClient::connect_as(host, ClientKind::Desktop).await;
+    let id = c
+        .call(Call::Create { tab_id: "t1".into(), name: "x".into(), cwd: Some("/tmp".into()), team_id: None, project_id: None })
+        .await
+        .result_as::<CreateResult>()
+        .unwrap()
+        .terminal_id;
+    c.call(Call::Attach { terminal_id: id.clone() }).await;
+    (c, id)
+}
+
+/// Tick (real clock) until `want` holds on the roster entry, or panic.
+async fn until(host: &TestHost, id: &str, what: &str, want: impl Fn(TerminalState, bool) -> bool) {
+    let ctx = host.host().ctx();
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        status::tick(ctx, Instant::now());
+        let e = ctx.roster.get(id).unwrap();
+        if want(e.state, e.busy) {
+            return;
+        }
+        assert!(Instant::now() < end, "timed out waiting for {what}; roster {e:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn type_line(host: &TestHost, id: &str, line: &str) {
+    host.host().ctx().live.with_running(id, |r| r.engine.send(Cmd::Paste(format!("{line}\r")))).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_program_is_busy_then_not_busy() {
+    let host = TestHost::start();
+    let (_c, id) = open(&host, vec!["/bin/sh", "-i"]).await;
+    until(&host, &id, "idle shell", |s, b| s == TerminalState::Idle && !b).await;
+    type_line(&host, &id, "sleep 3");
+    until(&host, &id, "busy", |_, b| b).await;
+    until(&host, &id, "not busy after sleep", |_, b| !b).await;
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cpu_busy_program_is_working_then_idle() {
+    let host = TestHost::start();
+    let (_c, id) = open(&host, vec!["/bin/sh", "-i"]).await;
+    type_line(&host, &id, "perl -e 'my $t = time + 3; 1 while time < $t'");
+    until(&host, &id, "working", |s, b| s == TerminalState::Working && b).await;
+    // The program ends: back at the prompt; Working lingers up to 10 s, then Idle.
+    until(&host, &id, "idle again", |s, b| s == TerminalState::Idle && !b).await;
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quiet_program_is_idle() {
+    let host = TestHost::start();
+    let (_c, id) = open(&host, vec!["/bin/sh", "-i"]).await;
+    type_line(&host, &id, "sleep 30");
+    until(&host, &id, "busy", |_, b| b).await;
+    // The first reading of a new group can read active; let it settle past the linger.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let far = Instant::now() + Duration::from_secs(60);
+    status::tick(host.host().ctx(), far);
+    assert_eq!(host.host().ctx().roster.get(&id).unwrap().state, TerminalState::Idle);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notification_from_an_unattached_terminal_needs_you() {
+    let host = TestHost::start();
+    let (mut c, id) = open(&host, vec!["/bin/sh", "-c", "printf '\\033]9;hello\\007'; sleep 30"]).await;
+    c.call(Call::Detach { terminal_id: id.clone() }).await;
+    until(&host, &id, "needs you", |s, _| s == TerminalState::NeedsYou).await;
+    assert!(host.host().ctx().status.need(&id).is_some());
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_sampled_with_no_open_terminal() {
+    let host = TestHost::start();
+    let ctx = host.host().ctx();
+    status::tick(ctx, Instant::now());
+    assert_eq!(ctx.status.tracked(), 0);
+    let (_c, id) = open(&host, vec!["/bin/sh", "-i"]).await;
+    until(&host, &id, "idle shell", |s, _| s == TerminalState::Idle).await;
+    assert_eq!(ctx.status.tracked(), 1);
+    assert!(ctx.stop_terminal(&id).await);
+    assert_eq!(ctx.status.tracked(), 0);
+    status::tick(ctx, Instant::now());
+    assert_eq!(ctx.status.tracked(), 0);
+    assert_eq!(ctx.roster.get(&id).unwrap().state, TerminalState::Stopped);
+    host.shutdown().await;
+}
