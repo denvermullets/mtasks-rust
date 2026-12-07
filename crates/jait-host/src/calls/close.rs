@@ -20,6 +20,7 @@ pub async fn handle(ctx: &Ctx, _session: &Session, id: RequestId, terminal_id: S
     // its last output to attached sessions, so those bytes precede the
     // roster `removed` delta below.
     ctx.stop_terminal(&terminal_id).await;
+    ctx.live.forget_exited(&terminal_id);
     {
         let db = ctx.db.lock().unwrap_or_else(|p| p.into_inner());
         let stored = runs::mark_stopped(&db, &[&terminal_id])
