@@ -16,6 +16,7 @@
 //! identity, so iced starts a fresh task. No timers, no polling.
 
 pub mod attach;
+pub mod background;
 mod connection;
 pub mod crash_loop;
 pub mod ended;
@@ -40,7 +41,7 @@ use jait_proto::control::{Call, Event as HostEvent, Request, RequestId, Response
 use tokio::sync::mpsc;
 
 pub use connection::stream;
-pub use spawn::{owns_host, stop_owned};
+pub use spawn::{owns_host, stop_owned, wait_until_gone};
 #[allow(unused_imports)]
 pub use link::{Answer, Banner, HostState, Link, Pending};
 #[allow(unused_imports)]

@@ -104,6 +104,11 @@ pub fn startup(bundled: bool, dev_switch: bool, answer: Answer) -> Startup {
     }
 }
 
+/// Whether this process is a bundled release build (may have a Login Item).
+pub fn bundled_now() -> bool {
+    std::env::current_exe().is_ok_and(|e| is_bundled(&e))
+}
+
 /// [`startup`] for this process.
 pub fn startup_now(answer: Answer) -> Startup {
     let bundled = std::env::current_exe().is_ok_and(|e| is_bundled(&e));
@@ -125,6 +130,8 @@ pub trait LoginItems {
     fn status(&self) -> Status;
     /// Register the agent; returns the status afterwards.
     fn register(&self) -> Result<Status, String>;
+    /// Unregister the agent (macOS stops it); returns the status afterwards.
+    fn unregister(&self) -> Result<Status, String>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,13 +157,61 @@ pub fn ensure_registered(items: &dyn LoginItems) -> Registered {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unregistered {
+    Yes,
+    Failed(String),
+}
+
+/// Make sure the agent is not registered. Nothing registered means nothing to
+/// do; otherwise unregister, and anything but a clean "off" is a failure.
+pub fn ensure_unregistered(items: &dyn LoginItems) -> Unregistered {
+    match items.status() {
+        Status::NotRegistered | Status::NotFound => Unregistered::Yes,
+        Status::Enabled | Status::RequiresApproval => match items.unregister() {
+            Ok(Status::NotRegistered | Status::NotFound) => Unregistered::Yes,
+            Ok(other) => Unregistered::Failed(format!("macOS reported the Login Item as {other:?}")),
+            Err(e) => Unregistered::Failed(e),
+        },
+    }
+}
+
+/// Whether this process may touch the real Login Item: a bundled release
+/// build, never the dev switch, never a test run.
+#[cfg(target_os = "macos")]
+fn may_touch() -> bool {
+    std::env::current_exe().is_ok_and(|e| is_bundled(&e)) && !super::enabled()
+}
+
+/// Unregister through the real `SMAppService` (same guard as [`register_now`]).
+pub fn unregister_now() -> Unregistered {
+    #[cfg(target_os = "macos")]
+    {
+        if may_touch() {
+            return ensure_unregistered(&SmAppService);
+        }
+    }
+    Unregistered::Failed("not a bundled release build; no Login Item to unregister".into())
+}
+
+/// What macOS says about the Login Item now; `None` when this process is not
+/// allowed to have one (dev and unbundled builds).
+pub fn status_now() -> Option<Status> {
+    #[cfg(target_os = "macos")]
+    {
+        if may_touch() {
+            return Some(SmAppService.status());
+        }
+    }
+    None
+}
+
 /// Register through the real `SMAppService`. Refuses unless [`startup_now`]
 /// says this process may register, so a stray call from a dev run does nothing.
 pub fn register_now() -> Registered {
     #[cfg(target_os = "macos")]
     {
-        let allowed = std::env::current_exe().is_ok_and(|e| is_bundled(&e)) && !super::enabled();
-        if allowed {
+        if may_touch() {
             return ensure_registered(&SmAppService);
         }
     }
@@ -196,6 +251,21 @@ mod sm {
         }
     }
 
+    pub fn unregister(svc: &AnyObject) -> Result<(), String> {
+        let mut err: Option<Retained<AnyObject>> = None;
+        let ok: bool = unsafe { msg_send![svc, unregisterAndReturnError: &mut err] };
+        if ok {
+            return Ok(());
+        }
+        Err(match err {
+            Some(e) => {
+                let text: Retained<NSString> = unsafe { msg_send_id![&*e, localizedDescription] };
+                text.to_string()
+            }
+            None => "unregistering the Login Item failed".to_string(),
+        })
+    }
+
     pub fn register(svc: &AnyObject) -> Result<(), String> {
         let mut err: Option<Retained<AnyObject>> = None;
         let ok: bool = unsafe { msg_send![svc, registerAndReturnError: &mut err] };
@@ -221,6 +291,12 @@ impl LoginItems for SmAppService {
     fn register(&self) -> Result<Status, String> {
         let svc = sm::service()?;
         sm::register(&svc)?;
+        Ok(sm::status(&svc))
+    }
+
+    fn unregister(&self) -> Result<Status, String> {
+        let svc = sm::service()?;
+        sm::unregister(&svc)?;
         Ok(sm::status(&svc))
     }
 }
@@ -279,11 +355,12 @@ mod tests {
         status: Cell<Status>,
         after: Result<Status, String>,
         registered: Cell<u32>,
+        unregistered: Cell<u32>,
     }
 
     impl Fake {
         fn new(status: Status, after: Result<Status, String>) -> Fake {
-            Fake { status: Cell::new(status), after, registered: Cell::new(0) }
+            Fake { status: Cell::new(status), after, registered: Cell::new(0), unregistered: Cell::new(0) }
         }
     }
 
@@ -293,6 +370,10 @@ mod tests {
         }
         fn register(&self) -> Result<Status, String> {
             self.registered.set(self.registered.get() + 1);
+            self.after.clone()
+        }
+        fn unregister(&self) -> Result<Status, String> {
+            self.unregistered.set(self.unregistered.get() + 1);
             self.after.clone()
         }
     }
@@ -346,5 +427,40 @@ mod tests {
         assert_eq!(after_register(Registered::Yes), AfterRegister::Connect);
         assert_eq!(after_register(Registered::NeedsApproval), AfterRegister::SpawnChild);
         assert_eq!(after_register(Registered::Failed("x".into())), AfterRegister::Fail("x".into()));
+    }
+
+    #[test]
+    fn unregisters_an_enabled_agent() {
+        let f = Fake::new(Status::Enabled, Ok(Status::NotRegistered));
+        assert_eq!(ensure_unregistered(&f), Unregistered::Yes);
+        assert_eq!(f.unregistered.get(), 1);
+    }
+
+    #[test]
+    fn unregistering_an_agent_awaiting_approval_clears_it() {
+        let f = Fake::new(Status::RequiresApproval, Ok(Status::NotRegistered));
+        assert_eq!(ensure_unregistered(&f), Unregistered::Yes);
+        assert_eq!(f.unregistered.get(), 1);
+    }
+
+    #[test]
+    fn nothing_registered_is_left_alone() {
+        let f = Fake::new(Status::NotRegistered, Ok(Status::NotRegistered));
+        assert_eq!(ensure_unregistered(&f), Unregistered::Yes);
+        assert_eq!(f.unregistered.get(), 0);
+    }
+
+    #[test]
+    fn unregister_failures_carry_the_reason() {
+        let f = Fake::new(Status::Enabled, Err("nope".into()));
+        assert_eq!(ensure_unregistered(&f), Unregistered::Failed("nope".into()));
+        let g = Fake::new(Status::Enabled, Ok(Status::Enabled));
+        assert!(matches!(ensure_unregistered(&g), Unregistered::Failed(_)));
+    }
+
+    #[test]
+    fn a_test_run_never_unregisters_and_has_no_status() {
+        assert!(matches!(unregister_now(), Unregistered::Failed(_)));
+        assert_eq!(status_now(), None);
     }
 }
