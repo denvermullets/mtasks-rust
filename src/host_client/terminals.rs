@@ -181,6 +181,23 @@ pub fn arrange_call(key: &str, change: Arrange) -> Call {
     }
 }
 
+/// JRST-829: the start label the Host stores (`team/project`, `team`,
+/// `/project`, None with neither). Mirrors `jait_host::calls::start_label`.
+pub fn start_label(team: Option<&str>, project: Option<&str>) -> Option<String> {
+    match (team, project) {
+        (None, None) => None,
+        (Some(t), None) => Some(t.to_string()),
+        (None, Some(p)) => Some(format!("/{p}")),
+        (Some(t), Some(p)) => Some(format!("{t}/{p}")),
+    }
+}
+
+/// JRST-829: folder following. Terminals started on (`team`, `project`) whose
+/// folder was `old` take `new`.
+pub fn retarget_call(team: &str, project: Option<&str>, old: Option<String>, new: Option<String>) -> Call {
+    Call::Retarget { start: start_label(Some(team), project), old_cwd: old, new_cwd: new }
+}
+
 /// A change of a Terminal's place, as the strip reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Arrange {
@@ -204,6 +221,17 @@ mod tests {
             ended: None,
             position: 0,
         }
+    }
+
+    #[test]
+    fn retarget_call_uses_the_hosts_start_label() {
+        assert_eq!(
+            retarget_call("t", Some("p"), None, Some("/w".into())),
+            Call::Retarget { start: Some("t/p".into()), old_cwd: None, new_cwd: Some("/w".into()) }
+        );
+        assert_eq!(start_label(Some("t"), None).as_deref(), Some("t"));
+        assert_eq!(start_label(None, Some("p")).as_deref(), Some("/p"));
+        assert_eq!(start_label(None, None), None);
     }
 
     fn rec<'a>(key: &'a str, name: &'a str) -> LocalRecord<'a> {
