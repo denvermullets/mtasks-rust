@@ -1477,6 +1477,7 @@ pub struct App {
     host_import_confirmed: bool,
     /// JRST-828: what the Host was last told about the open Tabs.
     host_tabs: crate::host_client::tabs::TabSync,
+    host_theme: crate::host_client::theme::ThemeSync,
     /// JRST-821: in-flight Resume calls, by request id -> Host Terminal id.
     host_resumes: std::collections::HashMap<u64, String>,
     /// JRST-826: what each tracked New/Close call was for.
@@ -4692,6 +4693,7 @@ impl App {
             claude_watcher: None,
             host: crate::host_client::HostState::new(host_wanted),
             host_tabs: Default::default(),
+            host_theme: Default::default(),
             host_resumes: Default::default(),
             host_calls: Default::default(),
             host_seen: Default::default(),
@@ -5374,6 +5376,7 @@ impl App {
         self.save_terminal_records(tabs_saved);
         self.send_host_ops();
         self.send_host_tabs();
+        self.send_host_theme();
         self.send_host_report();
         self.save_expanded_teams();
         self.save_panel();

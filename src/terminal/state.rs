@@ -1318,6 +1318,9 @@ impl TerminalState {
             for id in self.terminals.ids() {
                 self.terminals.set_theme(id, theme.clone());
             }
+            // Host Terminals draw from mirrors, which keep the colours of
+            // their snapshot unless told (JRST-871).
+            self.mirrors.set_theme(&theme);
             for pane in &mut self.panes {
                 pane.reset();
             }

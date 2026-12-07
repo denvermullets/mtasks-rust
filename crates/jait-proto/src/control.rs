@@ -143,6 +143,11 @@ pub enum Call {
     /// treating its Terminals as watched and banners can fire. Holder and sizes
     /// are untouched. Always answers `Done {}`.
     Blur {},
+    /// The desktop's terminal colours (local socket only, JRST-871). The Host
+    /// answers `CSI ?996n` and tells mode-2031 subscribers from `light`, and
+    /// starts new Terminals with this palette. Answers `Done {}`; a palette
+    /// without 16 ANSI colours is `Invalid`. Devices are refused.
+    SetTheme { theme: ThemeInfo },
     /// A logical key press for a Terminal. The Host encodes it with the
     /// Terminal's current emulator modes (ADR 0007) and writes it to the PTY;
     /// answers `Done {}`. Stopped Terminals answer `Refused`.
@@ -330,6 +335,19 @@ pub struct ResumeResult {
     #[serde(default)]
     pub reemit: bool,
 }
+/// A terminal palette (see [`Call::SetTheme`]). Colours are `[r, g, b]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeInfo {
+    pub fg: [u8; 3],
+    pub bg: [u8; 3],
+    pub cursor: [u8; 3],
+    pub selection: [u8; 3],
+    /// A light theme: what `CSI ?996n` answers.
+    pub light: bool,
+    /// The 16 ANSI colours.
+    pub ansi: Vec<[u8; 3]>,
+}
+
 /// Result of [`Call::Close`] and [`Call::Rename`]: nothing beyond success.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Done {}
@@ -914,6 +932,24 @@ mod tests {
         let text = Request::new(6, call.clone()).encode();
         let v: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["type"], "focus");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, call)));
+    }
+
+    #[test]
+    fn set_theme_roundtrips() {
+        let theme = ThemeInfo {
+            fg: [1, 2, 3],
+            bg: [4, 5, 6],
+            cursor: [7, 8, 9],
+            selection: [10, 11, 12],
+            light: true,
+            ansi: vec![[0, 0, 0]; 16],
+        };
+        let call = Call::SetTheme { theme };
+        let text = Request::new(6, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "set_theme");
+        assert_eq!(v["theme"]["light"], true);
         assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, call)));
     }
 

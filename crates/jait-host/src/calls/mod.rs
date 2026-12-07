@@ -30,6 +30,7 @@ mod wheel;
 mod paste;
 mod retarget;
 mod set_tabs;
+mod set_theme;
 mod rename;
 mod report_size;
 mod restart_to_update;
@@ -55,6 +56,7 @@ pub fn is_local_only(call: &Call) -> bool {
             | Call::BeginPairing
             | Call::EndPairing
             | Call::ListDevices
+            | Call::SetTheme { .. }
     )
 }
 
@@ -70,6 +72,7 @@ pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
             attach::resume(ctx, session, req.id, terminal_id, last_seq).await
         }
         Call::Detach { terminal_id } => detach::handle(ctx, session, req.id, terminal_id).await,
+        Call::SetTheme { theme } => set_theme::handle(ctx, session, req.id, theme).await,
         Call::Blur {} => blur::handle(ctx, session, req.id).await,
         Call::Focus { terminal_id } => focus::handle(ctx, session, req.id, terminal_id).await,
         Call::Key { terminal_id, key } => key::handle(ctx, session, req.id, terminal_id, key).await,

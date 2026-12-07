@@ -289,6 +289,18 @@ impl Mirrors {
         changed
     }
 
+    /// Recolour every mirror with the app's theme (JRST-871). Each redraws on
+    /// its next `frame`. A mirror's reply closure is a no-op, so a mode-2031
+    /// subscriber is told by the Host (`Call::SetTheme`), not from here.
+    pub fn set_theme(&mut self, theme: &TermTheme) {
+        for m in self.by_id.values_mut() {
+            if let Some(e) = m.emu.as_mut() {
+                e.set_theme(theme);
+                m.dirty = true;
+            }
+        }
+    }
+
     /// The latest picture of `id`; `None` until its snapshot has arrived.
     pub fn frame(&mut self, id: &str) -> Option<Arc<Frame>> {
         self.by_id.get_mut(id)?.frame()
@@ -405,6 +417,24 @@ mod tests {
     fn snapshot_msgs(e: &mut Emulator, seq: u64) -> Vec<Vec<u8>> {
         let s = e.snapshot().unwrap();
         encode(split_snapshot(ID, seq, &s.bytes, s.ready_offset).unwrap())
+    }
+
+    #[test]
+    fn a_theme_change_recolours_a_drawn_mirror_at_once() {
+        let mut h = host();
+        h.feed(b"hello\r\n");
+        let mut m = Mirrors::default();
+        m.plan(&want());
+        m.on_binary(&snapshot_msgs(&mut h, 3), &theme());
+        let before = m.frame(ID).unwrap();
+        let mut next = theme();
+        next.bg = [1, 2, 3];
+        next.light = !next.light;
+        m.set_theme(&next);
+        let after = m.frame(ID).unwrap();
+        assert_ne!(before.bg, [1, 2, 3]);
+        assert_eq!(after.bg, [1, 2, 3]);
+        assert!(text(&after).contains("hello"));
     }
 
     #[test]
