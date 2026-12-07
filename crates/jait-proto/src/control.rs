@@ -77,6 +77,11 @@ pub struct RosterEntry {
     /// Set on a Stopped Terminal the Host's crash ended (JRST-844).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<EndedReason>,
+    /// 0-based place among the Terminals of its Tab. Clients order a Tab's
+    /// Terminals by this (reorder and move calls change it, so they arrive as
+    /// ordinary upserts). Absent from an older Host = 0.
+    #[serde(default)]
+    pub position: u32,
 }
 
 /// A client request body. Serialised with a `type` tag; the id lives in [`Request`].
@@ -122,6 +127,13 @@ pub enum Call {
     /// Rename a Terminal. The name is the user's, never the program's title.
     /// An empty (or blank) name is refused.
     Rename { terminal_id: String, name: String },
+    /// Put a Terminal at `index` (0-based, clamped) among its Tab's Terminals
+    /// (local socket only). The new order arrives as a roster delta carrying
+    /// the changed `position`s.
+    Reorder { terminal_id: String, index: u32 },
+    /// Move a Terminal to the end of another Tab (local socket only). It keeps
+    /// running and keeps its start label.
+    MoveToTab { terminal_id: String, tab_id: String },
     /// Folder following (local socket only): every Terminal record whose start
     /// label is `start` and whose working directory is `old_cwd` gets
     /// `new_cwd`. The Host never interprets `start`.
@@ -445,6 +457,7 @@ mod tests {
                 device_name: Some("iPhone".into()),
             }),
             ended: Some(EndedReason::HostCrashed),
+            position: 3,
         }
     }
 
@@ -649,6 +662,19 @@ mod tests {
         let bare = RosterEntry { tab_id: None, input_holder: None, ended: None, ..e };
         let text = serde_json::to_string(&bare).unwrap();
         assert_eq!(serde_json::from_str::<RosterEntry>(&text).unwrap(), bare);
+    }
+
+    #[test]
+    fn reorder_and_move_roundtrip() {
+        let reorder = Call::Reorder { terminal_id: "x".into(), index: 2 };
+        let text = Request::new(9, reorder.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "reorder");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(9, reorder)));
+        let mv = Call::MoveToTab { terminal_id: "x".into(), tab_id: "t".into() };
+        let text = Request::new(10, mv.clone()).encode();
+        assert!(text.contains("\"move_to_tab\""));
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(10, mv)));
     }
 
     #[test]
