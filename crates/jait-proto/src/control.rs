@@ -125,6 +125,11 @@ pub enum Call {
     /// holder and the PTY takes its reported size; an attached holder is never
     /// displaced. Answers `Done {}`; unknown Terminal is `NotFound`.
     Focus { terminal_id: String },
+    /// "I'm not looking at any Terminal" (app window lost focus, or no Host
+    /// Terminal Pane is focused). Clears this client's focus so the Host stops
+    /// treating its Terminals as watched and banners can fire. Holder and sizes
+    /// are untouched. Always answers `Done {}`.
+    Blur {},
     /// A logical key press for a Terminal. The Host encodes it with the
     /// Terminal's current emulator modes (ADR 0007) and writes it to the PTY;
     /// answers `Done {}`. Stopped Terminals answer `Refused`.
@@ -791,6 +796,15 @@ mod tests {
         let text = Request::new(6, call.clone()).encode();
         let v: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["type"], "focus");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, call)));
+    }
+
+    #[test]
+    fn blur_roundtrips() {
+        let call = Call::Blur {};
+        let text = Request::new(6, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "blur");
         assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, call)));
     }
 

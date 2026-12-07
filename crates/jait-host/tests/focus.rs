@@ -86,6 +86,25 @@ async fn focusing_another_terminal_unfocuses_the_previous_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn blur_clears_focus_so_the_terminal_is_no_longer_watched() {
+    let host = host_with("exec cat").await;
+    let mut a = TestClient::connect_as(&host, ClientKind::Desktop).await;
+    let mut b = TestClient::connect_as(&host, ClientKind::Device).await;
+    let t1 = create(&mut a, "one").await;
+    let ctx = host.host().ctx();
+    focus(&mut a, &t1).await;
+    focus(&mut b, &t1).await;
+    ok(&mut a, Call::Blur {}).await;
+    // Another client still watching: still focused.
+    assert!(ctx.input.lock().unwrap().is_focused(&t1));
+    ok(&mut b, Call::Blur {}).await;
+    assert!(!ctx.input.lock().unwrap().is_focused(&t1));
+    // Blur with nothing focused is fine.
+    ok(&mut b, Call::Blur {}).await;
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn focus_after_the_holder_leaves_takes_the_holder_and_the_size() {
     let host = host_with("stty raw -echo; exec cat -v").await;
     let mut a = TestClient::connect_as(&host, ClientKind::Desktop).await;
