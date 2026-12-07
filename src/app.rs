@@ -4784,7 +4784,11 @@ impl App {
         if crate::updater::swap::ignores_quit(self.restart_exiting) {
             return Task::none();
         }
-        match self.terminals.quit_plan(confirmed) {
+        let host_busy = self.host.is_up() && self.host.roster().entries().iter().any(|e| e.busy);
+        let fate = crate::host_client::quit::fate_now(crate::host_client::login_item::Answer::from_config(
+            self.config.terminal_background,
+        ));
+        match self.terminals.quit_plan(host_busy, fate, confirmed) {
             QuitPlan::Ignore => Task::none(),
             QuitPlan::Ask => {
                 self.modal = Modal::QuitConfirm;
