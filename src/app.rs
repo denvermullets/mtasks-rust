@@ -9174,6 +9174,12 @@ impl App {
                         Default::default()
                     };
                     self.terminals.set_held_away(held);
+                    let ended = if self.host.is_up() {
+                        crate::host_client::ended::crashed_keys(self.host.roster().entries())
+                    } else {
+                        Default::default()
+                    };
+                    self.terminals.set_host_ended(ended);
                 }
                 if lost {
                     self.host_resumes.clear();
