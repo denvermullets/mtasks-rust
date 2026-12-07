@@ -125,7 +125,7 @@ async fn closing_an_open_terminal_ends_its_shell_after_the_last_bytes() {
                 assert_eq!(removed, ["t"]);
                 break;
             }
-            Event::RosterDelta { .. } => {}
+            Event::RosterDelta { .. } | Event::Git { .. } => {}
             other => panic!("{other:?}"),
         }
     }
