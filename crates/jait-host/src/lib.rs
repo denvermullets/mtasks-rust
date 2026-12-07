@@ -11,6 +11,7 @@ pub mod roster;
 pub mod store;
 pub mod upgrade;
 pub mod socket;
+pub mod tailnet;
 pub mod auth;
 pub mod calls;
 pub mod git_watch;

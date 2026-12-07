@@ -36,6 +36,7 @@ mod report_size;
 mod restart_to_update;
 mod stop;
 mod stop_all;
+mod tailnet;
 
 use crate::host::Ctx;
 use crate::session::Session;
@@ -58,6 +59,7 @@ pub fn is_local_only(call: &Call) -> bool {
             | Call::BeginPairing
             | Call::EndPairing
             | Call::ListDevices
+            | Call::Tailnet
             | Call::SetTheme { .. }
     )
 }
@@ -73,6 +75,7 @@ pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
         Call::Resume { terminal_id, last_seq } => {
             attach::resume(ctx, session, req.id, terminal_id, last_seq).await
         }
+        Call::Tailnet => tailnet::handle(ctx, session, req.id).await,
         Call::Detach { terminal_id } => detach::handle(ctx, session, req.id, terminal_id).await,
         Call::SetTheme { theme } => set_theme::handle(ctx, session, req.id, theme).await,
         Call::Blur {} => blur::handle(ctx, session, req.id).await,

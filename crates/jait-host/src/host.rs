@@ -16,6 +16,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use crate::roster::Roster;
 use crate::socket::{BindError, Listener};
 use crate::store::{self, DataDir, StoreError};
+use crate::tailnet::Tailscale;
 
 /// Shared state every call handler gets.
 pub struct Ctx {
@@ -42,6 +43,8 @@ pub struct Ctx {
     /// A newer Host binary is installed and waiting for the Terminals to end
     /// (set by the upgrade watcher, JRST-842).
     pub update_waiting: std::sync::atomic::AtomicBool,
+    /// Tailnet listener state (JRST-850).
+    pub tailnet: crate::tailnet::Tailnet,
 }
 
 impl Ctx {
@@ -136,11 +139,27 @@ pub struct Host {
     socket_path: PathBuf,
     stop: watch::Sender<bool>,
     task: Option<JoinHandle<()>>,
+    tailnet_task: Option<JoinHandle<()>>,
 }
 
 impl Host {
     /// Open the store in `data_dir`, bind its socket and start serving.
     pub fn start(data_dir: DataDir) -> Result<Host, StartError> {
+        // Tests (and any run with a test data dir) never touch the machine's Tailscale.
+        let tailnet: Option<(Arc<dyn Tailscale>, u16)> = if std::env::var_os("MTASKS_TEST_DATA_DIR").is_some() {
+            None
+        } else {
+            Some((Arc::new(crate::tailnet::Cli), crate::tailnet::PORT))
+        };
+        Self::start_with(data_dir, tailnet)
+    }
+
+    /// Like `start`, with an explicit Tailscale backend and localhost port
+    /// (0 = any free port); `None` leaves the tailnet unconfigured.
+    pub fn start_with(
+        data_dir: DataDir,
+        tailnet: Option<(Arc<dyn Tailscale>, u16)>,
+    ) -> Result<Host, StartError> {
         let conn = store::open(&data_dir).map_err(StartError::Store)?;
         let listener = Listener::bind(data_dir.path()).map_err(StartError::Bind)?;
         let socket_path = listener.path().to_path_buf();
@@ -160,14 +179,17 @@ impl Host {
             git: Default::default(),
             input: Default::default(),
             update_waiting: Default::default(),
+            tailnet: Default::default(),
         });
         crate::live::spawn_reaper(&ctx, exits);
         crate::live::spawn_catch_up(&ctx, catch_ups);
         crate::status::spawn(&ctx);
         crate::git_watch::spawn(&ctx);
         let (stop, stop_rx) = watch::channel(false);
+        let tailnet_task = tailnet
+            .map(|(backend, port)| crate::tailnet::spawn(&ctx, backend, port, stop_rx.clone()));
         let task = tokio::spawn(accept_loop(listener, ctx.clone(), stop_rx));
-        Ok(Host { ctx, socket_path, stop, task: Some(task) })
+        Ok(Host { ctx, socket_path, stop, task: Some(task), tailnet_task })
     }
 
     pub fn ctx(&self) -> &Arc<Ctx> {
@@ -184,6 +206,11 @@ impl Host {
         if let Some(task) = self.task.take() {
             let _ = task.await;
         }
+        if let Some(task) = self.tailnet_task.take() {
+            let _ = task.await;
+        }
+        // Take our Serve entry down (only ours).
+        crate::tailnet::tear_down(&self.ctx).await;
         self.ctx.live.shutdown_all();
         self.ctx.sleep.sync(0);
         // A clean exit: nothing was ended by a crash (ADR 0008, JRST-844).
@@ -210,7 +237,7 @@ async fn accept_loop(listener: Listener, ctx: Arc<Ctx>, mut stop: watch::Receive
                 conns.spawn(async move {
                     // Handshake in the connection's own task: a slow client cannot stall accept.
                     if let Ok(conn) = peer.handshake().await {
-                        crate::session::serve(ctx, conn, stop).await;
+                        crate::session::serve(ctx, conn, stop, crate::tailnet::Origin::Local).await;
                     }
                 });
             }
