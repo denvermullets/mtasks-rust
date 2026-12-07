@@ -12,6 +12,10 @@ pub const MESSAGE: &str = "Ended because the Terminal host stopped unexpectedly"
 /// What the Pane says over a Terminal whose shell exited by itself (JRST-869).
 pub const EXITED_MESSAGE: &str = "Shell exited";
 
+/// What the Pane says over a Terminal the Host could only send as a VT
+/// re-emit, because this app cannot read its snapshot format (JRST-814).
+pub const UPDATE_MESSAGE: &str = "Update JAIT: this Terminal host is newer than this app";
+
 /// Whether the Host marks this Terminal as ended by a crash and not started since.
 /// (A reason this app does not know counts as a crash: the Terminal is not
 /// started silently either way.)

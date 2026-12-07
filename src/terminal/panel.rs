@@ -585,14 +585,19 @@ pub enum PaneNotice {
     Exited,
     /// The Host crashed while it ran (JRST-845): Restart or Close.
     HostCrashed,
+    /// The Host runs a newer snapshot format than this app reads (JRST-814):
+    /// the screen is a plain re-emit. Close only.
+    UpdateJait,
 }
 
 /// The notice for the Terminal a pane shows, from its latest frame.
-pub fn pane_notice(exited: bool, crashed: bool) -> Option<PaneNotice> {
+pub fn pane_notice(exited: bool, crashed: bool, reemit: bool) -> Option<PaneNotice> {
     if crashed {
         Some(PaneNotice::HostCrashed)
+    } else if exited {
+        Some(PaneNotice::Exited)
     } else {
-        exited.then_some(PaneNotice::Exited)
+        reemit.then_some(PaneNotice::UpdateJait)
     }
 }
 
@@ -1400,8 +1405,10 @@ mod tests {
 
     #[test]
     fn an_exited_shell_gets_a_notice_and_a_live_one_none() {
-        assert_eq!(pane_notice(true, false), Some(PaneNotice::Exited));
-        assert_eq!(pane_notice(false, false), None);
+        assert_eq!(pane_notice(true, false, false), Some(PaneNotice::Exited));
+        assert_eq!(pane_notice(false, false, false), None);
+        assert_eq!(pane_notice(false, false, true), Some(PaneNotice::UpdateJait));
+        assert_eq!(pane_notice(true, false, true), Some(PaneNotice::Exited));
     }
 
     #[test]
