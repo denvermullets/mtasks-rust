@@ -8752,6 +8752,9 @@ impl App {
                     eprintln!("Terminal Host (dev switch): {why}");
                 }
                 self.host.on_event(event);
+                if self.host.is_enabled() && self.host.roster().is_loaded() {
+                    self.terminals.release_held_panel();
+                }
             }
             Message::HostRetry => {
                 self.host.retry();
