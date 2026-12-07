@@ -19,6 +19,7 @@ mod close;
 mod create;
 mod detach;
 mod foreground_pid;
+mod focus;
 mod import;
 mod key;
 mod mouse;
@@ -40,6 +41,7 @@ pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
             attach::resume(ctx, session, req.id, terminal_id, last_seq).await
         }
         Call::Detach { terminal_id } => detach::handle(ctx, session, req.id, terminal_id).await,
+        Call::Focus { terminal_id } => focus::handle(ctx, session, req.id, terminal_id).await,
         Call::Key { terminal_id, key } => key::handle(ctx, session, req.id, terminal_id, key).await,
         Call::Paste { terminal_id, text } => paste::handle(ctx, session, req.id, terminal_id, text).await,
         Call::Mouse { terminal_id, mouse } => mouse::handle(ctx, session, req.id, terminal_id, mouse).await,

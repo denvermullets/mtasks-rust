@@ -149,7 +149,7 @@ pub fn tick(ctx: &Ctx, now: Instant) {
             let name = ctx.roster.get(id).map(|e| e.name).unwrap_or_default();
             for s in signals {
                 let prev = term.need;
-                term.need = attention::fold(prev, s, false);
+                term.need = attention::fold(prev, s, watched);
                 if let Some(n) = notify(prev, term.need, s, &name, watched, watched) {
                     banners.push(Event::Notify { terminal_id: id.clone(), title: n.title, body: n.body });
                 }
