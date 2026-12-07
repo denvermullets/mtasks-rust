@@ -1220,6 +1220,20 @@ const MIGRATIONS: &[Migration] = &[
             ALTER TABLE panel_states ADD COLUMN claude TEXT;
         ",
     },
+    Migration {
+        version: 56,
+        name: "host_import",
+        up: "
+            -- JRST-818: one row once the Terminal Host confirmed the one-time
+            -- import of `terminal_records` (JRST-768). From then on the app
+            -- never writes `terminal_records` again (it is dropped a release
+            -- later). Local only, never enqueued to sync_queue.
+            CREATE TABLE host_import (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                confirmed_at TEXT NOT NULL
+            );
+        ",
+    },
 ];
 
 /// Migrations that rebuild a table other tables reference. They must run with

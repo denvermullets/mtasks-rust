@@ -42,8 +42,12 @@ pub enum Change {
 }
 
 /// Store `changes` in order, in one transaction. A change to a record that is
-/// gone does nothing.
+/// gone does nothing. Once the Host confirmed the import (JRST-818) this
+/// table is frozen and nothing is written.
 pub fn apply(conn: &Connection, changes: &[Change]) -> Result<()> {
+    if super::host_import::is_confirmed(conn)? {
+        return Ok(());
+    }
     let tx = conn.unchecked_transaction()?;
     for change in changes {
         match change {
@@ -104,8 +108,12 @@ pub fn all(conn: &Connection) -> Result<Vec<Stored>> {
 
 /// Delete the records of Tabs that are not in `open_tabs`: the reopen history
 /// is in memory, so on launch every closed Tab has left it. With no saved
-/// Tabs at all nothing is deleted. Returns how many records went.
+/// Tabs at all nothing is deleted. Returns how many records went. Does
+/// nothing once the Host confirmed the import (the table is frozen).
 pub fn purge_closed_tabs(conn: &Connection) -> Result<usize> {
+    if super::host_import::is_confirmed(conn)? {
+        return Ok(0);
+    }
     let open: Vec<TabId> = conn
         .prepare("SELECT tab_id FROM open_tabs")?
         .query_map([], |r| r.get::<_, Option<String>>(0))?
@@ -159,6 +167,27 @@ mod tests {
             name: name.into(),
             cwd: cwd.map(PathBuf::from),
         }
+    }
+
+    #[test]
+    fn a_confirmed_import_freezes_the_table() {
+        let c = mem();
+        team(&c, "t1");
+        apply(&c, &[Change::Added(stored("k1", "t1", "one", None))]).unwrap();
+        crate::db::host_import::confirm(&c).unwrap();
+        apply(
+            &c,
+            &[
+                Change::Added(stored("k2", "t1", "two", None)),
+                Change::Renamed { key: "k1".into(), name: "renamed".into() },
+                Change::Removed { key: "k1".into() },
+            ],
+        )
+        .unwrap();
+        let rows = all(&c).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "one");
+        assert_eq!(purge_closed_tabs(&c).unwrap(), 0);
     }
 
     #[test]

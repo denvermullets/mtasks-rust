@@ -1438,6 +1438,9 @@ pub struct App {
     host: crate::host_client::HostState,
     /// The Terminal action held back while the background question is open.
     background_ask_pending: Option<crate::terminal::TerminalMessage>,
+    /// The Host confirmed the import of `terminal_records` (JRST-818); the
+    /// table is frozen from then on. Mirrors `db::host_import`.
+    host_import_confirmed: bool,
     /// Claude sessions running on this device now, as the watcher last said.
     claude_live: Vec<crate::claude::watcher::LiveSession>,
     /// The account's Usage as the watcher last read it.
@@ -4641,6 +4644,9 @@ impl App {
             claude_watcher: None,
             host: crate::host_client::HostState::new(host_wanted),
             background_ask_pending: None,
+            host_import_confirmed: connection::open()
+                .and_then(|c| crate::db::host_import::is_confirmed(&c))
+                .unwrap_or(false),
             claude_live: Vec::new(),
             claude_usage: crate::claude::watcher::UsageState::NotSetUp,
             claude_gauges: Default::default(),
@@ -5329,6 +5335,49 @@ impl App {
         match crate::db::panel_states::save(&self.db(), &rows) {
             Ok(()) => self.saved_panels = Some(rows),
             Err(e) => eprintln!("could not save panel state: {e}"),
+        }
+    }
+
+    /// JRST-818: take the Host's answer to the import, then send the import if
+    /// it is time (see `host_client::import`). Reads the records only when an
+    /// import is actually worth considering.
+    fn host_import_step(&mut self) {
+        use crate::host_client::import::{self, Action, Outcome};
+        use crate::host_client::Pending;
+        for answer in self.host.take_answers() {
+            if answer.pending != Pending::Import {
+                continue;
+            }
+            match import::outcome(&answer.response) {
+                Outcome::Confirmed { .. } => self.confirm_host_import(),
+                Outcome::NotImported(why) => eprintln!("Terminal Host import not done (retried on next connect): {why}"),
+            }
+        }
+        let roster = self.host.roster();
+        if !import::wanted(self.host.is_up(), roster.is_loaded(), self.host_import_confirmed, self.host.import_tried()) {
+            return;
+        }
+        let local = match crate::db::terminal_records::all(&self.db()) {
+            Ok(local) => local,
+            Err(e) => {
+                eprintln!("could not read Terminal records for the Host import: {e}");
+                return;
+            }
+        };
+        let keys: Vec<&str> = roster.entries().iter().map(|e| e.terminal_id.as_str()).collect();
+        match import::decide(&local, &keys) {
+            Action::Skip => {}
+            Action::Confirm => self.confirm_host_import(),
+            Action::Send(terminals) => {
+                self.host.send_import(terminals);
+            }
+        }
+    }
+
+    fn confirm_host_import(&mut self) {
+        match crate::db::host_import::confirm(&self.db()) {
+            Ok(()) => self.host_import_confirmed = true,
+            Err(e) => eprintln!("could not record the Host import: {e}"),
         }
     }
 
@@ -8826,6 +8875,7 @@ impl App {
                     eprintln!("Terminal Host (dev switch): {why}");
                 }
                 self.host.on_event(event);
+                self.host_import_step();
             }
             Message::HostRetry => {
                 self.host.retry();
