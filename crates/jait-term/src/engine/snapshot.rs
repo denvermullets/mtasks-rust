@@ -70,6 +70,16 @@ pub(super) fn encode(term: &mut Terminal<'static, 'static>) -> Result<Snapshot, 
     Ok(Snapshot { format, bytes, ready_offset })
 }
 
+/// Decode a whole snapshot into a Terminal, keeping continuation tracking on so it can be
+/// snapshotted again. History is applied page by page (newest first).
+pub(super) fn decode(bytes: &[u8]) -> Result<Terminal<'static, 'static>, SnapshotError> {
+    let bad = |e: libghostty_vt::Error| SnapshotError::Malformed(e.to_string());
+    let mut decoder = Decoder::new_buf(bytes).map_err(bad)?;
+    decoder.set_max_continuation_bytes(CONTINUATION_MAX_BYTES).map_err(bad)?;
+    decoder.set_retain_continuation(true).map_err(bad)?;
+    decoder.decode().map_err(bad)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

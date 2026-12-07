@@ -90,9 +90,50 @@ pub enum Call {
     /// One-time import of the app's existing Terminal records (local socket
     /// only; refused once the Host holds any record).
     Import { terminals: Vec<ImportTerminal> },
+    /// Create a Terminal at the end of a Tab. It starts Stopped; its shell
+    /// starts on first attach. `team_id` / `project_id` become the start label.
+    Create {
+        tab_id: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_id: Option<String>,
+    },
+    /// Replace the Tab list (local socket only). The Host stores it and pushes
+    /// [`Event::Tabs`] to every client.
+    SetTabs { tabs: Vec<TabInfo> },
+    /// Ask for the Tab list (the Host replies with [`TabsResult`]).
+    ListTabs,
     /// A call from a newer client. Never sent; decodes to "ignore".
     #[serde(other)]
     Unknown,
+}
+
+/// One Tab as the desktop describes it. `team` / `project` are the Tab's
+/// start-label parts, inherited by Terminals created in it without their own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabInfo {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+/// Result of [`Call::SetTabs`]: how many Tabs are stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetTabsResult {
+    pub count: usize,
+}
+
+/// Result of [`Call::ListTabs`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabsResult {
+    pub tabs: Vec<TabInfo>,
 }
 
 /// Result of [`Call::List`].
@@ -122,6 +163,12 @@ pub struct ImportTerminal {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportResult {
     pub imported: usize,
+}
+
+/// Result of [`Call::Create`]: the new Terminal's id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateResult {
+    pub terminal_id: String,
 }
 
 /// Result of [`Call::BeginPairing`]: what the QR code holds.
@@ -228,6 +275,8 @@ pub enum Event {
         #[serde(default)]
         removed: Vec<String>,
     },
+    /// The Tab list changed (after `set_tabs`).
+    Tabs { tabs: Vec<TabInfo> },
     /// A Terminal needs attention; each client shows its own banner.
     Notify { revision: Revision, terminal_id: String, name: String, message: String },
     /// Git bar data for a Terminal some client is showing.
@@ -402,6 +451,42 @@ mod tests {
         assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(4, call)));
         let resp = Response::ok(4, &ImportResult { imported: 1 });
         assert_eq!(resp.result_as::<ImportResult>(), Some(ImportResult { imported: 1 }));
+    }
+
+    #[test]
+    fn create_roundtrips() {
+        let call = Call::Create {
+            tab_id: "t1".into(),
+            name: "build".into(),
+            cwd: None,
+            team_id: None,
+            project_id: Some("p".into()),
+        };
+        let text = Request::new(5, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "create");
+        assert!(v.get("cwd").is_none());
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(5, call)));
+        let r = CreateResult { terminal_id: "x".into() };
+        assert_eq!(Response::ok(5, &r).result_as::<CreateResult>(), Some(r));
+    }
+
+    #[test]
+    fn set_tabs_roundtrips() {
+        let tabs =
+            vec![TabInfo { id: "t".into(), name: "T".into(), team: Some("a".into()), project: None }];
+        let call = Call::SetTabs { tabs: tabs.clone() };
+        let text = Request::new(6, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "set_tabs");
+        assert!(v["tabs"][0].get("project").is_none());
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, call)));
+        let r = SetTabsResult { count: 1 };
+        assert_eq!(Response::ok(6, &r).result_as::<SetTabsResult>(), Some(r));
+        let r = TabsResult { tabs: tabs.clone() };
+        assert_eq!(Response::ok(6, &r).result_as::<TabsResult>(), Some(r));
+        let ev = serde_json::to_string(&Event::Tabs { tabs: tabs.clone() }).unwrap();
+        assert_eq!(serde_json::from_str::<Event>(&ev).unwrap(), Event::Tabs { tabs });
     }
 
     #[test]

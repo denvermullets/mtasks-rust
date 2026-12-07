@@ -11,16 +11,6 @@ use crate::roster::stopped_entry;
 use crate::session::Session;
 use crate::store::terminals::{self, Change, NewTerminal};
 
-/// The start label: team, then project, as `team/project` (opaque to the Host).
-fn start_label(t: &ImportTerminal) -> Option<String> {
-    match (&t.team_id, &t.project_id) {
-        (None, None) => None,
-        (Some(team), None) => Some(team.clone()),
-        (None, Some(project)) => Some(format!("/{project}")),
-        (Some(team), Some(project)) => Some(format!("{team}/{project}")),
-    }
-}
-
 pub async fn handle(ctx: &Ctx, session: &Session, id: RequestId, records: Vec<ImportTerminal>) -> Response {
     if session.client != ClientKind::Desktop {
         return Response::err(id, ErrorCode::LocalOnly, "import can only be done on this Mac");
@@ -32,7 +22,7 @@ pub async fn handle(ctx: &Ctx, session: &Session, id: RequestId, records: Vec<Im
     let changes: Vec<Change> = records
         .into_iter()
         .map(|r| {
-            let label = start_label(&r);
+            let label = super::start_label(r.team_id.as_deref(), r.project_id.as_deref());
             Change::Insert(NewTerminal {
                 id: r.key,
                 name: r.name,

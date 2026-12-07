@@ -12,7 +12,9 @@
 use jait_proto::control::{Call, ErrorCode, Request, Response};
 
 mod begin_pairing;
+mod create;
 mod import;
+mod set_tabs;
 
 use crate::host::Ctx;
 use crate::session::Session;
@@ -21,9 +23,25 @@ use crate::session::Session;
 pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
     match req.call {
         Call::BeginPairing => begin_pairing::handle(ctx, session, req.id).await,
+        Call::Create { tab_id, name, cwd, team_id, project_id } => {
+            create::handle(ctx, session, req.id, create::Fields { tab_id, name, cwd, team_id, project_id }).await
+        }
         Call::Import { terminals } => import::handle(ctx, session, req.id, terminals).await,
+        Call::SetTabs { tabs } => set_tabs::handle(ctx, session, req.id, tabs).await,
+        Call::ListTabs => set_tabs::list(ctx, req.id).await,
         Call::List => Response::ok(req.id, &ctx.roster.snapshot()),
         // `Unknown` never reaches dispatch (decode ignores it).
         _ => Response::err(req.id, ErrorCode::Invalid, "unsupported call"),
+    }
+}
+
+/// The start label: `team/project`, `team`, or `/project`; None with neither.
+/// Opaque to the Host (JRST-813); every place that builds one uses this.
+pub(crate) fn start_label(team: Option<&str>, project: Option<&str>) -> Option<String> {
+    match (team, project) {
+        (None, None) => None,
+        (Some(team), None) => Some(team.to_string()),
+        (None, Some(project)) => Some(format!("/{project}")),
+        (Some(team), Some(project)) => Some(format!("{team}/{project}")),
     }
 }
