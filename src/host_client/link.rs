@@ -65,6 +65,16 @@ pub struct HostState {
     /// The roster was replaced in full on this connection (JRST-821: attach
     /// decisions wait for it; the stored roster may be stale).
     synced: bool,
+    /// Banners the Host asked for (`notify` events), waiting for the app.
+    notifies: Vec<Banner>,
+}
+
+/// One `notify` event: post a Mac banner for the Host Terminal `terminal_id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Banner {
+    pub terminal_id: String,
+    pub title: String,
+    pub body: String,
 }
 
 // The reads below are the API later Host tickets (818-833) build on.
@@ -81,6 +91,7 @@ impl HostState {
             answers: Vec::new(),
             import_tried: false,
             synced: false,
+            notifies: Vec::new(),
         }
     }
 
@@ -174,6 +185,11 @@ impl HostState {
         self.synced = false;
     }
 
+    /// Banners the Host sent since the last call, oldest first.
+    pub fn take_notifies(&mut self) -> Vec<Banner> {
+        std::mem::take(&mut self.notifies)
+    }
+
     /// Whether this connection has delivered the full roster.
     pub fn roster_synced(&self) -> bool {
         self.synced
@@ -221,7 +237,12 @@ impl HostState {
             }
             // Stream frames go to the mirrors, not through here (JRST-820).
             Event::Binary(_) => false,
-            // Notify / Git / Pairing belong to later tickets.
+            // The Host decided this one (JRST-806); the app only posts it.
+            Event::Host(Wire::Notify { terminal_id, title, body }) => {
+                self.notifies.push(Banner { terminal_id, title, body });
+                false
+            }
+            // Git / Pairing belong to later tickets.
             Event::Host(_) => false,
         }
     }
@@ -268,6 +289,16 @@ mod tests {
         let mut s = HostState::new(true);
         assert!(s.on_event(Event::Connected(Handle::new(tx))));
         (s, rx)
+    }
+
+    #[test]
+    fn notify_events_queue_banners_without_a_redraw() {
+        let (mut s, _rx) = connected();
+        let ev = Wire::Notify { terminal_id: "a".into(), title: "t".into(), body: "b".into() };
+        assert!(!s.on_event(Event::Host(ev)));
+        let got = s.take_notifies();
+        assert_eq!(got, vec![Banner { terminal_id: "a".into(), title: "t".into(), body: "b".into() }]);
+        assert!(s.take_notifies().is_empty());
     }
 
     #[test]
