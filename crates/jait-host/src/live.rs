@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 
-use jait_proto::control::TerminalState;
+use jait_proto::control::{EndedReason, TerminalState};
 use jait_proto::envelope::{split_output, split_reemit, split_snapshot, Body, Frame, Size};
 use jait_proto::hello::SnapshotFormat;
 use jait_term::engine::{Cmd, Engine, Tap, Wake};
@@ -118,9 +118,37 @@ pub struct Running {
     pub stream: Arc<Mutex<Stream>>,
 }
 
+/// The last screen of a Terminal whose shell exited by itself (JRST-869), kept
+/// so an attach can show it without starting a shell. Both wire formats are
+/// held, as sessions negotiate either.
+pub struct LastScreen {
+    /// The stream's seq when the shell exited; nothing follows it.
+    seq: u64,
+    snapshot: Option<jait_term::snapshot::Snapshot>,
+    reemit: Vec<u8>,
+    size: Size,
+}
+
+impl LastScreen {
+    /// The frames that draw this screen for a session in `format`, all at `seq`.
+    fn frames(&self, id: &str, format: SnapshotFormat) -> Vec<Frame> {
+        match (format, &self.snapshot) {
+            (SnapshotFormat::Versioned(_), Some(snap)) => {
+                split_snapshot(id, self.seq, &snap.bytes, snap.ready_offset).unwrap_or_default()
+            }
+            _ => {
+                let mut frames = vec![Frame::new(id, self.seq, Body::Resize(self.size))];
+                frames.extend(split_reemit(id, self.seq, &self.reemit).unwrap_or_default());
+                frames
+            }
+        }
+    }
+}
+
 /// All Open Terminals.
 pub struct Live {
     terminals: Mutex<HashMap<String, Running>>,
+    exited: Mutex<HashMap<String, LastScreen>>,
     program: Mutex<Option<(String, Vec<String>)>>,
     ring_bytes: std::sync::atomic::AtomicUsize,
     exits: mpsc::UnboundedSender<String>,
@@ -134,7 +162,7 @@ impl Live {
     pub fn new() -> (Live, mpsc::UnboundedReceiver<String>, mpsc::UnboundedReceiver<String>) {
         let (exits, rx) = mpsc::unbounded_channel();
         let (catch_ups, catch_rx) = mpsc::unbounded_channel();
-        (Live { terminals: Mutex::new(HashMap::new()), program: Mutex::new(None), ring_bytes: crate::ring::RING_BYTES.into(), exits, catch_ups }, rx, catch_rx)
+        (Live { terminals: Mutex::new(HashMap::new()), exited: Mutex::new(HashMap::new()), program: Mutex::new(None), ring_bytes: crate::ring::RING_BYTES.into(), exits, catch_ups }, rx, catch_rx)
     }
 
     /// The program to run in new Terminals; `None` (default) is the login shell.
@@ -145,6 +173,26 @@ impl Live {
     /// Ring size for Terminals opened from now on (tests; default 1 MiB).
     pub fn set_ring_bytes(&self, bytes: usize) {
         self.ring_bytes.store(bytes, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Does this Terminal hold the last screen of a shell that exited by itself?
+    pub fn has_exited(&self, id: &str) -> bool {
+        self.exited.lock().unwrap_or_else(|p| p.into_inner()).contains_key(id)
+    }
+
+    /// Drop a kept last screen (restart, close). True if there was one.
+    pub fn forget_exited(&self, id: &str) -> bool {
+        self.exited.lock().unwrap_or_else(|p| p.into_inner()).remove(id).is_some()
+    }
+
+    fn keep_exited(&self, id: &str, screen: LastScreen) {
+        self.exited.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), screen);
+    }
+
+    /// The frames of a kept last screen for a session in `format`.
+    fn exited_frames(&self, id: &str, format: SnapshotFormat) -> Option<(u64, Vec<Frame>)> {
+        let map = self.exited.lock().unwrap_or_else(|p| p.into_inner());
+        map.get(id).map(|s| (s.seq, s.frames(id, format)))
     }
 
     pub fn is_open(&self, id: &str) -> bool {
@@ -331,11 +379,32 @@ impl Ctx {
     /// snapshot's seq (the next frame is seq + 1). Attaching twice sends a fresh
     /// snapshot without a second subscription.
     pub async fn attach(&self, session: &Session, id: &str) -> Result<u64, AttachError> {
+        self.attach_as(session, id, false).await
+    }
+
+    /// `attach` with the person's choice to restart (JRST-869). A Terminal whose
+    /// shell exited by itself is shown (its last screen, nothing started) unless
+    /// `restart`; every other Stopped Terminal starts as always.
+    pub async fn attach_as(&self, session: &Session, id: &str, restart: bool) -> Result<u64, AttachError> {
         let record = {
             let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
             terminals::get(&db, id).map_err(|e| AttachError::Internal(e.to_string()))?
         }
         .ok_or(AttachError::NotFound)?;
+
+        if restart {
+            self.live.forget_exited(id);
+        } else if !self.live.is_open(id) {
+            if let Some((seq, frames)) = self.live.exited_frames(id, session.snapshot_format) {
+                let sink = session.sink();
+                for f in frames.iter().filter_map(|f| f.encode().ok()) {
+                    if !sink.send_binary(f) {
+                        break;
+                    }
+                }
+                return Ok(seq);
+            }
+        }
 
         let started = self
             .live
@@ -582,6 +651,41 @@ impl Ctx {
     /// and by close (JRST-792; flush last bytes to sessions before calling if
     /// the roster `removed` delta must follow them).
     pub async fn stop_terminal(&self, id: &str) -> bool {
+        self.stop_with(id, None).await
+    }
+
+    /// The shell of `id` exited by itself (the reaper): keep its last screen,
+    /// stop it and mark it `ended: Exited` so the person decides (JRST-869).
+    pub async fn shell_exited(&self, id: &str) -> bool {
+        let Some(screen) = self.capture_screen(id).await else { return self.stop_terminal(id).await };
+        self.live.keep_exited(id, screen);
+        if self.stop_with(id, Some(EndedReason::Exited)).await {
+            true
+        } else {
+            self.live.forget_exited(id);
+            false
+        }
+    }
+
+    /// Read the screen off the (exited, but still owned) emulator.
+    async fn capture_screen(&self, id: &str) -> Option<LastScreen> {
+        let (tx, rx) = oneshot::channel();
+        self.live.with_running(id, |run| {
+            let stream = run.stream.clone();
+            run.engine.send(Cmd::Inspect(Box::new(move |emu| {
+                let snapshot = emu.snapshot().ok();
+                emu.invalidate();
+                let reemit = jait_term::reemit::encode(emu);
+                let (cols, rows, cw, ch) = emu.size();
+                let size = Size { cols, rows, cell_w: cw as u16, cell_h: ch as u16 };
+                let seq = stream.lock().unwrap_or_else(|p| p.into_inner()).seq;
+                let _ = tx.send(LastScreen { seq, snapshot, reemit, size });
+            })));
+        })?;
+        rx.await.ok()
+    }
+
+    async fn stop_with(&self, id: &str, ended: Option<EndedReason>) -> bool {
         let Some(run) = self.live.take(id) else { return false };
         // Reaps the child and joins the threads: off the async workers.
         let _ = tokio::task::spawn_blocking(move || run.engine.shutdown()).await;
@@ -592,6 +696,7 @@ impl Ctx {
             e.state = TerminalState::Stopped;
             e.busy = false;
             e.input_holder = None;
+            e.ended = ended;
         });
         true
     }
@@ -614,7 +719,7 @@ pub fn spawn_reaper(ctx: &Arc<Ctx>, mut exits: mpsc::UnboundedReceiver<String>) 
     tokio::spawn(async move {
         while let Some(id) = exits.recv().await {
             let Some(ctx) = ctx.upgrade() else { return };
-            ctx.stop_terminal(&id).await;
+            ctx.shell_exited(&id).await;
         }
     });
 }

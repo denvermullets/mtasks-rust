@@ -246,6 +246,15 @@ impl App {
                 }
                 continue;
             }
+            if let HostOp::Restart { key } = op {
+                // The Host starts it and streams the new screen to the fresh
+                // mirror; say size and focus again for the new shell.
+                if up {
+                    self.host_report.forget(std::slice::from_ref(&key));
+                    self.host.handle().map(|h| h.call(Call::Restart { terminal_id: key }));
+                }
+                continue;
+            }
             let (key, call, tracked) = match op {
                 HostOp::Rename { key, name } => (key.clone(), Call::Rename { terminal_id: key, name }, false),
                 HostOp::Forget { key } => (key.clone(), Call::Close { terminal_id: key, confirm: true }, false),
@@ -255,7 +264,7 @@ impl App {
                 HostOp::Reorder { key, index } => {
                     (key.clone(), terminals::arrange_call(&key, Arrange::Reorder(index)), true)
                 }
-                HostOp::Retarget { .. } => continue,
+                HostOp::Retarget { .. } | HostOp::Restart { .. } => continue,
             };
             let known = self.host.roster().get(&key).is_some();
             if terminals::route_existing(up, known) != Route::Host {

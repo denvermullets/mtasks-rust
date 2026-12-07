@@ -65,6 +65,7 @@ pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
     }
     match req.call {
         Call::Attach { terminal_id } => attach::handle(ctx, session, req.id, terminal_id).await,
+        Call::Restart { terminal_id } => attach::restart(ctx, session, req.id, terminal_id).await,
         Call::Resume { terminal_id, last_seq } => {
             attach::resume(ctx, session, req.id, terminal_id, last_seq).await
         }

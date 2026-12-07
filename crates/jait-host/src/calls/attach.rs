@@ -29,7 +29,16 @@ pub async fn resume(
 }
 
 pub async fn handle(ctx: &Ctx, session: &Session, id: RequestId, terminal_id: String) -> Response {
-    match ctx.attach(session, &terminal_id).await {
+    answer(ctx, session, id, terminal_id, false).await
+}
+
+/// `restart`: like `attach`, but starts a Terminal whose shell exited by itself.
+pub async fn restart(ctx: &Ctx, session: &Session, id: RequestId, terminal_id: String) -> Response {
+    answer(ctx, session, id, terminal_id, true).await
+}
+
+async fn answer(ctx: &Ctx, session: &Session, id: RequestId, terminal_id: String, restart: bool) -> Response {
+    match ctx.attach_as(session, &terminal_id, restart).await {
         Ok(seq) => {
             let reemit = session.snapshot_format == SnapshotFormat::VtReemit;
             Response::ok(id, &AttachResult { seq, reemit })

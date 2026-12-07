@@ -9271,6 +9271,12 @@ impl App {
                         Default::default()
                     };
                     self.terminals.set_host_ended(ended);
+                    let exited = if self.host.is_up() {
+                        crate::host_client::ended::exited_keys(self.host.roster().entries())
+                    } else {
+                        Default::default()
+                    };
+                    self.terminals.set_host_exited(exited);
                 }
                 if lost {
                     self.host_resumes.clear();
