@@ -1,0 +1,407 @@
+//! JSON text-frame control protocol (ADR 0011): requests with ids, responses matched by id,
+//! and pushed events. Unknown message types are ignored, never errors.
+//!
+//! Wire shapes (every frame has a `type` tag):
+//! - request  (client -> Host): `{"type":"<call>","id":7, ...call fields}`
+//! - response (Host -> client): `{"type":"response","id":7,"ok":true,"result":{..}}` or
+//!   `{"type":"response","id":7,"ok":false,"error":{"code":"not_found","message":".."}}`
+//! - event    (Host -> client): `{"type":"<event>", ...event fields}` (no id)
+//!
+//! Adding a call: add a variant to [`Call`] (snake_case name = wire `type`; fields sit beside
+//! `id`), define a `Serialize + Deserialize` result struct for its reply, and have the Host
+//! answer with [`Response::ok`]. Adding an event: add a variant to [`Event`]. Keep the trailing
+//! `Unknown` variants last; they are what makes newer peers' messages decode to "ignore".
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Correlates a response with its request. Chosen by the client.
+pub type RequestId = u64;
+
+/// Monotonic roster version; every full / delta / notify carries one.
+pub type Revision = u64;
+
+/// Which kind of client a connection is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientKind {
+    Desktop,
+    Device,
+}
+
+/// Terminal state as shown in the roster. A Terminal that is not `Stopped` is Open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalState {
+    Stopped,
+    NeedsYou,
+    Working,
+    Idle,
+    /// A state a newer Host sent that this client doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Who last typed into a Terminal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputHolder {
+    pub kind: ClientKind,
+    /// Paired device's display name; `None` for the desktop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+}
+
+/// One Terminal in the roster.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RosterEntry {
+    pub terminal_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    pub state: TerminalState,
+    pub busy: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_holder: Option<InputHolder>,
+}
+
+/// A client request body. Serialised with a `type` tag; the id lives in [`Request`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Call {
+    /// Ask for the roster (the Host replies with [`RosterResult`]).
+    List,
+    /// A call from a newer client. Never sent; decodes to "ignore".
+    #[serde(other)]
+    Unknown,
+}
+
+/// Result of [`Call::List`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RosterResult {
+    pub revision: Revision,
+    pub terminals: Vec<RosterEntry>,
+}
+
+/// A request frame: an id plus the call.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Request {
+    pub id: RequestId,
+    #[serde(flatten)]
+    pub call: Call,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    NotFound,
+    Invalid,
+    /// The call exists only on the local socket.
+    LocalOnly,
+    /// Closing a Busy Terminal needs the confirm flag.
+    NeedsConfirm,
+    Refused,
+    Internal,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorBody {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+/// Success or failure of a request.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    Ok(Value),
+    Err(ErrorBody),
+}
+
+/// A response frame, matched to its request by `id`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Response {
+    pub id: RequestId,
+    pub outcome: Outcome,
+}
+
+impl Response {
+    /// Success with a serialisable result (use `()` for "no result").
+    pub fn ok<T: Serialize>(id: RequestId, result: &T) -> Self {
+        let value = serde_json::to_value(result).unwrap_or(Value::Null);
+        Self { id, outcome: Outcome::Ok(value) }
+    }
+
+    pub fn err(id: RequestId, code: ErrorCode, message: impl Into<String>) -> Self {
+        Self { id, outcome: Outcome::Err(ErrorBody { code, message: message.into() }) }
+    }
+
+    /// Decode a success result into the call's result type.
+    pub fn result_as<T: for<'de> Deserialize<'de>>(&self) -> Option<T> {
+        match &self.outcome {
+            Outcome::Ok(v) => serde_json::from_value(v.clone()).ok(),
+            Outcome::Err(_) => None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct ResponseWire {
+    id: RequestId,
+    ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<ErrorBody>,
+}
+
+/// A pushed event (no request id).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    /// The whole roster; sent on connect and on resume.
+    RosterFull { revision: Revision, terminals: Vec<RosterEntry> },
+    /// Changes since `revision - 1`: entries added or changed, and ids removed.
+    RosterDelta {
+        revision: Revision,
+        #[serde(default)]
+        upserted: Vec<RosterEntry>,
+        #[serde(default)]
+        removed: Vec<String>,
+    },
+    /// A Terminal needs attention; each client shows its own banner.
+    Notify { revision: Revision, terminal_id: String, name: String, message: String },
+    /// Git bar data for a Terminal some client is showing.
+    Git {
+        terminal_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+    },
+    /// A device is asking to pair (local socket only); the desktop shows Approve.
+    Pairing { pairing_id: String, node_name: String, login: String },
+    /// An event from a newer Host. Never sent; decodes to "ignore".
+    #[serde(other)]
+    Unknown,
+}
+
+/// A frame the Host sends: a response or an event.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ServerMessage {
+    Response(Response),
+    Event(Event),
+}
+
+/// Result of decoding a text frame: a known message, or one to ignore (unknown `type`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Decoded<T> {
+    Message(T),
+    Ignore,
+}
+
+#[derive(Debug)]
+pub enum DecodeError {
+    /// Not JSON, or a known `type` with a malformed body.
+    Malformed(serde_json::Error),
+}
+
+impl std::fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self::Malformed(e) = self;
+        write!(f, "malformed frame: {e}")
+    }
+}
+
+impl std::error::Error for DecodeError {}
+
+impl From<serde_json::Error> for DecodeError {
+    fn from(e: serde_json::Error) -> Self {
+        Self::Malformed(e)
+    }
+}
+
+impl Request {
+    pub fn new(id: RequestId, call: Call) -> Self {
+        Self { id, call }
+    }
+
+    pub fn encode(&self) -> String {
+        serde_json::to_string(self).expect("request serialises")
+    }
+
+    /// Decode a client text frame. Unknown call types give `Ignore`.
+    pub fn decode(text: &str) -> Result<Decoded<Request>, DecodeError> {
+        let req: Request = serde_json::from_str(text)?;
+        Ok(match req.call {
+            Call::Unknown => Decoded::Ignore,
+            _ => Decoded::Message(req),
+        })
+    }
+}
+
+impl ServerMessage {
+    pub fn encode(&self) -> String {
+        match self {
+            Self::Event(e) => serde_json::to_string(e).expect("event serialises"),
+            Self::Response(r) => {
+                let (ok, result, error) = match &r.outcome {
+                    Outcome::Ok(v) => (true, Some(v.clone()), None),
+                    Outcome::Err(e) => (false, None, Some(e.clone())),
+                };
+                let wire = ResponseWire { id: r.id, ok, result, error };
+                let mut v = serde_json::to_value(wire).expect("response serialises");
+                v["type"] = Value::from("response");
+                v.to_string()
+            }
+        }
+    }
+
+    /// Decode a Host text frame. Unknown event types give `Ignore`.
+    pub fn decode(text: &str) -> Result<Decoded<ServerMessage>, DecodeError> {
+        let v: Value = serde_json::from_str(text)?;
+        if v.get("type").and_then(Value::as_str) == Some("response") {
+            let w: ResponseWire = serde_json::from_value(v)?;
+            let outcome = match (w.ok, w.result, w.error) {
+                (true, result, _) => Outcome::Ok(result.unwrap_or(Value::Null)),
+                (false, _, Some(e)) => Outcome::Err(e),
+                (false, _, None) => {
+                    Outcome::Err(ErrorBody { code: ErrorCode::Unknown, message: String::new() })
+                }
+            };
+            return Ok(Decoded::Message(ServerMessage::Response(Response { id: w.id, outcome })));
+        }
+        Ok(match serde_json::from_value::<Event>(v)? {
+            Event::Unknown => Decoded::Ignore,
+            e => Decoded::Message(ServerMessage::Event(e)),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry() -> RosterEntry {
+        RosterEntry {
+            terminal_id: "t-1".into(),
+            name: "build".into(),
+            tab_id: Some("tab-1".into()),
+            state: TerminalState::NeedsYou,
+            busy: true,
+            input_holder: Some(InputHolder {
+                kind: ClientKind::Device,
+                device_name: Some("iPhone".into()),
+            }),
+        }
+    }
+
+    fn roundtrip_event(e: Event) {
+        let text = ServerMessage::Event(e.clone()).encode();
+        assert_eq!(
+            ServerMessage::decode(&text).unwrap(),
+            Decoded::Message(ServerMessage::Event(e))
+        );
+    }
+
+    #[test]
+    fn request_has_type_and_id() {
+        let text = Request::new(7, Call::List).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "list");
+        assert_eq!(v["id"], 7);
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(7, Call::List)));
+    }
+
+    #[test]
+    fn ok_response_roundtrips_and_matches_id() {
+        let result = RosterResult { revision: 3, terminals: vec![entry()] };
+        let msg = ServerMessage::Response(Response::ok(7, &result));
+        let text = msg.encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "response");
+        assert_eq!(v["id"], 7);
+        assert_eq!(v["ok"], true);
+        let Decoded::Message(ServerMessage::Response(r)) = ServerMessage::decode(&text).unwrap()
+        else {
+            panic!("expected response")
+        };
+        assert_eq!(r.id, 7);
+        assert_eq!(r.result_as::<RosterResult>(), Some(result));
+    }
+
+    #[test]
+    fn error_response_roundtrips() {
+        let msg = ServerMessage::Response(Response::err(9, ErrorCode::NeedsConfirm, "busy"));
+        let v: Value = serde_json::from_str(&msg.encode()).unwrap();
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["error"]["code"], "needs_confirm");
+        assert_eq!(ServerMessage::decode(&msg.encode()).unwrap(), Decoded::Message(msg));
+    }
+
+    #[test]
+    fn events_roundtrip_with_type_tag() {
+        let full = Event::RosterFull { revision: 1, terminals: vec![entry()] };
+        let v: Value = serde_json::from_str(&ServerMessage::Event(full.clone()).encode()).unwrap();
+        assert_eq!(v["type"], "roster_full");
+        assert_eq!(v["revision"], 1);
+        roundtrip_event(full);
+        roundtrip_event(Event::RosterDelta {
+            revision: 2,
+            upserted: vec![entry()],
+            removed: vec!["t-2".into()],
+        });
+        roundtrip_event(Event::Notify {
+            revision: 3,
+            terminal_id: "t-1".into(),
+            name: "build".into(),
+            message: "needs you".into(),
+        });
+        roundtrip_event(Event::Git {
+            terminal_id: "t-1".into(),
+            branch: Some("main".into()),
+            summary: None,
+        });
+        roundtrip_event(Event::Pairing {
+            pairing_id: "p".into(),
+            node_name: "phone".into(),
+            login: "me@example.com".into(),
+        });
+    }
+
+    #[test]
+    fn roster_entry_shape_roundtrips() {
+        let e = entry();
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["state"], "needs_you");
+        assert_eq!(v["input_holder"]["kind"], "device");
+        assert_eq!(serde_json::from_value::<RosterEntry>(v).unwrap(), e);
+        let bare = RosterEntry { tab_id: None, input_holder: None, ..e };
+        let text = serde_json::to_string(&bare).unwrap();
+        assert_eq!(serde_json::from_str::<RosterEntry>(&text).unwrap(), bare);
+    }
+
+    #[test]
+    fn unknown_types_are_ignored() {
+        assert_eq!(
+            Request::decode(r#"{"type":"from_the_future","id":1,"x":2}"#).unwrap(),
+            Decoded::Ignore
+        );
+        assert_eq!(
+            ServerMessage::decode(r#"{"type":"from_the_future","x":2}"#).unwrap(),
+            Decoded::Ignore
+        );
+    }
+
+    #[test]
+    fn unknown_state_does_not_fail_decoding() {
+        let v = serde_json::json!({"terminal_id":"t","name":"n","state":"hovering","busy":false});
+        assert_eq!(serde_json::from_value::<RosterEntry>(v).unwrap().state, TerminalState::Unknown);
+    }
+
+    #[test]
+    fn garbage_is_an_error() {
+        assert!(Request::decode("not json").is_err());
+        assert!(ServerMessage::decode(r#"{"type":"roster_full"}"#).is_err());
+    }
+}

@@ -2388,6 +2388,10 @@ dependencies = [
 [[package]]
 name = "jait-proto"
 version = "0.24.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "jni"
