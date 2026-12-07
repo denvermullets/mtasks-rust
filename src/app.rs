@@ -11580,6 +11580,7 @@ fn delete_confirm_modal(issue_title: &str) -> Element<'_, Message> {
     let modal =
         container(content)
             .padding(28)
+            .max_width(420)
             .style(|_theme: &Theme| iced::widget::container::Style {
                 background: Some(iced::Background::Color(t::bg_modal())),
                 border: iced::Border {

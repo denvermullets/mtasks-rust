@@ -799,7 +799,7 @@ pub fn confirm_modal_with<'a>(
                         .style(button::secondary),
                 ),
         );
-    let card = container(content).padding(28).style(|_theme: &Theme| container::Style {
+    let card = container(content).padding(28).max_width(420).style(|_theme: &Theme| container::Style {
         background: Some(iced::Background::Color(t::bg_modal())),
         border: iced::Border { color: t::border(), width: 1.0, radius: 8.0.into() },
         ..Default::default()
