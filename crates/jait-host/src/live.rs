@@ -111,6 +111,27 @@ impl Live {
         self.terminals.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Stop streaming `id` to one session; the Terminal keeps running. Takes
+    /// the stream lock, so a frame being fanned out is either sent first or
+    /// not at all. Returns true if the session was attached.
+    pub fn detach(&self, id: &str, session_id: u64) -> bool {
+        self.with_running(id, |run| {
+            let mut s = run.stream.lock().unwrap_or_else(|p| p.into_inner());
+            let before = s.sessions.len();
+            s.sessions.retain(|a| a.session_id != session_id);
+            s.sessions.len() != before
+        })
+        .unwrap_or(false)
+    }
+
+    /// Detach a session from every Terminal (its connection closed).
+    pub fn detach_all(&self, session_id: u64) {
+        for run in self.map().values() {
+            let mut s = run.stream.lock().unwrap_or_else(|p| p.into_inner());
+            s.sessions.retain(|a| a.session_id != session_id);
+        }
+    }
+
     /// Spawn the shell for `id` in `cwd` unless it is already Open. Returns true
     /// if it was started now (Stopped -> Open). Persisting and the roster are the
     /// caller's job (see `Ctx::attach`).

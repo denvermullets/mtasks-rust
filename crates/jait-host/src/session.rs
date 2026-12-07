@@ -165,6 +165,9 @@ pub async fn serve(ctx: Arc<Ctx>, mut ws: Connection, mut stop: watch::Receiver<
             }
         }
     }
+    // However the connection ended, it stops receiving streams (the loop only
+    // leaves by `break`).
+    ctx.live.detach_all(session.id);
 }
 
 /// Send `Event::RosterFull` to this client; returns its revision, or `None` if the socket died.
