@@ -2,7 +2,10 @@
 //! shells, no window, no database. Each test binary does `mod common;`.
 #![allow(dead_code)]
 use jait_term::engine::{Cmd, Engine, Wake};
-use jait_term::{CloseReport, Frame, KeyInput, KeyMods, SpawnConfig, TermKey, TermTheme};
+use jait_term::{
+    CloseReport, Frame, KeyInput, KeyMods, MouseInput, ProgramReport, Signal, SpawnConfig, TermKey, TermTheme,
+    WheelInput,
+};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -79,6 +82,58 @@ impl Rig {
 
     pub fn set_theme(&self, theme: TermTheme) {
         self.engine.send(Cmd::Theme(theme));
+    }
+
+    pub fn paste(&self, text: &str) {
+        self.engine.send(Cmd::Paste(text.to_string()));
+    }
+
+    pub fn mouse(&self, event: MouseInput) {
+        self.engine.send(Cmd::Mouse(event));
+    }
+
+    pub fn wheel(&self, event: WheelInput) {
+        self.engine.send(Cmd::Wheel(event));
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) {
+        self.engine.send(Cmd::Resize { cols, rows, cell_w: 8.0, cell_h: 16.0 });
+    }
+
+    pub fn scroll_top(&self) {
+        self.engine.send(Cmd::ScrollTop);
+    }
+
+    /// The selected text, asked on the owner thread (so after every earlier command).
+    pub fn selected_text(&self) -> Option<String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.engine.send(Cmd::SelectedText(tx));
+        rx.recv_timeout(Duration::from_secs(10)).expect("the owner thread answers")
+    }
+
+    /// Poll `take_signals` until `n` signals came in, or panic after 10 s.
+    pub fn wait_signals(&self, n: usize) -> Vec<Signal> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut got = Vec::new();
+        while got.len() < n {
+            got.extend(self.engine.take_signals());
+            assert!(Instant::now() < deadline, "timed out; got {got:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        got
+    }
+
+    /// Poll the program report until its presence is `want`, or panic after 10 s.
+    pub fn wait_report(&self, want: bool) -> Option<ProgramReport> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let r = self.engine.report();
+            if r.is_some() == want {
+                return r;
+            }
+            assert!(Instant::now() < deadline, "report presence never became {want}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     pub fn crash_owner(&self) {
