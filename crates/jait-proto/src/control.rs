@@ -70,6 +70,8 @@ pub struct RosterEntry {
 pub enum Call {
     /// Ask for the roster (the Host replies with [`RosterResult`]).
     List,
+    /// Open the "Pair a phone" window: mint a one-time pairing token (local socket only).
+    BeginPairing,
     /// A call from a newer client. Never sent; decodes to "ignore".
     #[serde(other)]
     Unknown,
@@ -80,6 +82,23 @@ pub enum Call {
 pub struct RosterResult {
     pub revision: Revision,
     pub terminals: Vec<RosterEntry>,
+}
+
+/// Result of [`Call::BeginPairing`]: what the QR code holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BeginPairingResult {
+    /// The Host's tailnet address; `None` when Tailscale is not running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// The Host's Rails Host id; `None` before the Host is registered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+    /// One-time pairing token; works for one device.
+    pub token: String,
+    /// Unix seconds when the token dies.
+    pub expires_at: u64,
+    /// Seconds the token lasts from now.
+    pub ttl_secs: u64,
 }
 
 /// A request frame: an id plus the call.
@@ -302,6 +321,26 @@ mod tests {
             ServerMessage::decode(&text).unwrap(),
             Decoded::Message(ServerMessage::Event(e))
         );
+    }
+
+    #[test]
+    fn begin_pairing_roundtrips() {
+        let text = Request::new(3, Call::BeginPairing).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "begin_pairing");
+        assert_eq!(
+            Request::decode(&text).unwrap(),
+            Decoded::Message(Request::new(3, Call::BeginPairing))
+        );
+        let r = BeginPairingResult {
+            address: Some("mac.tail.ts.net".into()),
+            host_id: None,
+            token: "abc".into(),
+            expires_at: 1300,
+            ttl_secs: 300,
+        };
+        let resp = Response::ok(3, &r);
+        assert_eq!(resp.result_as::<BeginPairingResult>(), Some(r));
     }
 
     #[test]

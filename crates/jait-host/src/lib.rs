@@ -6,5 +6,12 @@ pub const VERSION: &str = env!("JAIT_APP_VERSION");
 
 pub mod admission;
 pub mod reporter;
+pub mod roster;
 pub mod store;
 pub mod socket;
+pub mod auth;
+pub mod calls;
+pub mod host;
+pub mod pairing;
+pub mod session;
+pub mod testing;
