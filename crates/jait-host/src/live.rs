@@ -539,6 +539,18 @@ impl Ctx {
         true
     }
 
+    /// `session` looks at no Terminal (window blurred): clear its focus so
+    /// the Terminal is no longer watched by it. Holder and sizes stay.
+    pub fn blur(&self, session: &Session) {
+        let unfocused = {
+            let mut h = self.input.lock().unwrap();
+            h.release_focus(session.id).map(|t| (h.is_focused(&t), t))
+        };
+        if let Some((still, t)) = unfocused {
+            self.status.set_watched(&t, still);
+        }
+    }
+
     /// A connection ended: forget its sizes and focus; Terminals it held
     /// become unheld.
     pub fn release_input(&self, session_id: u64) {

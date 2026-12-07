@@ -2731,6 +2731,33 @@ impl TerminalState {
         self.mirrors.to_attach(&wanted)
     }
 
+    /// JRST-824: what the Host should be told about the shown Panes whose
+    /// Terminal `in_host` knows: each Pane's grid (not while the cell is
+    /// unmeasured or the Pane is too small, as for a local PTY), and the
+    /// focused Pane's Terminal when the person is looking at it.
+    pub fn host_wants(&self, in_host: impl Fn(&str) -> bool) -> crate::host_client::report::Wanted {
+        let mut want = crate::host_client::report::Wanted { holding: self.is_dragging(), ..Default::default() };
+        if !self.on_screen {
+            return want;
+        }
+        if let Some(cell) = self.cell {
+            let round = |v: f32| v.round().clamp(1.0, f32::from(u16::MAX)) as u16;
+            for (slot, id) in self.shown.iter().enumerate() {
+                let Some(key) = id.and_then(|id| self.roster.key_of(id)).filter(|k| in_host(k)) else { continue };
+                let (cols, rows) = self.grid(cell, slot);
+                if !panel::too_small(cols, rows) {
+                    want.sizes.push((key, (cols, rows, round(cell.0), round(cell.1))));
+                }
+            }
+        }
+        if self.window_focused && !self.claude_focused {
+            want.focus = self.shown[self.panel.focused_pane.min(MAX_PANES - 1)]
+                .and_then(|id| self.roster.key_of(id))
+                .filter(|k| in_host(k));
+        }
+        want
+    }
+
     /// The Host's key for `id` when its input goes to the Host (JRST-823): it
     /// is a Host Terminal with no shell here, or its mirror is drawn. `None`
     /// for a local Terminal, with no allocation on that path.

@@ -1448,6 +1448,8 @@ pub struct App {
     host_calls: std::collections::HashMap<jait_proto::control::RequestId, host_terminals::HostCall>,
     /// JRST-826: every Terminal key the Host roster has shown this run.
     host_seen: std::collections::HashSet<String>,
+    /// JRST-824: what the Host was last told about Pane sizes and focus.
+    host_report: crate::host_client::report::Reporter,
     /// Claude sessions running on this device now, as the watcher last said.
     claude_live: Vec<crate::claude::watcher::LiveSession>,
     /// The account's Usage as the watcher last read it.
@@ -4653,6 +4655,7 @@ impl App {
             host_tabs: Default::default(),
             host_calls: Default::default(),
             host_seen: Default::default(),
+            host_report: Default::default(),
             background_ask_pending: None,
             host_import_confirmed: connection::open()
                 .and_then(|c| crate::db::host_import::is_confirmed(&c))
@@ -5231,6 +5234,7 @@ impl App {
         self.save_terminal_records(tabs_saved);
         self.send_host_ops();
         self.send_host_tabs();
+        self.send_host_report();
         self.save_expanded_teams();
         self.save_panel();
         self.save_panel_width();
@@ -5405,6 +5409,8 @@ impl App {
         }
         let roster = self.host.roster();
         let ids = self.terminals.host_to_attach(|key| roster.get(key).is_some());
+        // A fresh attach may follow a restart on the Host: say size and focus again.
+        self.host_report.forget(&ids);
         if let Some(handle) = self.host.handle() {
             for terminal_id in ids {
                 handle.call(jait_proto::control::Call::Attach { terminal_id });
@@ -8997,12 +9003,14 @@ impl App {
                 // A modifier released while another app had focus never arrived.
                 self.modifiers = keyboard::Modifiers::default();
                 self.terminals.set_window_focused(true);
+                self.send_host_report();
                 self.claude_send(crate::claude::watcher::Command::SetWindowFocus(true));
                 return self.drive_sync(SchedEvent::FocusGained);
             }
             Message::WindowUnfocused => {
                 self.modifiers = keyboard::Modifiers::default();
                 self.terminals.set_window_focused(false);
+                self.send_host_report();
                 self.claude_send(crate::claude::watcher::Command::SetWindowFocus(false));
                 return self.drive_sync(SchedEvent::FocusLost);
             }
