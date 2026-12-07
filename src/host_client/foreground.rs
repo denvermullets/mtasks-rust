@@ -157,6 +157,7 @@ mod tests {
             busy: false,
             input_holder: None,
             ended: None,
+            need: None,
             position: 0,
         };
         let v = open_ids(&[e("b", TerminalState::Idle), e("a", TerminalState::Working), e("c", TerminalState::Stopped)]);

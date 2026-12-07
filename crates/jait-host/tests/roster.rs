@@ -89,6 +89,7 @@ async fn later_changes_arrive_as_deltas_with_the_next_revision() {
         busy: false,
         input_holder: None,
         ended: None,
+        need: None,
         position: 0,
     };
     host.host().ctx().roster.upsert(entry.clone());

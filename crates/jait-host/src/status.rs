@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use jait_proto::control::{Event, TerminalState};
+use jait_proto::control::{Event, NeedKind, TerminalState};
 use jait_term::activity::ActivityProbe;
 use jait_term::attention::{self, Need};
 use jait_term::engine::Foreground;
@@ -102,6 +102,18 @@ impl Status {
     }
 }
 
+/// The Need kind as the roster carries it (JRST-868). A blocked program's
+/// sub-kind (permission, question, auth) is not sent: no client shows it.
+pub fn need_kind(need: Need) -> NeedKind {
+    match need {
+        Need::Blocked(_) => NeedKind::Blocked,
+        Need::Error => NeedKind::Error,
+        Need::Done => NeedKind::Done,
+        Need::Notified => NeedKind::Notified,
+        Need::Bell => NeedKind::Bell,
+    }
+}
+
 fn state_of(bucket: Bucket) -> TerminalState {
     match bucket {
         Bucket::NeedsYou => TerminalState::NeedsYou,
@@ -123,7 +135,7 @@ pub fn tick(ctx: &Ctx, now: Instant) {
         })
         .collect();
 
-    let mut updates: Vec<(String, TerminalState, bool)> = Vec::new();
+    let mut updates: Vec<(String, TerminalState, bool, Option<NeedKind>)>= Vec::new();
     let mut banners: Vec<Event> = Vec::new();
     {
         let mut g = ctx.status.lock();
@@ -165,7 +177,7 @@ pub fn tick(ctx: &Ctx, now: Instant) {
             };
             let entry = StatusEntry::commit(term.entry, &inputs, now);
             term.entry = Some(entry);
-            updates.push((id.clone(), state_of(entry.bucket), fg.busy));
+            updates.push((id.clone(), state_of(entry.bucket), fg.busy, term.need.map(need_kind)));
         }
     }
     for b in banners {
@@ -175,13 +187,14 @@ pub fn tick(ctx: &Ctx, now: Instant) {
         return;
     }
     ctx.roster.change(|b| {
-        for (id, state, busy) in &updates {
+        for (id, state, busy, need) in &updates {
             if let Some(mut e) = ctx.roster.get(id) {
                 if e.state == TerminalState::Stopped {
                     continue;
                 }
                 e.state = *state;
                 e.busy = *busy;
+                e.need = *need;
                 b.upsert(e);
             }
         }

@@ -7,7 +7,7 @@ use jait_host::status;
 use jait_host::store::tabs::{self, Tab};
 use jait_host::testing::{TestClient, TestHost};
 use jait_proto::control::{
-    Call, ClientKind, CreateResult, Event, Key, KeyEvent, Mods, Outcome, TerminalState,
+    Call, ClientKind, CreateResult, Event, Key, KeyEvent, Mods, NeedKind, Outcome, TerminalState,
 };
 use jait_proto::envelope::{Body, Frame, Size};
 
@@ -154,6 +154,7 @@ async fn focus_clears_needs_you_but_attach_alone_does_not() {
     tick_until_need(&host, &id).await;
     let ctx = host.host().ctx();
     assert_eq!(ctx.roster.get(&id).unwrap().state, TerminalState::NeedsYou);
+    assert_eq!(ctx.roster.get(&id).unwrap().need, Some(NeedKind::Notified));
 
     // Another client attaches only: still Needs you.
     let mut b = TestClient::connect_as(&host, ClientKind::Device).await;
@@ -164,6 +165,7 @@ async fn focus_clears_needs_you_but_attach_alone_does_not() {
     focus(&mut b, &id).await;
     assert!(ctx.status.need(&id).is_none());
     assert_ne!(ctx.roster.get(&id).unwrap().state, TerminalState::NeedsYou);
+    assert_eq!(ctx.roster.get(&id).unwrap().need, None, "focus clears the need on the roster");
     host.shutdown().await;
 }
 

@@ -53,6 +53,7 @@ mod tests {
             busy: false,
             input_holder: holder,
             ended: None,
+            need: None,
             position: 0,
         }
     }

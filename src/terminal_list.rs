@@ -64,6 +64,24 @@ pub struct HostFact {
     pub busy: bool,
     pub name: String,
     pub position: u32,
+    /// What the Terminal waits on the person for (JRST-868): drives the chip
+    /// dot, the Tab badge and the red error row, as local attention does.
+    pub need: Option<Need>,
+}
+
+/// The app's Need for the Host's roster kind. The Host does not send a blocked
+/// program's sub-kind (nothing shows it). A kind from a newer Host reads as
+/// "wants a look" rather than being dropped.
+pub fn need_of_kind(kind: jait_proto::control::NeedKind) -> Need {
+    use crate::terminal::BlockKind;
+    use jait_proto::control::NeedKind as K;
+    match kind {
+        K::Blocked => Need::Blocked(BlockKind::Unspecified),
+        K::Error => Need::Error,
+        K::Done => Need::Done,
+        K::Bell => Need::Bell,
+        K::Notified | K::Unknown => Need::Notified,
+    }
 }
 
 /// Map the Host's roster to list facts by Terminal id. A Stopped Terminal is
@@ -81,7 +99,13 @@ pub fn host_facts(entries: &[jait_proto::control::RosterEntry]) -> HashMap<Strin
             };
             Some((
                 e.terminal_id.clone(),
-                HostFact { bucket, busy: e.busy, name: e.name.clone(), position: e.position },
+                HostFact {
+                    bucket,
+                    busy: e.busy,
+                    name: e.name.clone(),
+                    position: e.position,
+                    need: e.need.map(need_of_kind),
+                },
             ))
         })
         .collect()
@@ -615,6 +639,7 @@ mod tests {
             busy,
             input_holder: None,
             ended: None,
+            need: None,
             position,
         }
     }
@@ -633,6 +658,35 @@ mod tests {
         assert_eq!((facts["b"].bucket, facts["b"].busy, facts["b"].position), (Bucket::Working, true, 1));
         assert_eq!(facts["c"].name, "n-c");
         assert!(!facts.contains_key("d"));
+    }
+
+    #[test]
+    fn host_facts_carry_the_need_and_an_error_need_makes_a_red_row() {
+        use jait_proto::control::{NeedKind, RosterEntry, TerminalState as S};
+        let with = |id: &str, need| RosterEntry { need, ..roster_entry(id, S::NeedsYou, false, 0) };
+        let facts = host_facts(&[
+            with("a", Some(NeedKind::Error)),
+            with("b", Some(NeedKind::Blocked)),
+            with("c", None),
+            RosterEntry { need: Some(NeedKind::Bell), ..roster_entry("d", S::Idle, false, 0) },
+        ]);
+        assert_eq!(facts["a"].need, Some(Need::Error));
+        assert!(matches!(facts["b"].need, Some(Need::Blocked(_))));
+        assert_eq!(facts["c"].need, None);
+        assert_eq!(facts["d"].need, Some(Need::Bell));
+        assert_eq!(need_of_kind(NeedKind::Done), Need::Done);
+        assert_eq!(need_of_kind(NeedKind::Notified), Need::Notified);
+        assert_eq!(need_of_kind(NeedKind::Unknown), Need::Notified);
+        // The row built from a fixed Host bucket and an error need is red; any other need is amber.
+        let row = |need| {
+            let mut state = TerminalListState::default();
+            let s = TerminalSnapshot { fixed: Some(Bucket::NeedsYou), need, ..snap() };
+            state.build(&[s], Instant::now()).rows[0].dot
+        };
+        assert_eq!(row(Some(Need::Error)), Dot::NeedsYouError);
+        assert_eq!(row(Some(Need::Done)), Dot::NeedsYou);
+        // Clearing the need clears the red.
+        assert_eq!(row(None), Dot::NeedsYou);
     }
 
     #[test]

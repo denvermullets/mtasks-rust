@@ -219,6 +219,7 @@ mod tests {
             busy: false,
             input_holder: None,
             ended: None,
+            need: None,
             position: 0,
         }
     }
