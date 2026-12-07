@@ -5380,6 +5380,22 @@ impl App {
         }
     }
 
+    /// Attach the shown Panes' Host Terminals that have no mirror yet
+    /// (JRST-820). The snapshot and stream come back as binary frames; the
+    /// response itself carries nothing the app needs.
+    fn host_attach_step(&mut self) {
+        if !self.host.is_up() {
+            return;
+        }
+        let roster = self.host.roster();
+        let ids = self.terminals.host_to_attach(|key| roster.get(key).is_some());
+        if let Some(handle) = self.host.handle() {
+            for terminal_id in ids {
+                handle.call(jait_proto::control::Call::Attach { terminal_id });
+            }
+        }
+    }
+
     fn confirm_host_import(&mut self) {
         match crate::db::host_import::confirm(&self.db()) {
             Ok(()) => self.host_import_confirmed = true,
@@ -6283,6 +6299,9 @@ impl App {
                         | crate::terminal::TerminalMessage::Key(..)
                 );
                 let task = self.terminals.update(m, scope.as_ref());
+                if can_change_claude {
+                    self.host_attach_step();
+                }
                 let archived = if can_change_claude { self.claude_sync() } else { Task::none() };
                 // A finished move of the panel stores its Dock, and only that.
                 if let Some(dock) = self.terminals.take_dock_to_save() {
@@ -8880,11 +8899,25 @@ impl App {
                 if let crate::host_client::Event::Failed(why) = &event {
                     eprintln!("Terminal Host (dev switch): {why}");
                 }
+                use crate::host_client::Event as HostEvent;
+                if let HostEvent::Binary(messages) = &event {
+                    // Redraws only when a mirror got new bytes.
+                    self.terminals.host_binary(messages);
+                    return Task::none();
+                }
+                let reconnect = matches!(
+                    event,
+                    HostEvent::Connected(_) | HostEvent::Failed(_) | HostEvent::Disconnected
+                );
                 self.host.on_event(event);
+                if reconnect {
+                    self.terminals.host_reset();
+                }
                 if self.host.is_enabled() && self.host.roster().is_loaded() {
                     self.terminals.release_held_panel();
                 }
                 self.host_import_step();
+                self.host_attach_step();
             }
             Message::HostRetry => {
                 self.host.retry();
