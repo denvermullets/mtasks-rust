@@ -9,11 +9,17 @@
 //! in the foreground, else Busy with CPU in the last window; everything else
 //! is **Idle**.
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::time::Duration;
+use std::time::Instant;
 
 use crate::tabs::TabId;
-use crate::terminal::status::{rule, StatusEntry, StatusInputs};
-use crate::terminal::{Need, ProgramState, TerminalId};
+#[cfg(test)]
+use crate::terminal::status::rule;
+use crate::terminal::status::{StatusEntry, StatusInputs};
+#[cfg(test)]
+use crate::terminal::ProgramState;
+use crate::terminal::{Need, TerminalId};
 
 pub use crate::terminal::program::ProgramKind;
 
