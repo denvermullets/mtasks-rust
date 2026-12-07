@@ -8,6 +8,7 @@ pub mod admission;
 pub mod reporter;
 pub mod roster;
 pub mod store;
+pub mod upgrade;
 pub mod socket;
 pub mod auth;
 pub mod calls;
