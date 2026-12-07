@@ -4,7 +4,7 @@
 //! `Signal`s: a program status report (OSC 7501, what Claude Code sends when
 //! it waits on a permission prompt or finishes), a desktop notification
 //! (OSC 9 or 777), or a plain bell. `apply` folds one signal into what a
-//! Terminal already needs. Plain logic, no UI: `TerminalState` owns the map
+//! Terminal already needs (`fold`); the banner decision is `status::notify`. Plain logic, no UI: `TerminalState` owns the map
 //! and decides who is watching.
 
 use super::{BlockKind, ProgramState, Signal};
@@ -38,7 +38,7 @@ impl Need {
     }
 
     /// Set by a program status report, which says itself when it is over.
-    fn set_by_status(self) -> bool {
+    pub(super) fn set_by_status(self) -> bool {
         matches!(self, Need::Blocked(_) | Need::Error | Need::Done)
     }
 
@@ -48,71 +48,29 @@ impl Need {
     }
 }
 
-/// The text of a banner to post. `title` already names the Terminal.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Alert {
-    pub title: String,
-    pub body: String,
-}
-
-/// Fold `signal` into `current`, for the Terminal called `name`. `watching`:
-/// the person can see this Terminal now (it is in a pane on screen and the
-/// window has focus), so nothing is flagged and no banner is posted.
-///
-/// A banner goes out when a status first reaches blocked, done or error (a
-/// repeat of the same report posts nothing), and for each desktop
-/// notification unless a status already flagged the Terminal: a program that
-/// sends both for one event gets one banner.
-pub fn apply(
-    current: Option<Need>,
-    signal: &Signal,
-    watching: bool,
-    name: &str,
-) -> (Option<Need>, Option<Alert>) {
+/// Fold `signal` into `current`. `watching`: the person can see this Terminal
+/// now (it is in a pane on screen and the window has focus), so nothing is
+/// flagged. Whether a banner is due is `status::notify`'s call.
+pub fn fold(current: Option<Need>, signal: &Signal, watching: bool) -> Option<Need> {
     if watching {
-        return (None, None);
+        return None;
     }
     match signal {
-        Signal::Status {
-            state,
-            title,
-            message,
-            ..
-        } => {
-            let next = match state {
-                ProgramState::Working | ProgramState::Clear => return (None, None),
-                // At its prompt again: whatever it needed still stands.
-                ProgramState::Idle => return (current, None),
-                ProgramState::Blocked(kind) => Need::Blocked(*kind),
-                ProgramState::Done => Need::Done,
-                ProgramState::Error => Need::Error,
-            };
-            let alert = (current != Some(next)).then(|| Alert {
-                title: titled(name, title),
-                body: if message.trim().is_empty() {
-                    default_body(next).to_string()
-                } else {
-                    message.clone()
-                },
-            });
-            (Some(next), alert)
-        }
-        Signal::Notification { title, body } => {
+        Signal::Status { state, .. } => match state {
+            ProgramState::Working | ProgramState::Clear => None,
+            // At its prompt again: whatever it needed still stands.
+            ProgramState::Idle => current,
+            ProgramState::Blocked(kind) => Some(Need::Blocked(*kind)),
+            ProgramState::Done => Some(Need::Done),
+            ProgramState::Error => Some(Need::Error),
+        },
+        Signal::Notification { .. } => {
             if current.is_some_and(Need::set_by_status) {
-                return (current, None);
+                return current;
             }
-            let next = stronger(current, Need::Notified);
-            let alert = Alert {
-                title: titled(name, title),
-                body: if body.trim().is_empty() {
-                    default_body(Need::Notified).to_string()
-                } else {
-                    body.clone()
-                },
-            };
-            (Some(next), Some(alert))
+            Some(stronger(current, Need::Notified))
         }
-        Signal::Bell => (Some(stronger(current, Need::Bell)), None),
+        Signal::Bell => Some(stronger(current, Need::Bell)),
     }
 }
 
@@ -129,7 +87,7 @@ fn stronger(current: Option<Need>, new: Need) -> Need {
 }
 
 /// "api · Fix the login bug", or just the Terminal's name.
-fn titled(name: &str, title: &str) -> String {
+pub(super) fn titled(name: &str, title: &str) -> String {
     let title = title.trim();
     if title.is_empty() || title == name {
         name.to_string()
@@ -138,7 +96,7 @@ fn titled(name: &str, title: &str) -> String {
     }
 }
 
-fn default_body(need: Need) -> &'static str {
+pub(super) fn default_body(need: Need) -> &'static str {
     match need {
         Need::Blocked(BlockKind::Permission) => "Needs your permission",
         Need::Blocked(BlockKind::Question) => "Has a question for you",
@@ -153,6 +111,18 @@ fn default_body(need: Need) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::status::{notify, Notify};
+
+    /// The badge and banner for one signal, as `TerminalState` gets them.
+    fn apply(
+        current: Option<Need>,
+        signal: &Signal,
+        watching: bool,
+        name: &str,
+    ) -> (Option<Need>, Option<Notify>) {
+        let next = fold(current, signal, watching);
+        (next, notify(current, next, signal, name, watching, watching))
+    }
 
     fn status(state: ProgramState) -> Signal {
         Signal::Status {

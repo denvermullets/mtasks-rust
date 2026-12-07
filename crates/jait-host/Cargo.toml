@@ -1,10 +1,11 @@
 [package]
 name = "jait-host"
-# Kept equal to the app version in the root Cargo.toml (tests/version.rs checks).
-version = "0.24.0"
+# Not a release version: jait-host reports the app's root [package] version (build.rs).
+version = "0.0.0"
 edition = "2021"
 description = "JAIT Terminal Host: owns terminal sessions outside the GUI process"
 publish = false
+build = "build.rs"
 
 [lib]
 name = "jait_host"

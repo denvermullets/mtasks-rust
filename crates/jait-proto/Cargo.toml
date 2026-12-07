@@ -1,7 +1,7 @@
 [package]
 name = "jait-proto"
-# Kept equal to the app version in the root Cargo.toml (jait-host's tests check).
-version = "0.24.0"
+# Not a release version: the app's root [package] version is the only one bumped.
+version = "0.0.0"
 edition = "2021"
 description = "Terminal Host <-> client protocol (no Iced, no GUI)"
 publish = false
