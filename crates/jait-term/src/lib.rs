@@ -11,6 +11,7 @@ pub mod contrast;
 pub mod engine;
 pub mod links;
 pub mod pointer;
+pub use engine::snapshot;
 pub mod types;
 
 pub use types::*;
