@@ -12,6 +12,7 @@ pub mod open_tabs;
 pub mod panel_states;
 pub mod queries;
 pub mod recurring_issues;
+pub mod host_import;
 pub mod saved_views;
 pub mod sidebar_expanded;
 pub mod sidebar_layout;
