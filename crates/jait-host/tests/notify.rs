@@ -78,8 +78,15 @@ async fn no_notify_for_a_terminal_someone_is_watching() {
     let host = TestHost::start();
     // The program waits so the watched mark is set before its output.
     let (mut a, _b, id) = open(&host, "sleep 1; printf '\\033]9;hello\\007'; sleep 30").await;
-    host.host().ctx().status.set_watched(&id, true);
-    tick_until_need(&host, &id).await;
+    let ctx = host.host().ctx();
+    ctx.status.set_watched(&id, true);
+    // Watched: the signal is read but flags nothing (JRST-805), so no banner.
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end {
+        status::tick(ctx, Instant::now());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(ctx.status.need(&id).is_none());
     assert!(next_notify(&mut a, Duration::from_millis(500)).await.is_none());
     host.shutdown().await;
 }

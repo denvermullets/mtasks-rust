@@ -3,10 +3,11 @@
 
 use std::time::{Duration, Instant};
 
+use jait_host::status;
 use jait_host::store::tabs::{self, Tab};
 use jait_host::testing::{TestClient, TestHost};
 use jait_proto::control::{
-    Call, ClientKind, CreateResult, Key, KeyEvent, Mods, Outcome,
+    Call, ClientKind, CreateResult, Event, Key, KeyEvent, Mods, Outcome, TerminalState,
 };
 use jait_proto::envelope::{Body, Frame, Size};
 
@@ -112,6 +113,60 @@ async fn focus_after_the_holder_leaves_takes_the_holder_and_the_size() {
     focus(&mut b, &id).await;
     assert_eq!(ctx.roster.get(&id).unwrap().input_holder.unwrap().kind, ClientKind::Device);
     assert_eq!(next_resize(&mut b).await, size(40, 20));
+    host.shutdown().await;
+}
+
+async fn tick_until_need(host: &TestHost, id: &str) {
+    let ctx = host.host().ctx();
+    let end = Instant::now() + Duration::from_secs(10);
+    while ctx.status.need(id).is_none() {
+        status::tick(ctx, Instant::now());
+        assert!(Instant::now() < end, "no need appeared");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn focus_clears_needs_you_but_attach_alone_does_not() {
+    let host = host_with("printf '\\033]9;hello\\007'; sleep 30").await;
+    let mut a = TestClient::connect_as(&host, ClientKind::Desktop).await;
+    let id = create(&mut a, "x").await;
+    a.call(Call::Attach { terminal_id: id.clone() }).await;
+    tick_until_need(&host, &id).await;
+    let ctx = host.host().ctx();
+    assert_eq!(ctx.roster.get(&id).unwrap().state, TerminalState::NeedsYou);
+
+    // Another client attaches only: still Needs you.
+    let mut b = TestClient::connect_as(&host, ClientKind::Device).await;
+    b.call(Call::Attach { terminal_id: id.clone() }).await;
+    status::tick(ctx, Instant::now());
+    assert_eq!(ctx.roster.get(&id).unwrap().state, TerminalState::NeedsYou);
+
+    focus(&mut b, &id).await;
+    assert!(ctx.status.need(&id).is_none());
+    assert_ne!(ctx.roster.get(&id).unwrap().state, TerminalState::NeedsYou);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_already_focused_when_the_need_arrives_stays_clear() {
+    let host = host_with("sleep 1; printf '\\033]9;hello\\007'; sleep 30").await;
+    let mut a = TestClient::connect_as(&host, ClientKind::Desktop).await;
+    let id = create(&mut a, "x").await;
+    a.call(Call::Attach { terminal_id: id.clone() }).await;
+    focus(&mut a, &id).await;
+    let ctx = host.host().ctx();
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end {
+        status::tick(ctx, Instant::now());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(ctx.status.need(&id).is_none());
+    assert_ne!(ctx.roster.get(&id).unwrap().state, TerminalState::NeedsYou);
+    // No Notify either.
+    while let Some(e) = a.event_within(Duration::from_millis(200)).await {
+        assert!(!matches!(e, Event::Notify { .. }), "{e:?}");
+    }
     host.shutdown().await;
 }
 

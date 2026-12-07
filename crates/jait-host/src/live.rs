@@ -397,6 +397,8 @@ impl Ctx {
             self.status.set_watched(&left, still);
         }
         self.apply_input(terminal_id, focused.effect);
+        self.status.clear_need(terminal_id);
+        crate::status::tick(self, std::time::Instant::now());
         true
     }
 
