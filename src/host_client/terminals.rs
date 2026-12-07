@@ -5,7 +5,7 @@
 //! appears, one it closed goes, a rename follows).
 use std::collections::HashSet;
 
-use jait_proto::control::{Call, CreateResult, ErrorCode, Outcome, Response, RosterEntry};
+use jait_proto::control::{Call, CreateResult, ErrorCode, Outcome, Response, RosterEntry, TerminalState};
 
 /// Where a Terminal call goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,6 +198,34 @@ pub fn retarget_call(team: &str, project: Option<&str>, old: Option<String>, new
     Call::Retarget { start: start_label(Some(team), project), old_cwd: old, new_cwd: new }
 }
 
+/// JRST-870: a Tab's Host Terminal that is running and must be stopped when
+/// the Tab closes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopTarget {
+    pub key: String,
+    pub name: String,
+    pub busy: bool,
+}
+
+/// The Tab's records (`(key, name, tab)`, as `record_names` gives them) that
+/// are Open in the Host. Stopped ones need no call. Order follows `records`.
+pub fn stop_targets(records: &[(String, String, String)], tab: &str, entries: &[RosterEntry]) -> Vec<StopTarget> {
+    records
+        .iter()
+        .filter(|(_, _, t)| t == tab)
+        .filter_map(|(key, name, _)| {
+            let e = entries.iter().find(|e| &e.terminal_id == key)?;
+            (e.state != TerminalState::Stopped).then(|| StopTarget { key: key.clone(), name: name.clone(), busy: e.busy })
+        })
+        .collect()
+}
+
+/// The `Call::Stop` for closing a Tab. The person has already agreed to stop
+/// anything Busy (the confirm modal), so `confirm` is set.
+pub fn stop_call(key: &str) -> Call {
+    Call::Stop { terminal_id: key.to_string(), confirm: true }
+}
+
 /// A change of a Terminal's place, as the strip reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Arrange {
@@ -221,6 +249,32 @@ mod tests {
             ended: None,
             position: 0,
         }
+    }
+
+    #[test]
+    fn stop_targets_are_the_tabs_open_host_terminals() {
+        let records: Vec<(String, String, String)> = [("a", "A", "t1"), ("b", "B", "t1"), ("c", "C", "t2"), ("d", "D", "t1"), ("e", "E", "t1")]
+            .iter()
+            .map(|(k, n, t)| (k.to_string(), n.to_string(), t.to_string()))
+            .collect();
+        let mut a = entry("a", "A", Some("t1"));
+        a.state = TerminalState::Idle;
+        let mut b = entry("b", "B", Some("t1"));
+        b.state = TerminalState::Working;
+        b.busy = true;
+        let mut c = entry("c", "C", Some("t2"));
+        c.state = TerminalState::Idle;
+        let d = entry("d", "D", Some("t1")); // Stopped: nothing to stop
+        // "e" is not in the Host at all (a local Terminal).
+        let got = stop_targets(&records, "t1", &[a, b, c, d]);
+        assert_eq!(
+            got,
+            vec![
+                StopTarget { key: "a".into(), name: "A".into(), busy: false },
+                StopTarget { key: "b".into(), name: "B".into(), busy: true },
+            ]
+        );
+        assert_eq!(stop_call("a"), Call::Stop { terminal_id: "a".into(), confirm: true });
     }
 
     #[test]
