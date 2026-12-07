@@ -12,5 +12,6 @@ pub mod socket;
 pub mod auth;
 pub mod calls;
 pub mod host;
+pub mod pairing;
 pub mod session;
 pub mod testing;

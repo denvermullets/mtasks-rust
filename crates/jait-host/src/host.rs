@@ -27,6 +27,8 @@ pub struct Ctx {
     pub events: broadcast::Sender<Event>,
     /// In-memory Terminal roster; its mutations broadcast the deltas.
     pub roster: Roster,
+    /// The live pairing token (in memory only; JRST-852).
+    pub pairing: crate::pairing::Pairing,
 }
 
 impl Ctx {
@@ -69,7 +71,13 @@ impl Host {
         let socket_path = listener.path().to_path_buf();
         let (events, _) = broadcast::channel(256);
         let roster = Roster::load(&conn, events.clone()).map_err(|e| StartError::Store(e.into()))?;
-        let ctx = Arc::new(Ctx { data_dir, db: Mutex::new(conn), events, roster });
+        let ctx = Arc::new(Ctx {
+            data_dir,
+            db: Mutex::new(conn),
+            events,
+            roster,
+            pairing: Default::default(),
+        });
         let (stop, stop_rx) = watch::channel(false);
         let task = tokio::spawn(accept_loop(listener, ctx.clone(), stop_rx));
         Ok(Host { ctx, socket_path, stop, task: Some(task) })
