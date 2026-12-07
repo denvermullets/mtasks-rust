@@ -586,15 +586,43 @@ impl Emulator {
         reply: impl Fn(Vec<u8>) + 'static,
         signal: impl Fn(Signal) + 'static,
     ) -> Emulator {
-        let reply: Rc<dyn Fn(Vec<u8>)> = Rc::new(reply);
-        let signal: Rc<dyn Fn(Signal)> = Rc::new(signal);
-        let size = Arc::new(Mutex::new((cols, rows, 8u32, 16u32)));
-        let light = Arc::new(AtomicBool::new(theme.light));
         let mut term: Terminal<'static, 'static> = Terminal::new(cols, rows).unwrap();
         term.set_scrollback_max_lines(Some(scrollback_rows)).unwrap();
         term.set_scrollback_max_bytes(Some(SCROLLBACK_BYTES)).unwrap();
         // Continuation tracking on, so a snapshot can be taken mid escape sequence (ADR 0009).
         term.set_continuation_max_bytes(snapshot::CONTINUATION_MAX_BYTES).unwrap();
+        Self::wrap(term, theme, reply, signal)
+    }
+
+    /// An Emulator rebuilt from a snapshot (`Emulator::snapshot` on the Host). It has the
+    /// source's size, both screens, cursor, modes, history and any unfinished escape
+    /// sequence, so it can keep taking the same bytes and resizes. `scrollback_rows` is
+    /// this side's own limit (history is trimmed by whole pages, ADR 0009). `snapshot` is
+    /// the whole stream, ready prefix plus history; a truncated or corrupt one is an error.
+    pub fn from_snapshot(
+        snapshot: &[u8],
+        scrollback_rows: usize,
+        theme: &TermTheme,
+        reply: impl Fn(Vec<u8>) + 'static,
+        signal: impl Fn(Signal) + 'static,
+    ) -> Result<Emulator, SnapshotError> {
+        let mut term = snapshot::decode(snapshot)?;
+        term.set_scrollback_max_lines(Some(scrollback_rows)).map_err(|e| SnapshotError::Malformed(e.to_string()))?;
+        term.set_scrollback_max_bytes(Some(SCROLLBACK_BYTES)).map_err(|e| SnapshotError::Malformed(e.to_string()))?;
+        Ok(Self::wrap(term, theme, reply, signal))
+    }
+
+    fn wrap(
+        mut term: Terminal<'static, 'static>,
+        theme: &TermTheme,
+        reply: impl Fn(Vec<u8>) + 'static,
+        signal: impl Fn(Signal) + 'static,
+    ) -> Emulator {
+        let reply: Rc<dyn Fn(Vec<u8>)> = Rc::new(reply);
+        let signal: Rc<dyn Fn(Signal)> = Rc::new(signal);
+        let (cols, rows) = (term.cols().unwrap_or(80), term.rows().unwrap_or(24));
+        let size = Arc::new(Mutex::new((cols, rows, 8u32, 16u32)));
+        let light = Arc::new(AtomicBool::new(theme.light));
         term.set_terminfo_name("xterm-256color").unwrap();
         let w = reply.clone();
         term.on_pty_write(move |_t, d| w(d.to_vec())).unwrap();
@@ -1069,3 +1097,167 @@ mod bytes_only {
     }
 }
 
+
+/// Snapshot decode (JRST-780): a decoded Emulator must match its source, then keep matching
+/// as both are fed the same bytes and resizes.
+#[cfg(test)]
+mod snapshot_equality {
+    use super::*;
+
+    fn theme() -> TermTheme {
+        TermTheme { fg: [200; 3], bg: [20; 3], cursor: [200; 3], selection: [60; 3], light: false, ansi: [[128; 3]; 16] }
+    }
+
+    fn source(cols: u16, rows: u16, scrollback: usize) -> Emulator {
+        Emulator::new(cols, rows, scrollback, &theme(), |_| {}, |_| {})
+    }
+
+    fn mirror(src: &mut Emulator, scrollback: usize) -> Emulator {
+        let s = src.snapshot().expect("encode");
+        assert_eq!(s.format, 1);
+        Emulator::from_snapshot(&s.bytes, scrollback, &theme(), |_| {}, |_| {}).expect("decode")
+    }
+
+    /// Everything public that describes the visible screen: cells and styles, cursor, modes.
+    fn view(e: &mut Emulator) -> String {
+        e.invalidate();
+        let f = e.frame(false).expect("frame");
+        format!("{:?}|{:?}|{}|{}|{}", f.rows, f.cursor, f.cols, f.alt, f.tracking)
+    }
+
+    fn text(e: &mut Emulator) -> Vec<String> {
+        e.invalidate();
+        e.frame(false).unwrap().lines()
+    }
+
+    /// The screen, then each page of history going up from the bottom, `pages` pages.
+    fn history(e: &mut Emulator, pages: usize) -> Vec<Vec<String>> {
+        let rows = e.term.rows().unwrap() as isize;
+        e.term.scroll_viewport(ScrollViewport::Bottom);
+        let mut out = vec![text(e)];
+        for _ in 0..pages {
+            e.term.scroll_viewport(ScrollViewport::Delta(-rows));
+            out.push(text(e));
+        }
+        e.term.scroll_viewport(ScrollViewport::Bottom);
+        out
+    }
+
+    fn same(a: &mut Emulator, b: &mut Emulator, what: &str) {
+        assert_eq!(view(a), view(b), "{what}: screen, cursor or modes differ");
+    }
+
+    fn feed_both(a: &mut Emulator, b: &mut Emulator, bytes: &[u8], what: &str) {
+        a.feed(bytes);
+        b.feed(bytes);
+        same(a, b, what);
+    }
+
+    #[test]
+    fn a_plain_screen_matches_including_cursor_and_style() {
+        let mut a = source(40, 8, 100);
+        a.feed(b"$ ls\r\n\x1b[1;31mred bold\x1b[0m plain\r\n\x1b[4munder\x1b[0m\r\n$ \x1b[5 q");
+        let mut b = mirror(&mut a, 100);
+        same(&mut a, &mut b, "after decode");
+        assert!(text(&mut b).iter().any(|l| l.contains("red bold")));
+    }
+
+    #[test]
+    fn modes_match_and_keep_matching() {
+        let mut a = source(40, 8, 100);
+        a.feed(b"x\x1b[?1000h\x1b[?1006h\x1b[?25l\x1b[?2004h\x1b[?1h");
+        let mut b = mirror(&mut a, 100);
+        assert_eq!(a.mouse_tracking(), b.mouse_tracking());
+        assert!(b.mouse_tracking());
+        same(&mut a, &mut b, "after decode");
+        for m in [Mode::BRACKETED_PASTE, Mode::DECCKM] {
+            assert_eq!(a.term.mode(m).unwrap(), b.term.mode(m).unwrap());
+            assert!(b.term.mode(m).unwrap());
+        }
+        feed_both(&mut a, &mut b, b"\x1b[?25h\x1b[?1000l\x1b[?2004l\x1b[?1l more", "modes off");
+        assert!(!b.mouse_tracking());
+    }
+
+    #[test]
+    fn mid_vim_alt_screen_with_the_inactive_primary_screen() {
+        let mut a = source(40, 8, 100);
+        a.feed(b"$ vim notes\r\nprimary line\r\n");
+        a.feed(b"\x1b[?1049h\x1b[2J\x1b[H~\r\n~\x1b[8;1H-- INSERT --\x1b[2;3H");
+        let mut b = mirror(&mut a, 100);
+        assert!(b.alt_screen());
+        same(&mut a, &mut b, "alt screen");
+        feed_both(&mut a, &mut b, b"\x1b[3;1Hhello", "edit on alt");
+        // Leave: the primary screen the snapshot carried must come back intact.
+        feed_both(&mut a, &mut b, b"\x1b[?1049l", "leave alt");
+        assert!(!b.alt_screen());
+        assert_eq!(text(&mut b)[0], "$ vim notes");
+        assert_eq!(text(&mut b)[1], "primary line");
+    }
+
+    #[test]
+    fn mid_escape_sequence_then_the_rest_arrives() {
+        let cases: [(&[u8], &[u8]); 4] = [
+            (b"abc\x1b[3", b"1mred\x1b[0m"),
+            (b"abc\x1b[38;2;10;20", b";30mrgb\x1b[0m"),
+            (b"abc\x1b]0;my ti", b"tle\x07done"),
+            (b"abc\xe2\x82", b"\xacdone"),
+        ];
+        for (cut, rest) in cases {
+            let mut a = source(40, 6, 100);
+            a.feed(cut);
+            let mut b = mirror(&mut a, 100);
+            same(&mut a, &mut b, "after decode");
+            feed_both(&mut a, &mut b, rest, "rest of the sequence");
+            assert_eq!(a.title(), b.title());
+            assert!(text(&mut b)[0].starts_with("abc"));
+        }
+    }
+
+    #[test]
+    fn after_a_phone_width_resize_both_keep_matching() {
+        let mut a = source(80, 24, 1000);
+        for i in 0..60 {
+            a.feed(format!("line {i} with some text to wrap around when narrow\r\n").as_bytes());
+        }
+        a.resize(34, 20, 8.0, 16.0);
+        a.feed(b"after the phone resize\r\n");
+        let mut b = mirror(&mut a, 1000);
+        same(&mut a, &mut b, "after decode at phone width");
+        assert_eq!(text(&mut b).len(), 20);
+        feed_both(&mut a, &mut b, b"more\r\nbytes here and a rather long one that wraps\r\n", "more bytes");
+        for (c, r) in [(100, 30), (34, 20), (60, 10)] {
+            a.resize(c, r, 8.0, 16.0);
+            b.resize(c, r, 8.0, 16.0);
+            same(&mut a, &mut b, "same resize on both");
+            feed_both(&mut a, &mut b, b"x\r\n", "bytes after resize");
+        }
+    }
+
+    #[test]
+    fn recent_history_matches() {
+        let mut a = source(40, 10, 1000);
+        for i in 0..300 {
+            a.feed(format!("line {i}\r\n").as_bytes());
+        }
+        let mut b = mirror(&mut a, 1000);
+        let pages = 300 / 10 + 1;
+        assert_eq!(history(&mut a, pages), history(&mut b, pages));
+        feed_both(&mut a, &mut b, b"tail\r\n", "after history");
+    }
+
+    #[test]
+    fn at_the_scrollback_cap_only_the_oldest_lines_may_differ() {
+        let cap = 200;
+        let mut a = source(40, 10, cap);
+        for i in 0..3000 {
+            a.feed(format!("line {i}\r\n").as_bytes());
+        }
+        let mut b = mirror(&mut a, cap);
+        // The screen and the most recent 10 pages of history are identical.
+        assert_eq!(history(&mut a, 10), history(&mut b, 10), "recent history");
+        // Trimming is by whole pages, so both may sit above `cap`; the mirror has no more
+        // history than the source.
+        assert!(b.term.scrollback_rows().unwrap() <= a.term.scrollback_rows().unwrap());
+        feed_both(&mut a, &mut b, b"newer\r\n", "after history");
+    }
+}
