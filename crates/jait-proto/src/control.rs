@@ -122,8 +122,15 @@ pub enum Call {
     /// A logical key press for a Terminal. The Host encodes it with the
     /// Terminal's current emulator modes (ADR 0007) and writes it to the PTY;
     /// answers `Done {}`. Stopped Terminals answer `Refused`.
-    /// (Paste and mouse are JRST-799; who may type is JRST-800.)
+    /// (Who may type is JRST-800.)
     Key { terminal_id: String, key: KeyEvent },
+    /// Pasted text. The Host wraps it in bracketed-paste markers only while
+    /// the program has bracketed-paste mode on; answers `Done {}`.
+    Paste { terminal_id: String, text: String },
+    /// A pointer event in cells. Reported to the program only while it tracks
+    /// the mouse (in the encoding it asked for); otherwise dropped. Answers
+    /// `Done {}` either way.
+    Mouse { terminal_id: String, mouse: MouseEvent },
     /// Replace the Tab list (local socket only). The Host stores it and pushes
     /// [`Event::Tabs`] to every client.
     SetTabs { tabs: Vec<TabInfo> },
@@ -527,6 +534,41 @@ pub struct KeyEvent {
     pub option_as_alt: bool,
 }
 
+/// A mouse button (mirrors `jait_term::MouseButton`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseButton {
+    Left,
+    Middle,
+    Right,
+    /// A button a newer client sent that this Host doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What the pointer did (mirrors `jait_term::MouseAction`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseAction {
+    Press(MouseButton),
+    Release(MouseButton),
+    Move,
+    /// An action a newer client sent that this Host doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// One pointer event (mirrors `jait_term::MouseInput`). `col`/`row` are cells
+/// and may fall outside the grid during a drag; the Host clamps them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MouseEvent {
+    pub action: MouseAction,
+    pub col: i32,
+    pub row: i32,
+    #[serde(default)]
+    pub mods: Mods,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -654,6 +696,25 @@ mod tests {
         assert!(enter.mods.alt && !enter.mods.ctrl);
         let newer: KeyEvent = serde_json::from_str(r#"{"key":"media_play"}"#).unwrap();
         assert_eq!(newer.key, Key::Unknown);
+    }
+
+    #[test]
+    fn paste_and_mouse_roundtrip() {
+        let call = Call::Paste { terminal_id: "x".into(), text: "a\nb".into() };
+        let text = Request::new(9, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "paste");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(9, call)));
+        let mouse = MouseEvent { action: MouseAction::Press(MouseButton::Left), col: 3, row: -1, mods: Mods::default() };
+        let call = Call::Mouse { terminal_id: "x".into(), mouse };
+        let text = Request::new(10, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "mouse");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(10, call)));
+        let mv: MouseEvent = serde_json::from_str(r#"{"action":"move","col":1,"row":2}"#).unwrap();
+        assert_eq!(mv.action, MouseAction::Move);
+        let newer: MouseEvent = serde_json::from_str(r#"{"action":"tilt","col":1,"row":2}"#).unwrap();
+        assert_eq!(newer.action, MouseAction::Unknown);
     }
 
     #[test]

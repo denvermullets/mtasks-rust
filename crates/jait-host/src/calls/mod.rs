@@ -19,6 +19,8 @@ mod create;
 mod detach;
 mod import;
 mod key;
+mod mouse;
+mod paste;
 mod retarget;
 mod set_tabs;
 mod rename;
@@ -36,6 +38,8 @@ pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
         }
         Call::Detach { terminal_id } => detach::handle(ctx, session, req.id, terminal_id).await,
         Call::Key { terminal_id, key } => key::handle(ctx, session, req.id, terminal_id, key).await,
+        Call::Paste { terminal_id, text } => paste::handle(ctx, session, req.id, terminal_id, text).await,
+        Call::Mouse { terminal_id, mouse } => mouse::handle(ctx, session, req.id, terminal_id, mouse).await,
         Call::BeginPairing => begin_pairing::handle(ctx, session, req.id).await,
         Call::Create { tab_id, name, cwd, team_id, project_id } => {
             create::handle(ctx, session, req.id, create::Fields { tab_id, name, cwd, team_id, project_id }).await
