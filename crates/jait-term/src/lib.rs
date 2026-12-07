@@ -5,6 +5,7 @@
 //! - `engine`: `Engine` (PTY + three threads), `Cmd`, `Wake`, `Foreground`.
 //! - `engine::emulator`: `Emulator`, all the libghostty-vt work, fed bytes with no PTY.
 //! - `git`: a Terminal's repo state for the pane's git bar (probe + parsers, no Iced).
+//! - `reemit`: the VT re-emit encode, the snapshot fallback (ADR 0009).
 //! - `pointer`: pointer routing rules. `contrast`: the draw-time contrast floor.
 //!
 //! Only `engine.rs` and `engine/` name `libghostty-vt` and `portable-pty`.
@@ -13,6 +14,7 @@ pub mod engine;
 pub mod git;
 pub mod links;
 pub mod pointer;
+pub mod reemit;
 pub mod types;
 
 pub use types::*;
