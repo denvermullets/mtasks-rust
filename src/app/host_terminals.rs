@@ -9,7 +9,7 @@ use jait_proto::control::Call;
 
 use super::{App, Modal, ToastKind};
 use crate::host_client::terminals::{self, Arrange, CloseAnswer, LocalRecord, Route};
-use crate::host_client::{Answer, Pending};
+use crate::host_client::{background, Answer, Pending};
 use crate::terminal::{HostOp, Scope, TerminalId, TerminalMessage};
 
 /// What a tracked Terminal call was for, kept until its answer arrives.
@@ -82,6 +82,18 @@ impl App {
         }
         if self.host.is_up() && self.host.roster().is_loaded() {
             self.host_reconcile();
+        }
+    }
+
+    /// The answer to Settings' Stop all Terminals (JRST-837).
+    pub(super) fn host_stop_all_step(&mut self, answers: &[Answer]) {
+        for answer in answers.iter().filter(|a| a.pending == Pending::StopAll) {
+            match background::stopped(&answer.response) {
+                Ok(0) => self.push_toast("No Terminals were open", ToastKind::Info, false),
+                Ok(1) => self.push_toast("Stopped 1 Terminal", ToastKind::Info, false),
+                Ok(n) => self.push_toast(format!("Stopped {n} Terminals"), ToastKind::Info, false),
+                Err(why) => self.push_toast(format!("Could not stop Terminals: {why}"), ToastKind::Error, false),
+            }
         }
     }
 

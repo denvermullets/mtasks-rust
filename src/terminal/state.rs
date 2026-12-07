@@ -388,6 +388,12 @@ pub struct TerminalState {
     /// JRST-825: badge text ("On iPhone") by Host id for Terminals another
     /// device holds input of. Empty while the Host is off or down.
     held_away: std::collections::HashMap<String, String>,
+    /// JRST-845: Host Terminals a Host crash ended, waiting for Restart (not
+    /// attached, so the Host does not start them silently).
+    host_ended: std::collections::HashSet<String>,
+    /// Of those, the ones Restart was pressed for, until the roster stops
+    /// marking them.
+    host_released: std::collections::HashSet<String>,
     /// JRST-826: Terminals asked of the Host, to show in a Pane once its
     /// roster delta puts them in the strip: (key, scope, pane).
     expected: Vec<(String, Scope, usize)>,
@@ -496,6 +502,8 @@ impl TerminalState {
             host_facts: None,
             host_git: HashMap::new(),
             held_away: Default::default(),
+            host_ended: Default::default(),
+            host_released: Default::default(),
             expected: Vec::new(),
             outgoing: Vec::new(),
             host_input: Vec::new(),
@@ -1098,7 +1106,11 @@ impl TerminalState {
                 }
             }
             TerminalMessage::CloseConfirmed(id) => self.close(id),
-            TerminalMessage::Restart(id) => self.restart(id),
+            TerminalMessage::Restart(id) => {
+                if !self.host_restart_ended(id) {
+                    self.restart(id)
+                }
+            }
             TerminalMessage::PickDir => {
                 self.actions_menu = false;
                 return Task::perform(
@@ -1567,7 +1579,8 @@ impl TerminalState {
                     notice: id.and_then(|id| {
                         let dead = self.terminals.frame(id).is_some_and(|f| f.dead);
                         let exited = self.roster.get(id).is_some_and(|r| r.shell) && self.terminals.is_exited(id);
-                        panel::pane_notice(exited, dead).map(|n| (id, n))
+                        let crashed = self.roster.key_of(id).is_some_and(|k| self.host_ended.contains(&k));
+                        panel::pane_notice(exited, dead, crashed).map(|n| (id, n))
                     }),
                     held: id.and_then(|id| self.held_badge(id)).cloned(),
                     git: self.bar_folder(slot).filter(|_| !too_small).map(|folder| {
@@ -2253,6 +2266,31 @@ impl TerminalState {
         true
     }
 
+    /// JRST-845: the Host Terminals the roster marks as ended by a crash.
+    /// Redraws the shown Panes when the set changed.
+    pub fn set_host_ended(&mut self, marked: std::collections::HashSet<String>) -> bool {
+        self.host_released.retain(|k| marked.contains(k));
+        let ended: std::collections::HashSet<String> = marked.difference(&self.host_released).cloned().collect();
+        if self.host_ended == ended {
+            return false;
+        }
+        self.host_ended = ended;
+        self.refresh_frame();
+        true
+    }
+
+    /// Restart on a Pane of a Terminal a crash ended: let it attach (the Host
+    /// starts it in its working directory). False if it is not such a Terminal.
+    fn host_restart_ended(&mut self, id: TerminalId) -> bool {
+        let Some(key) = self.roster.key_of(id) else { return false };
+        if !self.host_ended.remove(&key) {
+            return false;
+        }
+        self.host_released.insert(key);
+        self.refresh_frame();
+        true
+    }
+
     /// The badge for a Terminal another device holds input of.
     fn held_badge(&self, id: TerminalId) -> Option<&String> {
         if self.held_away.is_empty() {
@@ -2863,6 +2901,7 @@ impl TerminalState {
             .iter()
             .flatten()
             .filter_map(|id| self.roster.key_of(*id))
+            .filter(|key| !self.host_ended.contains(key))
             .filter_map(|key| state_of(&key).map(|open| (key, open)))
             .collect();
         self.mirrors.plan(&wanted)
@@ -3175,6 +3214,28 @@ mod tests {
         t.host_closed("h1");
         assert!(t.id_of_key("h1").is_none());
         assert_eq!(t.shown[slot], None);
+    }
+
+    #[test]
+    fn a_crash_ended_host_terminal_is_not_attached_until_restart() {
+        let mut t = TerminalState::new();
+        let scope = a();
+        let (_, slot) = t.host_create(&TerminalMessage::New, &scope).expect("a call");
+        t.host_expect("h1".into(), scope.clone(), slot);
+        t.host_adopt("h1", "Terminal 1", scope.tab);
+        assert!(t.host_place_expected());
+        let id = t.id_of_key("h1").expect("in the strip");
+        let marked = || std::collections::HashSet::from(["h1".to_string()]);
+        // Stopped by a crash: shown, but nothing is attached (nothing starts it).
+        assert!(t.set_host_ended(marked()));
+        assert!(t.host_attach_plan(|_| Some(false)).is_empty());
+        // Restart lets it attach, and stays released while the roster still marks it.
+        let _ = t.update(TerminalMessage::Restart(id), None);
+        assert_eq!(t.host_attach_plan(|_| Some(false)), vec![crate::host_client::attach::Op::Attach("h1".into())]);
+        assert!(!t.set_host_ended(marked()));
+        // The Host cleared the mark on start; a later crash marks it afresh.
+        assert!(!t.set_host_ended(Default::default()));
+        assert!(t.set_host_ended(marked()));
     }
 
     #[test]

@@ -53,7 +53,7 @@ impl SettingsSection {
     fn blurb(self) -> &'static str {
         match self {
             SettingsSection::Appearance => "Theme, fonts and the window. Changes apply as you make them.",
-            SettingsSection::Terminal => "The Terminal panel's font. Applies to open Terminals straight away.",
+            SettingsSection::Terminal => "The Terminal panel's font, and whether Terminals keep running when you quit.",
             SettingsSection::Notifications => "How JAIT tells you about new notifications.",
             SettingsSection::Devices => "Phones paired with this Mac's Terminal Host.",
             SettingsSection::Connection => {
@@ -75,6 +75,10 @@ pub struct SettingsFormState {
     pub font: fonts::FontChoice,
     pub terminal_font: fonts::FontChoice,
     pub terminal_size: u16,
+    /// Settings -> Terminal: the Login Item reads on (macOS's word, or the saved answer).
+    pub background_on: bool,
+    /// The Terminal Host is connected: Stop all Terminals can run.
+    pub host_up: bool,
     pub native_notifications: bool,
     pub sidebar_side: crate::window_arrangement::SidebarSide,
     /// Window opacity in percent.
@@ -103,6 +107,8 @@ impl SettingsFormState {
             font: fonts::choice_for_key(&cfg.font),
             terminal_font: fonts::terminal_choice_for_key(&cfg.terminal_font),
             terminal_size: fonts::clamp_terminal_size(cfg.terminal_font_size).round() as u16,
+            background_on: cfg.terminal_background == Some(true),
+            host_up: false,
             native_notifications: cfg.native_notifications,
             sidebar_side: cfg.sidebar_side,
             window_opacity: cfg.window_opacity.clamp(t::MIN_WINDOW_OPACITY, 100),
@@ -429,6 +435,21 @@ fn terminal_rows<'a>(form: &'a SettingsFormState) -> Vec<Element<'a, Message>> {
             "Font size",
             None,
             picker(fonts::TERMINAL_SIZES.to_vec(), form.terminal_size, Message::SettingsTerminalSizeChanged),
+        ),
+        toggle_row(
+            "Keep Terminals running in the background",
+            "Starts a small helper at login so Terminals survive quitting JAIT. Also in System Settings, Login Items.",
+            form.background_on,
+            Message::SettingsBackgroundToggled,
+        ),
+        setting_row(
+            "Stop all Terminals",
+            Some("Ends every open Terminal. The helper stays idle.".into()),
+            container(secondary_button(
+                "Stop all".into(),
+                form.host_up.then_some(Message::SettingsStopAllTerminals),
+            ))
+            .align_right(Length::Fill),
         ),
     ]
 }
