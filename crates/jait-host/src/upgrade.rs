@@ -289,6 +289,7 @@ mod tests {
             state,
             busy: false,
             input_holder: None,
+            ended: None,
         }
     }
 
