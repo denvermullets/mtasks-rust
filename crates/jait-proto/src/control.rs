@@ -114,6 +114,11 @@ pub enum Call {
     /// Stop streaming a Terminal to this client. The Terminal keeps running;
     /// detaching one that is not attached (or is Stopped) is fine.
     Detach { terminal_id: String },
+    /// A logical key press for a Terminal. The Host encodes it with the
+    /// Terminal's current emulator modes (ADR 0007) and writes it to the PTY;
+    /// answers `Done {}`. Stopped Terminals answer `Refused`.
+    /// (Paste and mouse are JRST-799; who may type is JRST-800.)
+    Key { terminal_id: String, key: KeyEvent },
     /// Replace the Tab list (local socket only). The Host stores it and pushes
     /// [`Event::Tabs`] to every client.
     SetTabs { tabs: Vec<TabInfo> },
@@ -453,6 +458,61 @@ impl ServerMessage {
     }
 }
 
+/// A physical key (mirrors `jait_term::TermKey`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Key {
+    /// A letter, digit or punctuation key, named by the character it types unshifted.
+    Char(char),
+    Space,
+    Enter,
+    Escape,
+    Backspace,
+    Tab,
+    Delete,
+    Insert,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    /// F1 to F12.
+    F(u8),
+    /// A key a newer client sent that this Host doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Modifier keys held (mirrors `jait_term::KeyMods`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mods {
+    #[serde(default)]
+    pub shift: bool,
+    #[serde(default)]
+    pub alt: bool,
+    #[serde(default)]
+    pub ctrl: bool,
+    #[serde(default)]
+    pub logo: bool,
+}
+
+/// One key press (mirrors `jait_term::KeyInput`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyEvent {
+    pub key: Key,
+    #[serde(default)]
+    pub mods: Mods,
+    /// The text the key produced, if any (already shifted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Treat Option as Alt.
+    #[serde(default)]
+    pub option_as_alt: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -548,6 +608,27 @@ mod tests {
         assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, call)));
         let r = AttachResult { seq: 9 };
         assert_eq!(Response::ok(6, &r).result_as::<AttachResult>(), Some(r));
+    }
+
+    #[test]
+    fn key_roundtrips() {
+        let key = KeyEvent {
+            key: Key::F(5),
+            mods: Mods { ctrl: true, ..Mods::default() },
+            text: Some("a".into()),
+            option_as_alt: true,
+        };
+        let call = Call::Key { terminal_id: "x".into(), key };
+        let text = Request::new(8, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "key");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(8, call)));
+        let bare: KeyEvent = serde_json::from_str(r#"{"key":{"char":"a"}}"#).unwrap();
+        assert_eq!(bare.key, Key::Char('a'));
+        let enter: KeyEvent = serde_json::from_str(r#"{"key":"enter","mods":{"alt":true}}"#).unwrap();
+        assert!(enter.mods.alt && !enter.mods.ctrl);
+        let newer: KeyEvent = serde_json::from_str(r#"{"key":"media_play"}"#).unwrap();
+        assert_eq!(newer.key, Key::Unknown);
     }
 
     #[test]
