@@ -2393,6 +2393,8 @@ dependencies = [
  "jait-proto",
  "libc",
  "rusqlite",
+ "sha2",
+ "subtle",
  "tokio",
  "tokio-tungstenite",
 ]
