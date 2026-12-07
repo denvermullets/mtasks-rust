@@ -19,6 +19,7 @@ mod connection;
 pub mod import;
 mod link;
 pub mod roster;
+pub mod login_item;
 mod spawn;
 pub mod tabs;
 
@@ -37,6 +38,12 @@ pub use roster::{Applied, HostRoster};
 /// Whether the dev switch is on for this process.
 pub fn enabled() -> bool {
     cfg!(debug_assertions) && is_on(std::env::var("JAIT_DEV_HOST").ok().as_deref())
+}
+
+/// Whether the app runs the connection task: the dev switch, or the user
+/// allowed the Login Item in a bundled build.
+pub fn wanted(answer: login_item::Answer) -> bool {
+    enabled() || login_item::startup_now(answer) == login_item::Startup::Register
 }
 
 fn is_on(value: Option<&str>) -> bool {

@@ -46,6 +46,8 @@ impl TestHost {
             .join(format!("jh-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
         let host = Host::start(DataDir::at(&dir)).expect("start test host");
+        // Tests never start the person's login shell.
+        host.ctx().live.set_program(Some(("/bin/sh".into(), vec![])));
         TestHost { host: Some(host), dir }
     }
 
@@ -91,6 +93,7 @@ pub struct TestClient {
 enum Frame {
     Text(String),
     Closed,
+    Binary,
 }
 
 impl TestClient {
@@ -124,6 +127,7 @@ impl TestClient {
         self.send_text(serde_json::to_string(&hello).unwrap()).await;
         match self.read_frame().await {
             Frame::Text(t) => serde_json::from_str(&t).expect("hello answer is JSON"),
+            Frame::Binary => panic!("binary frame before hello answer"),
             Frame::Closed => panic!("closed before hello answer: {:?}", self.closed),
         }
     }
@@ -212,7 +216,7 @@ impl TestClient {
 
     fn file(&mut self, frame: Frame) {
         match frame {
-            Frame::Closed => {}
+            Frame::Closed | Frame::Binary => {}
             Frame::Text(text) => match ServerMessage::decode(&text) {
                 Ok(Decoded::Message(ServerMessage::Response(r))) => {
                     self.responses.insert(r.id, r);
@@ -235,7 +239,10 @@ impl TestClient {
                 .expect("timed out waiting for a host frame");
             match next {
                 Some(Ok(Message::Text(t))) => return Frame::Text(t.as_str().to_string()),
-                Some(Ok(Message::Binary(b))) => self.binary.push_back(b.to_vec()),
+                Some(Ok(Message::Binary(b))) => {
+                    self.binary.push_back(b.to_vec());
+                    return Frame::Binary;
+                }
                 Some(Ok(Message::Close(frame))) => {
                     self.closed = Some(frame.map(|f| f.reason.to_string()).unwrap_or_default());
                     return Frame::Closed;

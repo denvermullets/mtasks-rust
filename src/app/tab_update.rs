@@ -889,7 +889,11 @@ impl App {
         self.project_map = None;
         self.view = view;
         // A Tab never shown has the default hidden panel.
-        self.terminals.restore_panel(&panel.unwrap_or_default());
+        let may_drop = crate::terminal::panel::may_drop_unknown(
+            self.host.is_enabled(),
+            self.host.roster().is_loaded(),
+        );
+        self.terminals.restore_panel_when(&panel.unwrap_or_default(), may_drop);
         let archived = self.claude_sync();
         self.reload_data();
         if self.view == View::Inbox {

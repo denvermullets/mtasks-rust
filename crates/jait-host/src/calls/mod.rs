@@ -11,7 +11,9 @@
 
 use jait_proto::control::{Call, ErrorCode, Request, Response};
 
+mod attach;
 mod begin_pairing;
+mod arrange;
 mod close;
 mod create;
 mod import;
@@ -25,12 +27,15 @@ use crate::session::Session;
 /// Answer one request. Every request gets exactly one response with its id.
 pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
     match req.call {
+        Call::Attach { terminal_id } => attach::handle(ctx, session, req.id, terminal_id).await,
         Call::BeginPairing => begin_pairing::handle(ctx, session, req.id).await,
         Call::Create { tab_id, name, cwd, team_id, project_id } => {
             create::handle(ctx, session, req.id, create::Fields { tab_id, name, cwd, team_id, project_id }).await
         }
         Call::Close { terminal_id, confirm } => close::handle(ctx, session, req.id, terminal_id, confirm).await,
         Call::Rename { terminal_id, name } => rename::handle(ctx, session, req.id, terminal_id, name).await,
+        Call::Reorder { terminal_id, index } => arrange::reorder(ctx, session, req.id, terminal_id, index).await,
+        Call::MoveToTab { terminal_id, tab_id } => arrange::move_to_tab(ctx, session, req.id, terminal_id, tab_id).await,
         Call::Import { terminals } => import::handle(ctx, session, req.id, terminals).await,
         Call::Retarget { start, old_cwd, new_cwd } => {
             retarget::handle(ctx, session, req.id, start, old_cwd, new_cwd).await

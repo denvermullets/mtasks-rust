@@ -77,6 +77,11 @@ pub struct RosterEntry {
     /// Set on a Stopped Terminal the Host's crash ended (JRST-844).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<EndedReason>,
+    /// 0-based place among the Terminals of its Tab. Clients order a Tab's
+    /// Terminals by this (reorder and move calls change it, so they arrive as
+    /// ordinary upserts). Absent from an older Host = 0.
+    #[serde(default)]
+    pub position: u32,
 }
 
 /// A client request body. Serialised with a `type` tag; the id lives in [`Request`].
@@ -102,6 +107,10 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project_id: Option<String>,
     },
+    /// "I'm showing this Terminal, stream it" (ADR 0011). Starts a Stopped
+    /// Terminal. The Host then sends a snapshot (binary frames, all at the
+    /// returned `seq`), then Output frames from `seq + 1`.
+    Attach { terminal_id: String },
     /// Replace the Tab list (local socket only). The Host stores it and pushes
     /// [`Event::Tabs`] to every client.
     SetTabs { tabs: Vec<TabInfo> },
@@ -118,6 +127,13 @@ pub enum Call {
     /// Rename a Terminal. The name is the user's, never the program's title.
     /// An empty (or blank) name is refused.
     Rename { terminal_id: String, name: String },
+    /// Put a Terminal at `index` (0-based, clamped) among its Tab's Terminals
+    /// (local socket only). The new order arrives as a roster delta carrying
+    /// the changed `position`s.
+    Reorder { terminal_id: String, index: u32 },
+    /// Move a Terminal to the end of another Tab (local socket only). It keeps
+    /// running and keeps its start label.
+    MoveToTab { terminal_id: String, tab_id: String },
     /// Folder following (local socket only): every Terminal record whose start
     /// label is `start` and whose working directory is `old_cwd` gets
     /// `new_cwd`. The Host never interprets `start`.
@@ -199,6 +215,13 @@ pub struct CreateResult {
     pub terminal_id: String,
 }
 
+/// Result of [`Call::Attach`]. The snapshot frames and the Output frames that
+/// follow are binary frames on the same socket and may arrive before this
+/// response; `seq` is the seq the snapshot is current as of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachResult {
+    pub seq: u64,
+}
 /// Result of [`Call::Close`] and [`Call::Rename`]: nothing beyond success.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Done {}
@@ -434,6 +457,7 @@ mod tests {
                 device_name: Some("iPhone".into()),
             }),
             ended: Some(EndedReason::HostCrashed),
+            position: 3,
         }
     }
 
@@ -501,6 +525,17 @@ mod tests {
         assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(5, call)));
         let r = CreateResult { terminal_id: "x".into() };
         assert_eq!(Response::ok(5, &r).result_as::<CreateResult>(), Some(r));
+    }
+
+    #[test]
+    fn attach_roundtrips() {
+        let call = Call::Attach { terminal_id: "x".into() };
+        let text = Request::new(6, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "attach");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, call)));
+        let r = AttachResult { seq: 9 };
+        assert_eq!(Response::ok(6, &r).result_as::<AttachResult>(), Some(r));
     }
 
     #[test]
@@ -627,6 +662,19 @@ mod tests {
         let bare = RosterEntry { tab_id: None, input_holder: None, ended: None, ..e };
         let text = serde_json::to_string(&bare).unwrap();
         assert_eq!(serde_json::from_str::<RosterEntry>(&text).unwrap(), bare);
+    }
+
+    #[test]
+    fn reorder_and_move_roundtrip() {
+        let reorder = Call::Reorder { terminal_id: "x".into(), index: 2 };
+        let text = Request::new(9, reorder.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "reorder");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(9, reorder)));
+        let mv = Call::MoveToTab { terminal_id: "x".into(), tab_id: "t".into() };
+        let text = Request::new(10, mv.clone()).encode();
+        assert!(text.contains("\"move_to_tab\""));
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(10, mv)));
     }
 
     #[test]
