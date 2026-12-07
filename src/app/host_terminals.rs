@@ -1,0 +1,155 @@
+//! JRST-826: New, Close and Rename Terminals through the Host. The routing
+//! decisions are in `host_client::terminals`; this is the app wiring: send the
+//! calls, turn their answers into strip changes, and keep the strip in step
+//! with the Host's roster.
+
+use std::collections::HashSet;
+
+use jait_proto::control::Call;
+
+use super::{App, Modal, ToastKind};
+use crate::host_client::terminals::{self, CloseAnswer, LocalRecord, Route};
+use crate::host_client::{Answer, Pending};
+use crate::terminal::{HostOp, Scope, TerminalId, TerminalMessage};
+
+/// What a tracked Terminal call was for, kept until its answer arrives.
+#[derive(Debug, Clone)]
+pub(super) enum HostCall {
+    /// A New Terminal: where it goes once the roster delta puts it in the strip.
+    Create { scope: Scope, slot: usize },
+    /// A Close of the Terminal with this record key.
+    Close { key: String },
+}
+
+impl App {
+    /// Whether a Close/Rename of this Terminal goes to the Host.
+    pub(super) fn host_routes(&self, id: TerminalId) -> bool {
+        let Some(key) = self.terminals.key_of(id) else { return false };
+        terminals::route_existing(self.host.is_up(), self.host.roster().get(&key).is_some()) == Route::Host
+    }
+
+    /// Whether a New Terminal goes to the Host.
+    pub(super) fn host_routes_new(&self) -> bool {
+        terminals::route_create(self.host.is_up()) == Route::Host
+    }
+
+    /// New / NewIn through the Host. Falls back to the local path if the
+    /// call could not be sent.
+    pub(super) fn host_new_terminal(&mut self, m: TerminalMessage) {
+        let Some(scope) = self.panel_scope() else { return };
+        self.terminals.set_team_labels(self.teams.iter().map(|t| (t.id.clone(), t.identifier.clone())).collect());
+        let Some((call, slot)) = self.terminals.host_create(&m, &scope) else { return };
+        match self.host.call_tracked(call, Pending::Create) {
+            Some(id) => {
+                self.host_calls.insert(id, HostCall::Create { scope, slot });
+            }
+            None => {
+                let _ = self.terminals.update(m, Some(&scope));
+            }
+        }
+    }
+
+    /// Close through the Host; `confirm` once the user agreed to stop a
+    /// running program.
+    pub(super) fn host_close(&mut self, id: TerminalId, confirm: bool) {
+        let Some(key) = self.terminals.key_of(id) else { return };
+        let call = Call::Close { terminal_id: key.clone(), confirm };
+        if let Some(req) = self.host.call_tracked(call, Pending::Close) {
+            self.host_calls.insert(req, HostCall::Close { key });
+        }
+    }
+
+    /// Everything the Host side of Terminals does after a Host event or a
+    /// strip change: answers to tracked calls, the strip's calls, and the
+    /// roster reconcile. Does nothing while the Host is off.
+    pub(super) fn host_terminals_step(&mut self, answers: &[Answer]) {
+        if !self.host.is_enabled() {
+            return;
+        }
+        for answer in answers {
+            match answer.pending {
+                Pending::Create => self.host_created(answer),
+                Pending::Close => self.host_close_answered(answer),
+                _ => {}
+            }
+        }
+        if self.host.is_up() && self.host.roster().is_loaded() {
+            self.host_reconcile();
+        }
+    }
+
+    fn host_created(&mut self, answer: &Answer) {
+        let Some(HostCall::Create { scope, slot }) = self.host_calls.remove(&answer.response.id) else { return };
+        match terminals::created(&answer.response) {
+            Ok(key) => self.terminals.host_expect(key, scope, slot),
+            Err(why) => self.push_toast(format!("Could not create a Terminal: {why}"), ToastKind::Error, false),
+        }
+    }
+
+    fn host_close_answered(&mut self, answer: &Answer) {
+        let Some(HostCall::Close { key }) = self.host_calls.remove(&answer.response.id) else { return };
+        match terminals::close_answer(&answer.response) {
+            CloseAnswer::Closed => self.terminals.host_closed(&key),
+            CloseAnswer::NeedsConfirm => {
+                if let Some(id) = self.terminals.id_of_key(&key) {
+                    self.modal = Modal::TerminalCloseConfirm(id);
+                }
+            }
+            CloseAnswer::Failed(why) => self.push_toast(format!("Could not close the Terminal: {why}"), ToastKind::Error, false),
+        }
+    }
+
+    /// Bring the strip in line with the Host's roster: Terminals made by
+    /// another client appear in their Tab, closed ones go, renames follow,
+    /// and a Terminal asked of the Host is placed in its Pane.
+    fn host_reconcile(&mut self) {
+        let names = self.terminals.record_names();
+        let local: Vec<LocalRecord> =
+            names.iter().map(|(key, name)| LocalRecord { key, name }).collect();
+        let open_tabs: HashSet<String> = self
+            .tab_set
+            .as_ref()
+            .map(|set| set.tabs().iter().map(|t| t.id.to_string()).collect())
+            .unwrap_or_default();
+        let roster = self.host.roster();
+        let plan = terminals::plan(&local, roster.entries(), &self.host_seen, |t| open_tabs.contains(t));
+        let adopt: Vec<(String, String, String)> = plan
+            .adopt
+            .iter()
+            .filter_map(|e| Some((e.terminal_id.clone(), e.name.clone(), e.tab_id.clone()?)))
+            .collect();
+        let (remove, rename) = (plan.remove, plan.rename);
+        self.host_seen.extend(roster.entries().iter().map(|e| e.terminal_id.clone()));
+        for (key, name, tab) in adopt {
+            if let Some(tab) = crate::tabs::TabId::parse(&tab) {
+                self.terminals.host_adopt(&key, &name, tab);
+            }
+        }
+        for key in remove {
+            self.terminals.host_closed(&key);
+        }
+        for (key, name) in rename {
+            self.terminals.host_renamed(&key, &name);
+        }
+        self.terminals.host_place_expected();
+    }
+
+    /// Send the strip's own changes (rename, forgotten Tab) to the Host.
+    pub(super) fn send_host_ops(&mut self) {
+        let ops = self.terminals.take_outgoing();
+        if ops.is_empty() {
+            return;
+        }
+        let up = self.host.is_up();
+        for op in ops {
+            let (key, call) = match op {
+                HostOp::Rename { key, name } => (key.clone(), Call::Rename { terminal_id: key, name }),
+                HostOp::Forget { key } => (key.clone(), Call::Close { terminal_id: key, confirm: true }),
+            };
+            let known = self.host.roster().get(&key).is_some();
+            if terminals::route_existing(up, known) == Route::Host {
+                self.host.handle().map(|h| h.call(call));
+            }
+        }
+    }
+}
