@@ -102,9 +102,38 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project_id: Option<String>,
     },
+    /// Replace the Tab list (local socket only). The Host stores it and pushes
+    /// [`Event::Tabs`] to every client.
+    SetTabs { tabs: Vec<TabInfo> },
+    /// Ask for the Tab list (the Host replies with [`TabsResult`]).
+    ListTabs,
     /// A call from a newer client. Never sent; decodes to "ignore".
     #[serde(other)]
     Unknown,
+}
+
+/// One Tab as the desktop describes it. `team` / `project` are the Tab's
+/// start-label parts, inherited by Terminals created in it without their own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabInfo {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+/// Result of [`Call::SetTabs`]: how many Tabs are stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetTabsResult {
+    pub count: usize,
+}
+
+/// Result of [`Call::ListTabs`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabsResult {
+    pub tabs: Vec<TabInfo>,
 }
 
 /// Result of [`Call::List`].
@@ -246,6 +275,8 @@ pub enum Event {
         #[serde(default)]
         removed: Vec<String>,
     },
+    /// The Tab list changed (after `set_tabs`).
+    Tabs { tabs: Vec<TabInfo> },
     /// A Terminal needs attention; each client shows its own banner.
     Notify { revision: Revision, terminal_id: String, name: String, message: String },
     /// Git bar data for a Terminal some client is showing.
@@ -438,6 +469,24 @@ mod tests {
         assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(5, call)));
         let r = CreateResult { terminal_id: "x".into() };
         assert_eq!(Response::ok(5, &r).result_as::<CreateResult>(), Some(r));
+    }
+
+    #[test]
+    fn set_tabs_roundtrips() {
+        let tabs =
+            vec![TabInfo { id: "t".into(), name: "T".into(), team: Some("a".into()), project: None }];
+        let call = Call::SetTabs { tabs: tabs.clone() };
+        let text = Request::new(6, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "set_tabs");
+        assert!(v["tabs"][0].get("project").is_none());
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, call)));
+        let r = SetTabsResult { count: 1 };
+        assert_eq!(Response::ok(6, &r).result_as::<SetTabsResult>(), Some(r));
+        let r = TabsResult { tabs: tabs.clone() };
+        assert_eq!(Response::ok(6, &r).result_as::<TabsResult>(), Some(r));
+        let ev = serde_json::to_string(&Event::Tabs { tabs: tabs.clone() }).unwrap();
+        assert_eq!(serde_json::from_str::<Event>(&ev).unwrap(), Event::Tabs { tabs });
     }
 
     #[test]
