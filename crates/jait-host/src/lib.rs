@@ -3,3 +3,4 @@
 
 /// The Host's version, equal to the app version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub mod socket;
