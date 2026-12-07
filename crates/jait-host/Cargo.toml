@@ -17,3 +17,6 @@ path = "src/main.rs"
 
 [dependencies]
 jait-proto = { path = "../jait-proto" }
+# Same version/features as the app (the lockfile shares one build).
+rusqlite = { version = "0.32", features = ["bundled"] }
+dirs = "5"
