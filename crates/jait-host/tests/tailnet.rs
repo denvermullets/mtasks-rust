@@ -113,7 +113,7 @@ async fn a_serve_connection_reaches_hello_with_its_identity() {
     // Identity reached admission as a tailnet origin; device auth itself is JRST-851,
     // so until then the Host refuses rather than admitting a tailnet peer.
     match serde_json::from_str::<HelloAnswer>(text.as_str()).unwrap() {
-        HelloAnswer::Refused { reason, .. } => assert!(reason.contains("pairing"), "{reason}"),
+        HelloAnswer::Refused { reason, .. } => assert!(reason.contains("not paired"), "{reason}"),
         other => panic!("expected refusal, got {other:?}"),
     }
     host.shutdown().await;

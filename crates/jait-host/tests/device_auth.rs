@@ -1,0 +1,138 @@
+//! Device auth on a tailnet `hello` (JRST-851): admission with WhoIs stubbed.
+
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use jait_host::admission::WhoIs;
+use jait_host::store::devices::{self, PairedDevice};
+use jait_host::tailnet::{TailStatus, Tailscale, WhoIsError};
+use jait_host::testing::TestHost;
+use jait_proto::control::{ClientKind, TailnetState};
+use jait_proto::hello::{Hello, HelloAnswer};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message;
+
+const MAC: &str = "me@example.com";
+
+#[derive(Default)]
+struct Fake {
+    nodes: Mutex<HashMap<IpAddr, WhoIs>>,
+}
+
+impl Tailscale for Fake {
+    fn status(&self) -> Option<TailStatus> {
+        Some(TailStatus { address: "mac.tail1.ts.net".into(), login: Some(MAC.into()) })
+    }
+    fn whois(&self, ip: IpAddr) -> Result<WhoIs, WhoIsError> {
+        self.nodes.lock().unwrap().get(&ip).cloned().ok_or(WhoIsError::NotFound)
+    }
+    fn serve(&self, _: u16) -> Result<(), String> {
+        Ok(())
+    }
+    fn unserve(&self, _: u16) {}
+}
+
+fn node(f: &Fake, ip: &str, stable: &str, login: &str, tagged: bool) {
+    f.nodes.lock().unwrap().insert(
+        ip.parse().unwrap(),
+        WhoIs { login: login.into(), stable_id: stable.into(), tagged, shared_in: false },
+    );
+}
+
+fn paired(id: &str, stable: &str, secret: &str, login: &str) -> PairedDevice {
+    PairedDevice {
+        id: id.into(),
+        name: format!("phone-{id}"),
+        stable_id: stable.into(),
+        login: login.into(),
+        secret_hash: devices::hash_secret(secret),
+        paired_at: 1,
+        last_seen: None,
+    }
+}
+
+async fn start() -> (TestHost, u16) {
+    let f = Arc::new(Fake::default());
+    node(&f, "100.64.0.7", "nPHONE", MAC, false);
+    node(&f, "100.64.0.8", "nOTHER", MAC, false);
+    node(&f, "100.64.0.9", "nTAGGED", MAC, true);
+    node(&f, "100.64.0.10", "nPHONE", "you@example.com", false);
+    let host = TestHost::start_with(Some(f));
+    {
+        let db = host.host().ctx().db.lock().unwrap();
+        devices::pair(&db, &paired("d1", "nPHONE", "s3cret", MAC)).unwrap();
+    }
+    let port = loop {
+        if let TailnetState::Ready { port, .. } = host.host().ctx().tailnet.state() {
+            break port;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    (host, port)
+}
+
+/// Connect from `ip` with `secret`; the answer and the next frame after it.
+async fn connect(
+    port: u16,
+    ip: &str,
+    secret: Option<&str>,
+    kind: ClientKind,
+) -> (HelloAnswer, Option<Message>) {
+    let stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut req = format!("ws://127.0.0.1:{port}/").into_client_request().unwrap();
+    req.headers_mut().insert("x-forwarded-for", ip.parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::client_async(req, stream).await.unwrap();
+    let mut hello = Hello::new(kind);
+    hello.device_secret = secret.map(str::to_string);
+    ws.send(Message::text(serde_json::to_string(&hello).unwrap())).await.unwrap();
+    let Message::Text(t) = ws.next().await.unwrap().unwrap() else { panic!("text") };
+    let answer = serde_json::from_str(t.as_str()).unwrap();
+    let next = tokio::time::timeout(Duration::from_secs(5), ws.next()).await.unwrap().and_then(|r| r.ok());
+    (answer, next)
+}
+
+fn refused(a: &HelloAnswer) -> String {
+    match a {
+        HelloAnswer::Refused { reason, .. } => reason.clone(),
+        other => panic!("expected refusal, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_device_with_its_secret_gets_the_roster_and_last_seen() {
+    let (host, port) = start().await;
+    let (a, next) = connect(port, "100.64.0.7", Some("s3cret"), ClientKind::Device).await;
+    assert!(matches!(a, HelloAnswer::Accepted { .. }), "{a:?}");
+    let Some(Message::Text(t)) = next else { panic!("roster expected") };
+    assert!(t.contains("roster"), "{t}");
+    let seen = devices::get(&host.host().ctx().db.lock().unwrap(), "d1").unwrap().unwrap().last_seen;
+    assert!(seen.is_some(), "last seen updated");
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_credentials_are_closed_with_a_reason() {
+    let (host, port) = start().await;
+    let d = ClientKind::Device;
+    let (a, next) = connect(port, "100.64.0.7", Some("nope"), d).await;
+    assert!(refused(&a).contains("not paired"));
+    assert!(!matches!(next, Some(Message::Text(_))), "no roster for a refused device");
+    assert!(refused(&connect(port, "100.64.0.7", None, d).await.0).contains("not paired"));
+    // The right secret, copied to another node.
+    assert!(refused(&connect(port, "100.64.0.8", Some("s3cret"), d).await.0).contains("another device"));
+    assert!(refused(&connect(port, "100.64.0.9", Some("s3cret"), d).await.0).contains("tagged"));
+    assert!(refused(&connect(port, "100.64.0.10", Some("s3cret"), d).await.0).contains("different"));
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tailnet_peer_cannot_claim_to_be_the_desktop() {
+    let (host, port) = start().await;
+    let (a, _) = connect(port, "100.64.0.7", Some("s3cret"), ClientKind::Desktop).await;
+    refused(&a);
+    host.shutdown().await;
+}
