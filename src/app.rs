@@ -1493,6 +1493,8 @@ pub struct App {
     claude_sent_terminals: Vec<crate::claude::watcher::TerminalFg>,
     /// JRST-833: foreground pids of Host Terminals, asked of the Host.
     host_foreground: crate::host_client::foreground::Foreground,
+    /// JRST-856: the Paired devices shown in Settings.
+    host_devices: crate::host_client::devices::Devices,
     /// The screen state last sent to the watcher.
     claude_sent_screen: Option<(Vec<String>, bool)>,
     /// The drilled-in Subagents last sent as `SetSubagentsOnScreen`.
@@ -4695,6 +4697,7 @@ impl App {
             claude_transcripts: Default::default(),
             claude_sent_terminals: Vec::new(),
             host_foreground: Default::default(),
+            host_devices: Default::default(),
             claude_sent_screen: None,
             claude_sent_subs: Vec::new(),
             claude_usage_wake_gen: 0,
@@ -4733,6 +4736,7 @@ impl App {
         // The Settings page's form lives for the session, so a Settings Tab
         // restored at launch (or focused later) always has one to show.
         app.settings_form = Some(settings::SettingsFormState::from_config(&app.config));
+        app.sync_devices_form();
         // Restore the stored Tabs, focused where the last run left off. Doing
         // this before anything reloads keeps `ensure_tab_set` from opening a
         // stray team Tab.
@@ -9156,6 +9160,12 @@ impl App {
                 if connected || lost {
                     self.host_foreground.reset();
                 }
+                if connected {
+                    self.host_devices.mark_stale();
+                }
+                if lost {
+                    self.host_devices.link_lost();
+                }
                 let was_up = self.host.is_up();
                 let mut changed = self.host.on_event(event);
                 // A connection that dropped after being up is a crash (JRST-846):
@@ -9193,6 +9203,7 @@ impl App {
                     self.terminals.release_held_panel();
                 }
                 let answers = self.host.take_answers();
+                self.host_devices_step(&answers);
                 self.host_import_step(&answers);
                 self.host_terminals_step(&answers);
                 self.host_attach_step(&answers);

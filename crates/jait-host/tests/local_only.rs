@@ -26,6 +26,7 @@ fn local_only_calls() -> Vec<Call> {
         Call::MoveToTab { terminal_id: "t".into(), tab_id: "tab".into() },
         Call::StopAll,
         Call::BeginPairing,
+        Call::ListDevices,
     ]
 }
 

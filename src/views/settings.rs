@@ -20,16 +20,18 @@ pub enum SettingsSection {
     Appearance,
     Terminal,
     Notifications,
+    Devices,
     Connection,
     Usage,
     Updates,
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 6] = [
+    pub const ALL: [SettingsSection; 7] = [
         SettingsSection::Appearance,
         SettingsSection::Terminal,
         SettingsSection::Notifications,
+        SettingsSection::Devices,
         SettingsSection::Connection,
         SettingsSection::Usage,
         SettingsSection::Updates,
@@ -40,6 +42,7 @@ impl SettingsSection {
             SettingsSection::Appearance => "Appearance",
             SettingsSection::Terminal => "Terminal",
             SettingsSection::Notifications => "Notifications",
+            SettingsSection::Devices => "Devices",
             SettingsSection::Connection => "Connection",
             SettingsSection::Usage => "Usage",
             SettingsSection::Updates => "Updates",
@@ -52,6 +55,7 @@ impl SettingsSection {
             SettingsSection::Appearance => "Theme, fonts and the window. Changes apply as you make them.",
             SettingsSection::Terminal => "The Terminal panel's font, and whether Terminals keep running when you quit.",
             SettingsSection::Notifications => "How JAIT tells you about new notifications.",
+            SettingsSection::Devices => "Phones paired with this Mac's Terminal Host.",
             SettingsSection::Connection => {
                 "The JAIT server this app syncs with. Save to apply a new URL or token."
             }
@@ -89,6 +93,8 @@ pub struct SettingsFormState {
     pub usage_set_up: bool,
     /// The last Set up / Remove outcome, shown under the Usage rows.
     pub usage_status: Option<String>,
+    /// The Host's Paired devices (JRST-856); `None` until the Host answers.
+    pub devices: Option<Vec<jait_proto::control::DeviceInfo>>,
 }
 
 impl SettingsFormState {
@@ -112,6 +118,7 @@ impl SettingsFormState {
             update_note: None,
             usage_set_up: false,
             usage_status: None,
+            devices: None,
         }
     }
 }
@@ -130,6 +137,7 @@ pub fn view<'a>(
         SettingsSection::Appearance => appearance_rows(form),
         SettingsSection::Terminal => terminal_rows(form),
         SettingsSection::Notifications => notification_rows(form),
+        SettingsSection::Devices => device_rows(form, chrono::Utc::now().timestamp()),
         SettingsSection::Connection => connection_rows(form),
         SettingsSection::Usage => usage_rows(form),
         SettingsSection::Updates => updates_rows(updates, form.update_note.as_deref(), ctx),
@@ -481,6 +489,41 @@ fn notification_rows<'a>(form: &'a SettingsFormState) -> Vec<Element<'a, Message
         form.native_notifications,
         Message::SettingsNativeNotificationsToggled,
     )]
+}
+
+/// Settings → Devices: one row per Paired device, or a hint when there are none.
+fn device_rows<'a>(form: &'a SettingsFormState, now: i64) -> Vec<Element<'a, Message>> {
+    use crate::host_client::devices::{last_seen_label, paired_label};
+    let note = |msg: &'static str| -> Vec<Element<'a, Message>> {
+        vec![text(msg).size(type_scale::SM).color(t::text_muted()).into()]
+    };
+    match form.devices.as_deref() {
+        None => note("Waiting for the Terminal Host."),
+        Some([]) => note("No phones paired yet. Use Pair a phone to add one."),
+        Some(list) => list
+            .iter()
+            .map(|d| {
+                let left = column![]
+                    .spacing(space::S0_5)
+                    .push(text(d.name.clone()).size(type_scale::SM).color(t::text_body()))
+                    .push(text(d.login.clone()).size(type_scale::XS).color(t::text_muted()));
+                let right = column![]
+                    .spacing(space::S0_5)
+                    .align_x(Alignment::End)
+                    .push(
+                        text(format!("Paired {}", paired_label(d.paired_at)))
+                            .size(type_scale::XS)
+                            .color(t::text_secondary()),
+                    )
+                    .push(
+                        text(format!("Last seen {}", last_seen_label(now, d.last_seen)))
+                            .size(type_scale::XS)
+                            .color(t::text_muted()),
+                    );
+                row![left, iced::widget::space::horizontal(), right].align_y(Alignment::Center).into()
+            })
+            .collect(),
+    }
 }
 
 /// What Settings → Updates shows, read from the updater state.

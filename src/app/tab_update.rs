@@ -507,6 +507,7 @@ impl App {
         let open = self.tab_set.as_ref().is_some_and(|s| s.tabs().iter().any(|t| t.key == TabKey::Settings));
         if !open && self.view != View::Settings {
             self.settings_form = Some(crate::views::settings::SettingsFormState::from_config(&self.config));
+            self.sync_devices_form();
         }
         let Some(set) = self.tab_set.as_mut() else {
             self.switch_view(View::Settings);
