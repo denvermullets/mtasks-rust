@@ -332,7 +332,10 @@ impl Ctx {
             })
             .ok_or(AttachError::NotFound)?;
         match replayed {
-            Some(seq) => Ok((seq, true)),
+            Some(seq) => {
+                self.git.poke(id);
+                Ok((seq, true))
+            }
             None => self.attach(session, id).await.map(|seq| (seq, false)),
         }
     }
