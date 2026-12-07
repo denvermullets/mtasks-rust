@@ -31,10 +31,10 @@ pub fn stream(answer: login_item::Answer) -> impl Stream<Item = Event> {
         let mut child = None;
         let ws = match UnixStream::connect(&socket).await {
             Ok(s) => upgrade(s).await,
-            // No Host listening: our own child (dev switch, "Not now") or the
-            // Login Item (register it and wait for launchd).
+            // No Host listening: our own child (unbundled, unasked, "Not now") or
+            // the Login Item (register it and wait for launchd).
             Err(_) => match login_item::when_absent(login_item::startup_now(answer)) {
-                Some(login_item::Absent::Register) => {
+                login_item::Absent::Register => {
                     let registered = tokio::task::spawn_blocking(login_item::register_now).await;
                     match registered.map(login_item::after_register) {
                         Ok(login_item::AfterRegister::Connect) => connect_fresh(&socket, None).await,
@@ -46,8 +46,7 @@ pub fn stream(answer: login_item::Answer) -> impl Stream<Item = Event> {
                         Err(e) => Err(e.to_string()),
                     }
                 }
-                Some(login_item::Absent::SpawnChild) => spawn_and_connect(&socket, &mut child).await,
-                None => Err("the Terminal host is not enabled".into()),
+                login_item::Absent::SpawnChild => spawn_and_connect(&socket, &mut child).await,
             },
         };
         let result = match ws {
@@ -96,10 +95,10 @@ async fn connect_fresh(
             Ok(s) => return upgrade(s).await,
             Err(e) => {
                 if let Some(Ok(Some(status))) = child.as_deref_mut().map(|c| c.try_wait()) {
-                    return Err(format!("dev Host exited at start ({status})"));
+                    return Err(format!("Host exited at start ({status})"));
                 }
                 if tokio::time::Instant::now() >= deadline {
-                    return Err(format!("dev Host socket never came up: {e}"));
+                    return Err(format!("Host socket never came up: {e}"));
                 }
                 tokio::time::sleep(START_STEP).await;
             }

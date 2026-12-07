@@ -629,7 +629,7 @@ pub enum Message {
     UpdaterWoke,
     /// The Claude watcher's channel: its command sender, then its events.
     Claude(crate::claude::watcher::Output),
-    /// Dev-switch Terminal Host connection (JAIT_DEV_HOST=1).
+    /// The Terminal Host connection.
     HostClient(crate::host_client::Event),
     /// Retry from the Terminal panel's Host-down state.
     HostRetry,
@@ -4481,9 +4481,6 @@ impl App {
 impl App {
     pub fn new() -> (Self, Task<Message>) {
         let (config, config_error) = config::load();
-        let host_wanted = crate::host_client::wanted(crate::host_client::login_item::Answer::from_config(
-            config.terminal_background,
-        ));
         let mut updater = crate::updater::machine::UpdaterState::new(
             semver::Version::parse(env!("CARGO_PKG_VERSION")).expect("crate version is semver"),
         );
@@ -4691,7 +4688,7 @@ impl App {
             sync_paused_auth: false,
             updater,
             claude_watcher: None,
-            host: crate::host_client::HostState::new(host_wanted),
+            host: crate::host_client::HostState::new(true),
             host_tabs: Default::default(),
             host_theme: Default::default(),
             host_resumes: Default::default(),
@@ -5118,19 +5115,23 @@ impl App {
             self.updater_subscription(),
             Subscription::run(crate::claude::watcher::stream).map(Message::Claude),
         ];
-        // Dev switch: off means no Host and no subscription at all.
-        if crate::host_client::wanted(crate::host_client::login_item::Answer::from_config(
-            self.config.terminal_background,
-        )) {
-            // The attempt number is the identity: Retry changes it, iced drops
-            // the dead task and starts a new one.
-            subs.push(
-                Subscription::run_with((self.host.attempt(), self.config.terminal_background), |(_, a)| {
-                    crate::host_client::stream(crate::host_client::login_item::Answer::from_config(*a))
-                })
-                .map(Message::HostClient),
-            );
-        }
+        // The attempt number is the identity: Retry changes it, iced drops the
+        // dead task and starts a new one. Only "allowed" is in it: answering
+        // "Not now" must not restart the app's own child (it keeps its
+        // Terminals); allowing is handed over by `BackgroundSwitched`.
+        subs.push(
+            Subscription::run_with(
+                (self.host.attempt(), self.config.terminal_background == Some(true)),
+                |(_, allowed)| {
+                    crate::host_client::stream(if *allowed {
+                        crate::host_client::login_item::Answer::Allowed
+                    } else {
+                        crate::host_client::login_item::Answer::Unasked
+                    })
+                },
+            )
+            .map(Message::HostClient),
+        );
         // A form chip holds the keyboard until the mouse is used.
         if self.form_chip_focused() {
             subs.push(event::listen_with(|e, _status, _id| match e {
@@ -6472,6 +6473,18 @@ impl App {
             }
             Message::BackgroundTerminalsAnswered(allowed) => {
                 self.modal = Modal::None;
+                // Unasked builds start with the app's own child Host. Allowing
+                // hands over to the Login Item the way the Settings toggle does
+                // (stop the child, register); with Terminals open it confirms
+                // first. The pending New is dropped: the Host restarts under it.
+                if allowed && crate::host_client::owns_host() {
+                    self.background_ask_pending = None;
+                    if self.host_open().count > 0 {
+                        self.modal = Modal::BackgroundSwitchConfirm(true);
+                        return Task::none();
+                    }
+                    return self.apply_background_switch(true);
+                }
                 let mut new_cfg = self.config.clone();
                 new_cfg.terminal_background = Some(allowed);
                 self.save_config_change(new_cfg);
@@ -9225,7 +9238,7 @@ impl App {
             Message::Claude(output) => return self.claude_output(output),
             Message::HostClient(event) => {
                 if let crate::host_client::Event::Failed(why) = &event {
-                    eprintln!("Terminal Host (dev switch): {why}");
+                    eprintln!("Terminal Host: {why}");
                 }
                 use crate::host_client::Event as HostEvent;
                 if let HostEvent::Binary(messages) = &event {
@@ -9384,7 +9397,7 @@ impl App {
                 }
                 // Lets a pending system terminate go ahead (a no-op for the close button).
                 crate::quit::reply_to_terminate(true);
-                // A Host this app started ("Not now", dev switch) ends with it.
+                // A Host this app started (unasked, "Not now", unbundled) ends with it.
                 crate::host_client::stop_owned();
                 return iced::exit();
             }
@@ -10454,7 +10467,7 @@ impl App {
         let panel_scope = self.panel_scope();
         let dock = self.terminals.dock();
         let claude_feed = self.claude_feed();
-        // Host down (dev switch): the panel is a Host-down card with Retry; the
+        // Host down: the panel is a Host-down card with Retry; the
         // Terminal state and its Pane layouts are left exactly as they are.
         let mut terminal_panel = match self.host.link() {
             crate::host_client::Link::Down { why } => {

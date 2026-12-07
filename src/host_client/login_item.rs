@@ -34,14 +34,13 @@ impl Answer {
 /// What the app does about the Host at the moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Startup {
-    /// No Host: Terminals stay local (an unbundled build without the dev switch).
-    Off,
-    /// Ask the one-time question before the first Terminal.
+    /// Not answered yet: run the Host as the app's own child (as for
+    /// `SpawnChild`) and ask the one-time question before the first Terminal.
     Ask,
     /// Register the Login Item (idempotent) and connect to it.
     Register,
     /// Run the Host as a child of the app and stop it on a Clean quit
-    /// (the dev switch, and "Not now", JRST-836).
+    /// (unbundled builds, and "Not now", JRST-836).
     SpawnChild,
 }
 
@@ -54,13 +53,12 @@ pub enum Absent {
     Register,
 }
 
-/// Pure: the action for an absent Host, given the startup mode. `Off` and
-/// `Ask` never run the connection task, so they have no action.
-pub fn when_absent(startup: Startup) -> Option<Absent> {
+/// Pure: the action for an absent Host, given the startup mode. Until the
+/// question is answered (`Ask`) the Host is the app's own child.
+pub fn when_absent(startup: Startup) -> Absent {
     match startup {
-        Startup::SpawnChild => Some(Absent::SpawnChild),
-        Startup::Register => Some(Absent::Register),
-        Startup::Off | Startup::Ask => None,
+        Startup::SpawnChild | Startup::Ask => Absent::SpawnChild,
+        Startup::Register => Absent::Register,
     }
 }
 
@@ -89,13 +87,11 @@ pub fn is_bundled(exe: &Path) -> bool {
         && exe.parent().and_then(Path::file_name).is_some_and(|d| d == "MacOS")
 }
 
-/// Pure decision. `dev_switch` is `JAIT_DEV_HOST` (debug builds only).
-pub fn startup(bundled: bool, dev_switch: bool, answer: Answer) -> Startup {
-    if dev_switch {
-        return Startup::SpawnChild;
-    }
+/// Pure decision. An unbundled build (cargo run, debug) has no Login Item and
+/// always runs its own child.
+pub fn startup(bundled: bool, answer: Answer) -> Startup {
     if !bundled {
-        return Startup::Off;
+        return Startup::SpawnChild;
     }
     match answer {
         Answer::Unasked => Startup::Ask,
@@ -112,7 +108,7 @@ pub fn bundled_now() -> bool {
 /// [`startup`] for this process.
 pub fn startup_now(answer: Answer) -> Startup {
     let bundled = std::env::current_exe().is_ok_and(|e| is_bundled(&e));
-    startup(bundled, super::enabled(), answer)
+    startup(bundled, answer)
 }
 
 /// What macOS says about the agent.
@@ -177,10 +173,10 @@ pub fn ensure_unregistered(items: &dyn LoginItems) -> Unregistered {
 }
 
 /// Whether this process may touch the real Login Item: a bundled release
-/// build, never the dev switch, never a test run.
+/// build, never a test run.
 #[cfg(target_os = "macos")]
 fn may_touch() -> bool {
-    std::env::current_exe().is_ok_and(|e| is_bundled(&e)) && !super::enabled()
+    std::env::current_exe().is_ok_and(|e| is_bundled(&e))
 }
 
 /// Unregister through the real `SMAppService` (same guard as [`register_now`]).
@@ -315,25 +311,17 @@ mod tests {
     }
 
     #[test]
-    fn unbundled_builds_never_ask_or_register() {
+    fn unbundled_builds_never_ask_or_register_and_run_a_child() {
         for a in [Answer::Unasked, Answer::Allowed, Answer::Declined] {
-            assert_eq!(startup(false, false, a), Startup::Off);
-        }
-    }
-
-    #[test]
-    fn dev_switch_runs_a_child_whatever_was_answered() {
-        for a in [Answer::Unasked, Answer::Allowed, Answer::Declined] {
-            assert_eq!(startup(false, true, a), Startup::SpawnChild);
-            assert_eq!(startup(true, true, a), Startup::SpawnChild);
+            assert_eq!(startup(false, a), Startup::SpawnChild);
         }
     }
 
     #[test]
     fn bundled_asks_once_then_follows_the_answer() {
-        assert_eq!(startup(true, false, Answer::Unasked), Startup::Ask);
-        assert_eq!(startup(true, false, Answer::Allowed), Startup::Register);
-        assert_eq!(startup(true, false, Answer::Declined), Startup::SpawnChild);
+        assert_eq!(startup(true, Answer::Unasked), Startup::Ask);
+        assert_eq!(startup(true, Answer::Allowed), Startup::Register);
+        assert_eq!(startup(true, Answer::Declined), Startup::SpawnChild);
     }
 
     #[test]
@@ -411,15 +399,15 @@ mod tests {
 
     #[test]
     fn absent_host_action_follows_startup() {
-        assert_eq!(when_absent(Startup::SpawnChild), Some(Absent::SpawnChild));
-        assert_eq!(when_absent(Startup::Register), Some(Absent::Register));
-        assert_eq!(when_absent(Startup::Ask), None);
-        assert_eq!(when_absent(Startup::Off), None);
+        assert_eq!(when_absent(Startup::SpawnChild), Absent::SpawnChild);
+        assert_eq!(when_absent(Startup::Register), Absent::Register);
+        // Unasked: the Host still starts, as the app's own child.
+        assert_eq!(when_absent(Startup::Ask), Absent::SpawnChild);
     }
 
     #[test]
     fn not_now_spawns_a_child_in_a_bundled_build() {
-        assert_eq!(startup(true, false, Answer::Declined), Startup::SpawnChild);
+        assert_eq!(startup(true, Answer::Declined), Startup::SpawnChild);
     }
 
     #[test]

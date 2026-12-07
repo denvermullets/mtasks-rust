@@ -1,10 +1,7 @@
-//! The app's client for the Terminal Host (ADR 0008), behind a dev-only switch.
-//!
-//! Switch: `JAIT_DEV_HOST=1` in a debug build (`cfg(debug_assertions)`); off by
-//! default, and always off in release builds, where the Host data directory
-//! would be the installed Host's. While on, one `Subscription::run(stream)`
-//! owns the whole connection on a tokio task (never the UI thread): it starts a
-//! dev Host child from the build output if none is listening, connects, says
+//! The app's client for the Terminal Host (ADR 0008). The Host always runs:
+//! one `Subscription::run(stream)` owns the whole connection on a tokio task
+//! (never the UI thread). When none is listening it starts the Host (the Login
+//! Item, or the app's own child, see `login_item::startup`), connects, says
 //! `hello` as the desktop client, then sleeps on the socket and its call
 //! channel. Nothing wakes the UI except a real Host message.
 //!
@@ -52,21 +49,6 @@ pub use link::{Answer, Banner, HostState, Link, Pending};
 #[allow(unused_imports)]
 pub use roster::{Applied, HostRoster};
 
-/// Whether the dev switch is on for this process.
-pub fn enabled() -> bool {
-    cfg!(debug_assertions) && is_on(std::env::var("JAIT_DEV_HOST").ok().as_deref())
-}
-
-/// Whether the app runs the connection task: the dev switch, or a bundled
-/// build whose user answered the question (Login Item, or "Not now" child).
-pub fn wanted(answer: login_item::Answer) -> bool {
-    enabled() || login_item::when_absent(login_item::startup_now(answer)).is_some()
-}
-
-fn is_on(value: Option<&str>) -> bool {
-    matches!(value, Some("1" | "true" | "on" | "yes"))
-}
-
 /// What the connection task tells the app.
 #[derive(Debug, Clone)]
 pub enum Event {
@@ -105,18 +87,5 @@ impl Handle {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let _ = self.tx.send(Request::new(id, call));
         id
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn switch_is_off_unless_set() {
-        assert!(!is_on(None));
-        assert!(!is_on(Some("")));
-        assert!(!is_on(Some("0")));
-        assert!(is_on(Some("1")));
     }
 }

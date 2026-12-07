@@ -13,7 +13,7 @@ use crate::terminal::panel::QuitPlan;
 pub enum Fate {
     /// The Host keeps running (registered Login Item): quitting detaches.
     Outlives,
-    /// The Host ends with the app (app-owned child, or no Host at all).
+    /// The Host ends with the app (an app-owned child).
     Stops,
 }
 
@@ -51,7 +51,7 @@ mod tests {
         assert_eq!(fate(Startup::Register, true), Stops);
         assert_eq!(fate(Startup::SpawnChild, false), Stops);
         assert_eq!(fate(Startup::Ask, false), Stops);
-        assert_eq!(fate(Startup::Off, false), Stops);
+        assert_eq!(fate(Startup::Ask, true), Stops);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Finding and starting the dev Host child.
+//! Finding and starting the app-owned Host child.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -17,7 +17,7 @@ pub fn host_binary(app_exe: &Path) -> Option<PathBuf> {
     Some(app_exe.parent()?.join("jait-host"))
 }
 
-/// Start the dev Host. It resolves its own data directory and socket exactly as
+/// Start the Host as a child. It resolves its own data directory and socket exactly as
 /// the app does (`DataDir::resolve`), so a debug build never touches the
 /// installed Host's. `kill_on_drop` stops it when the connection task ends.
 pub fn start() -> Result<tokio::process::Child, String> {
@@ -25,7 +25,7 @@ pub fn start() -> Result<tokio::process::Child, String> {
     let bin = host_binary(&exe).ok_or("cannot find the build output directory")?;
     if !bin.exists() {
         return Err(format!(
-            "dev Host binary missing at {} (run `cargo build -p jait-host`)",
+            "Host binary missing at {} (run `cargo build -p jait-host`)",
             bin.display()
         ));
     }
