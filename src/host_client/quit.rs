@@ -4,7 +4,8 @@
 //! app, so quitting only detaches: Host Terminals keep running and a Busy one
 //! is no reason to ask. When it is declined (or the Host is a child of the app)
 //! the Host stops with the app, so a Busy Terminal gets the same confirmation
-//! as before the Host existed. Local Terminals always die with the app.
+//! as before the Host existed. Every Terminal runs on the Host, so the Busy
+//! facts come from its roster only.
 
 use crate::terminal::panel::QuitPlan;
 
@@ -31,11 +32,17 @@ pub fn fate_now(answer: super::login_item::Answer) -> Fate {
     fate(super::login_item::startup_now(answer), super::owns_host())
 }
 
-/// What a quit request does. `host_busy` counts Host Terminals only while the
-/// link is up (a stale roster is not evidence of a running program).
-pub fn plan(local_busy: bool, host_busy: bool, fate: Fate, confirmed: bool, shutting_down: bool) -> QuitPlan {
-    let host_asks = host_busy && fate == Fate::Stops;
-    crate::terminal::panel::quit_plan(local_busy || host_asks, confirmed, shutting_down)
+/// Whether quitting (or restarting to update) must ask about a Busy Terminal:
+/// only when the Host ends with the app. `host_busy` counts Host Terminals
+/// only while the link is up (a stale roster is not evidence of a running
+/// program).
+pub fn asks(host_busy: bool, fate: Fate) -> bool {
+    host_busy && fate == Fate::Stops
+}
+
+/// What a quit request does.
+pub fn plan(host_busy: bool, fate: Fate, confirmed: bool, shutting_down: bool) -> QuitPlan {
+    crate::terminal::panel::quit_plan(asks(host_busy, fate), confirmed, shutting_down)
 }
 
 #[cfg(test)]
@@ -56,25 +63,28 @@ mod tests {
 
     #[test]
     fn the_quit_decision_table() {
-        // (local_busy, host_busy, fate, confirmed, shutting_down) -> plan
+        // (host_busy, fate, confirmed, shutting_down) -> plan
         let table = [
-            (false, false, Outlives, false, false, Shutdown),
-            (false, false, Stops, false, false, Shutdown),
+            (false, Outlives, false, false, Shutdown),
+            (false, Stops, false, false, Shutdown),
             // Allowed: a Busy Host Terminal never asks.
-            (false, true, Outlives, false, false, Shutdown),
+            (true, Outlives, false, false, Shutdown),
             // Declined: it asks, cancelling keeps the app open (no Shutdown until confirmed).
-            (false, true, Stops, false, false, Ask),
-            (false, true, Stops, true, false, Shutdown),
-            // Local Terminals die with the app either way.
-            (true, false, Outlives, false, false, Ask),
-            (true, true, Outlives, false, false, Ask),
-            (true, false, Stops, true, false, Shutdown),
+            (true, Stops, false, false, Ask),
+            (true, Stops, true, false, Shutdown),
             // A quit already under way.
-            (true, true, Stops, true, true, Ignore),
-            (false, false, Outlives, false, true, Ignore),
+            (true, Stops, true, true, Ignore),
+            (false, Outlives, false, true, Ignore),
         ];
-        for (lb, hb, f, c, s, want) in table {
-            assert_eq!(plan(lb, hb, f, c, s), want, "local {lb} host {hb} {f:?} confirmed {c} shutting {s}");
+        for (hb, f, c, s, want) in table {
+            assert_eq!(plan(hb, f, c, s), want, "host {hb} {f:?} confirmed {c} shutting {s}");
         }
+    }
+
+    #[test]
+    fn only_a_host_that_stops_with_the_app_asks_about_a_busy_terminal() {
+        assert!(asks(true, Stops));
+        assert!(!asks(true, Outlives));
+        assert!(!asks(false, Stops));
     }
 }

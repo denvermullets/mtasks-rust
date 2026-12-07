@@ -853,10 +853,6 @@ struct CommentDrafts<'a> {
     files: &'a mut crate::views::issue_detail::ComposerFiles,
 }
 
-/// Longest the app waits for Terminals to close on quit: the 2 second
-/// grace, the 5 second kill wait, and some slack.
-const QUIT_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum Modal {
     None,
@@ -4807,11 +4803,10 @@ impl App {
     }
 
     /// Runs once per quit, after the ask is answered (or skipped because
-    /// nothing is busy) and before any Terminal is closed or waited on. Every
+    /// nothing is busy). Every
     /// quit path lands here: close button, Cmd+Q, Dock, AppleScript, and
     /// logout/restart/shutdown. Installs the Staged update (JRST-519) and
-    /// drops an in-flight download. Keep it quick; the Terminal wait that
-    /// follows can take up to `QUIT_WAIT`.
+    /// drops an in-flight download. Keep it quick: the app exits right after.
     fn on_quit_confirmed(&mut self) -> Task<Message> {
         // Write the Session archive's pending buckets; `QuitReady` waits for it.
         if self.claude_watcher.is_some() && self.claude_flush_ack.is_none() {
@@ -4823,12 +4818,11 @@ impl App {
     }
 
     /// Quit: ask first if any Terminal is busy (any team, shown or hidden),
-    /// then close every Terminal and exit as soon as they have all gone,
-    /// waiting at most `QUIT_WAIT` so a stuck process can't keep the app open.
+    /// then exit (the Host owns the Terminals; see `shutdown_after`).
     fn quit_with(&mut self, confirmed: bool) -> Task<Message> {
         use crate::terminal::panel::QuitPlan;
         // The restart already swapped and will exit; a pending terminate is
-        // answered by `QuitReady` when the Terminals are gone.
+        // answered by `QuitReady`.
         if crate::updater::swap::ignores_quit(self.restart_exiting) {
             return Task::none();
         }
@@ -4852,27 +4846,18 @@ impl App {
         }
     }
 
-    /// Close every Terminal and exit once they have gone (at most `QUIT_WAIT`),
-    /// running `update` alongside. Restart now calls this directly, after its
-    /// own swap, so the quit hook doesn't swap a second time.
+    /// Exit, running `update` alongside. The Host owns every Terminal, so
+    /// there is nothing to close or wait for here: an app-owned Host ends in
+    /// `QuitReady` (`stop_owned`), a Login Item keeps running. Restart now
+    /// calls this directly, after its own swap, so the quit hook doesn't swap
+    /// a second time.
     pub(super) fn shutdown_after(&mut self, update: Task<Message>) -> Task<Message> {
-        let closings = self.terminals.begin_shutdown();
-        if closings.is_empty() {
-            // Through `QuitReady`, not a bare `iced::exit()`: a pending Cmd+Q /
-            // Dock / AppleScript terminate must be answered first, or iced frees
-            // the window while AppKit is still in its terminate-later loop and
-            // the leftover release segfaults.
-            return Task::batch([update, Task::done(Message::QuitReady)]);
-        }
-        let (tx, rx) = iced::futures::channel::oneshot::channel();
-        std::thread::spawn(move || {
-            crate::terminal::wait_all(closings, QUIT_WAIT);
-            let _ = tx.send(());
-        });
-        Task::batch([
-            update,
-            Task::perform(async move { let _ = rx.await; }, |_| Message::QuitReady),
-        ])
+        self.terminals.begin_quit();
+        // Through `QuitReady`, not a bare `iced::exit()`: a pending Cmd+Q /
+        // Dock / AppleScript terminate must be answered first, or iced frees
+        // the window while AppKit is still in its terminate-later loop and
+        // the leftover release segfaults.
+        Task::batch([update, Task::done(Message::QuitReady)])
     }
 
     pub fn title(&self) -> String {
@@ -9395,7 +9380,11 @@ impl App {
             }
             Message::RestartNowClicked => {
                 self.modal = Modal::None;
-                let busy_terminals = self.terminals.any_busy();
+                // Only a Host that stops with the app takes Busy Terminals down.
+                let fate = crate::host_client::quit::fate_now(crate::host_client::login_item::Answer::from_config(
+                    self.config.terminal_background,
+                ));
+                let busy_terminals = crate::host_client::quit::asks(self.terminals.any_busy(), fate);
                 return self.apply_updater_event(crate::updater::machine::Event::RestartRequested { busy_terminals });
             }
 
