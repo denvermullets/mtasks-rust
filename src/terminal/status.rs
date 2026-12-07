@@ -7,10 +7,11 @@
 //! report while its process group is still in the foreground, else Busy with
 //! CPU in the last window; everything else is **Idle**. Attention signals
 //! (bell, OSC 9, 777, 7501) and the focus rule that clears them live in
-//! `attention::apply`; its result feeds `StatusInputs::need`.
+//! `attention::fold`; its result feeds `StatusInputs::need`.
 use std::time::{Duration, Instant};
 
-use super::{Need, ProgramState};
+use super::attention::{default_body, titled};
+use super::{Need, ProgramState, Signal};
 
 /// What a Terminal is doing. Declared in the header counts' order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -124,6 +125,59 @@ impl StatusEntry {
     }
 }
 
+/// A banner to post about a Terminal. `title` already names the Terminal.
+/// Each client delivers it its own way (a Mac banner here).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notify {
+    pub title: String,
+    pub body: String,
+}
+
+/// Is a banner due now that `signal` moved a Terminal's need from `prev` to
+/// `next` (see `attention::fold`)? `name` is the Terminal's name. `looked_at`:
+/// the Terminal is in a pane on screen; `app_focused`: the window has focus.
+/// Only both together count as the person watching, and then nothing posts.
+///
+/// A banner goes out when a program status first reaches blocked, done or
+/// error (the same need again posts nothing), and for each desktop
+/// notification unless a status already flagged the Terminal: a program that
+/// sends both for one event gets one banner. A bell never banners.
+pub fn notify(
+    prev: Option<Need>,
+    next: Option<Need>,
+    signal: &Signal,
+    name: &str,
+    looked_at: bool,
+    app_focused: bool,
+) -> Option<Notify> {
+    if looked_at && app_focused {
+        return None;
+    }
+    match signal {
+        Signal::Status { title, message, .. } => {
+            let next = next.filter(|n| n.set_by_status() && prev != Some(*n))?;
+            Some(Notify {
+                title: titled(name, title),
+                body: if message.trim().is_empty() { default_body(next).to_string() } else { message.clone() },
+            })
+        }
+        Signal::Notification { title, body } => {
+            if prev.is_some_and(Need::set_by_status) {
+                return None;
+            }
+            Some(Notify {
+                title: titled(name, title),
+                body: if body.trim().is_empty() {
+                    default_body(Need::Notified).to_string()
+                } else {
+                    body.clone()
+                },
+            })
+        }
+        Signal::Bell => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::attention;
@@ -219,7 +273,7 @@ mod tests {
 
     /// Fold `signal` into attention, then read the resulting bucket.
     fn bucket_after(signal: &Signal, watching: bool) -> Bucket {
-        let (need, _) = attention::apply(None, signal, watching, "t");
+        let need = attention::fold(None, signal, watching);
         rule(&StatusInputs { need, fg_pgid: Some(1), ..Default::default() }).0
     }
 
@@ -238,7 +292,40 @@ mod tests {
             assert_eq!(bucket_after(s, true), Bucket::Idle, "watching clears / suppresses");
         }
         // A program moving on (working / clear) drops the need.
-        let (need, _) = attention::apply(Some(Need::Done), &sig_status(ProgramState::Working), false, "t");
+        let need = attention::fold(Some(Need::Done), &sig_status(ProgramState::Working), false);
         assert_eq!(need, None);
+    }
+
+    fn notify_for(prev: Option<Need>, signal: &Signal, looked_at: bool, app_focused: bool) -> Option<Notify> {
+        let next = attention::fold(prev, signal, looked_at && app_focused);
+        notify(prev, next, signal, "api", looked_at, app_focused)
+    }
+
+    #[test]
+    fn notify_on_a_move_into_needs_you() {
+        let blocked = sig_status(ProgramState::Blocked(BlockKind::Permission));
+        let n = notify_for(None, &blocked, false, true).expect("a banner");
+        assert_eq!((n.title.as_str(), n.body.as_str()), ("api", "Needs your permission"));
+        assert!(notify_for(Some(Need::Blocked(BlockKind::Permission)), &sig_status(ProgramState::Done), false, true)
+            .is_some());
+    }
+
+    #[test]
+    fn no_notify_while_the_terminal_is_being_looked_at() {
+        let done = sig_status(ProgramState::Done);
+        assert_eq!(notify_for(None, &done, true, true), None);
+        // On screen but the app is in the background, or focused on another pane: still due.
+        assert!(notify_for(None, &done, true, false).is_some());
+        assert!(notify_for(None, &done, false, true).is_some());
+    }
+
+    #[test]
+    fn no_repeat_for_the_same_need() {
+        let blocked = sig_status(ProgramState::Blocked(BlockKind::Question));
+        assert_eq!(notify_for(Some(Need::Blocked(BlockKind::Question)), &blocked, false, true), None);
+        let notif = Signal::Notification { title: String::new(), body: "x".into() };
+        assert_eq!(notify_for(Some(Need::Done), &notif, false, true), None, "a status already flagged it");
+        assert_eq!(notify_for(None, &Signal::Bell, false, true), None);
+        assert_eq!(notify_for(Some(Need::Done), &sig_status(ProgramState::Idle), false, true), None);
     }
 }

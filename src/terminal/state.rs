@@ -20,7 +20,8 @@ use iced::futures::{SinkExt, StreamExt};
 use iced::keyboard::{self, key::Physical};
 use iced::{event, window, Element, Size, Subscription, Task};
 
-use super::attention::{self, Alert, Need};
+use super::attention::{self, Need};
+use super::status::{self, Notify};
 use super::chip_drag::ChipDrag;
 use super::claude_panel::ClaudeMode;
 use super::input::{self, Route};
@@ -2076,13 +2077,15 @@ impl TerminalState {
     /// queue a banner when one is due.
     fn take_signal(&mut self, id: TerminalId, signal: &super::Signal) {
         let Some(name) = self.roster.get(id).map(|r| r.name.clone()) else { return };
-        let watching = self.watching(id);
-        let (need, alert) = attention::apply(self.attention.get(&id).copied(), signal, watching, &name);
-        match need {
+        let prev = self.attention.get(&id).copied();
+        let looked_at = self.on_screen && self.shown.contains(&Some(id));
+        let next = attention::fold(prev, signal, self.watching(id));
+        let alert = status::notify(prev, next, signal, &name, looked_at, self.window_focused);
+        match next {
             Some(n) => self.attention.insert(id, n),
             None => self.attention.remove(&id),
         };
-        if let Some(Alert { title, body }) = alert {
+        if let Some(Notify { title, body }) = alert {
             self.alerts.push(TerminalAlert { id, title, body });
         }
     }
