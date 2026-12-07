@@ -285,13 +285,16 @@ impl Host {
         if let Some(task) = self.tailnet_task.take() {
             let _ = task.await;
         }
-        // Take our Serve entry down (only ours).
-        crate::tailnet::tear_down(&self.ctx).await;
         self.ctx.live.shutdown_all();
         self.ctx.sleep.sync(0);
         // A clean exit: nothing was ended by a crash (ADR 0008, JRST-844).
-        let db = self.ctx.db.lock().unwrap_or_else(|p| p.into_inner());
-        let _ = store::runs::clear_open(&db);
+        // Recorded before the Tailscale CLI call below, which can be slow.
+        {
+            let db = self.ctx.db.lock().unwrap_or_else(|p| p.into_inner());
+            let _ = store::runs::clear_open(&db);
+        }
+        // Take our Serve entry down (only ours).
+        crate::tailnet::tear_down(&self.ctx).await;
     }
 }
 

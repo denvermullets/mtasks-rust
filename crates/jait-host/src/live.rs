@@ -285,11 +285,17 @@ impl Live {
     }
 
     /// Stop every Terminal (Host shutdown). Blocks until each shell is reaped.
+    /// In parallel: each shell may take seconds to go, and one after another
+    /// would outlast the app's wait for a clean exit (JRST-873).
     pub fn shutdown_all(&self) {
         let all: Vec<Running> = self.map().drain().map(|(_, r)| r).collect();
-        for r in all {
-            r.engine.shutdown();
-        }
+        std::thread::scope(|scope| {
+            for r in all {
+                scope.spawn(move || {
+                    r.engine.shutdown();
+                });
+            }
+        });
     }
 }
 

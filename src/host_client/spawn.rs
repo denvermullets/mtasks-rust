@@ -9,7 +9,10 @@ use std::time::{Duration, Instant};
 static OWNED: AtomicU32 = AtomicU32::new(0);
 
 /// How long a Clean quit waits for the child to stop its Terminals and exit.
-const STOP_WAIT: Duration = Duration::from_secs(3);
+/// The Host gives each shell up to 2 s after SIGHUP plus 5 s after SIGKILL
+/// (in parallel), so anything shorter can SIGKILL it before it records the
+/// clean exit and its Terminals come back crashed (JRST-873).
+const STOP_WAIT: Duration = Duration::from_secs(8);
 
 /// The Host binary sits next to the app binary in the build output
 /// (`target/debug/JAIT` and `target/debug/jait-host`).

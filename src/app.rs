@@ -9291,8 +9291,12 @@ impl App {
                 let was_up = self.host.is_up();
                 let mut changed = self.host.on_event(event);
                 // A connection that dropped after being up is a crash (JRST-846):
-                // reconnect once, unless it was the third in five minutes.
-                if lost && was_up && self.host.reconnect() {
+                // reconnect once, unless it was the third in five minutes. Not
+                // during a background switch (JRST-873): reconnecting drops the
+                // old connection task and with it the owned child Host
+                // (kill_on_drop), killing it mid clean shutdown; the switch
+                // reconnects itself once the hand-over is done.
+                if lost && was_up && !self.background_switching && self.host.reconnect() {
                     changed = true;
                 }
                 if changed || reconnect {
