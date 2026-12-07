@@ -18,6 +18,7 @@ mod close;
 mod create;
 mod detach;
 mod import;
+mod key;
 mod retarget;
 mod set_tabs;
 mod rename;
@@ -31,6 +32,7 @@ pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
     match req.call {
         Call::Attach { terminal_id } => attach::handle(ctx, session, req.id, terminal_id).await,
         Call::Detach { terminal_id } => detach::handle(ctx, session, req.id, terminal_id).await,
+        Call::Key { terminal_id, key } => key::handle(ctx, session, req.id, terminal_id, key).await,
         Call::BeginPairing => begin_pairing::handle(ctx, session, req.id).await,
         Call::Create { tab_id, name, cwd, team_id, project_id } => {
             create::handle(ctx, session, req.id, create::Fields { tab_id, name, cwd, team_id, project_id }).await
