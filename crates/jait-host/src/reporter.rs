@@ -21,6 +21,13 @@ pub type Millis = u64;
 /// Changes are coalesced over this long (ADR 0012).
 pub const COALESCE_MS: Millis = 5_000;
 
+/// With nothing else to say, report this often so Rails knows the Host is up.
+pub const HEARTBEAT_MS: Millis = 600_000;
+
+/// The Mac had user input within this long: the person is at it, so no
+/// Terminal is left in `notify`.
+pub const INPUT_QUIET_MS: Millis = 120_000;
+
 /// A Terminal's state as Rails sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -42,12 +49,15 @@ impl From<TerminalState> for ReportedState {
     }
 }
 
-/// The Host's reported status. JRST-861 adds `Asleep` and `Offline`.
+/// The Host's reported status. `Asleep` (system sleep) and `Offline` (clean
+/// exit) are best effort. Any change of status is sent at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     #[default]
     Online,
+    Asleep,
+    Offline,
 }
 
 /// One Terminal in the report: id and state only.
@@ -86,6 +96,10 @@ pub struct Inputs {
     /// Terminal ids the Host decided to notify about since the last call.
     /// Accumulated until the next send.
     pub notify: Vec<String>,
+    /// When the Mac last had user input (same clock as `now`); `None` if
+    /// unknown or never. Within [`INPUT_QUIET_MS`] of `now`, `notify` is left
+    /// empty.
+    pub last_input_at: Option<Millis>,
 }
 
 impl Default for Inputs {
@@ -96,6 +110,7 @@ impl Default for Inputs {
             status: Status::default(),
             terminals: Vec::new(),
             notify: Vec::new(),
+            last_input_at: None,
         }
     }
 }
@@ -109,6 +124,18 @@ pub struct State {
     dirty_since: Option<Millis>,
     /// Notify ids waiting for the next send.
     pending_notify: Vec<String>,
+    /// Status and time of the last send, for status changes and the heartbeat.
+    last_status: Option<Status>,
+    last_sent_at: Option<Millis>,
+}
+
+/// When the next heartbeat is due, if one applies (only while Online and
+/// after a first send). Callers use it as their idle timer deadline.
+pub fn heartbeat_due(state: &State) -> Option<Millis> {
+    match (state.last_status, state.last_sent_at) {
+        (Some(Status::Online), Some(at)) => Some(at.saturating_add(HEARTBEAT_MS)),
+        _ => None,
+    }
 }
 
 /// What to do now.
@@ -128,12 +155,20 @@ pub enum Decision {
 ///
 /// A change is sent [`COALESCE_MS`] after the first unsent change, so several
 /// changes inside the window make one send. A Terminal moving into Needs you,
-/// or a non-empty `notify`, sends at once.
+/// a non-empty `notify`, or a change of `status` (asleep, offline, back
+/// online) sends at once. With nothing changed, an Online Host sends a
+/// heartbeat [`HEARTBEAT_MS`] after the last send. While the Mac has had input
+/// within [`INPUT_QUIET_MS`], notify ids are dropped, not held.
 pub fn decide(prev: &State, inputs: &Inputs, now: Millis) -> (State, Decision) {
     let mut next = prev.clone();
-    for id in &inputs.notify {
-        if !next.pending_notify.contains(id) {
-            next.pending_notify.push(id.clone());
+    let at_the_mac = inputs.last_input_at.is_some_and(|t| now.saturating_sub(t) < INPUT_QUIET_MS);
+    if at_the_mac {
+        next.pending_notify.clear();
+    } else {
+        for id in &inputs.notify {
+            if !next.pending_notify.contains(id) {
+                next.pending_notify.push(id.clone());
+            }
         }
     }
 
@@ -141,7 +176,10 @@ pub fn decide(prev: &State, inputs: &Inputs, now: Millis) -> (State, Decision) {
     terminals.sort_by(|a, b| a.id.cmp(&b.id));
 
     let changed = next.last_sent.as_ref() != Some(&terminals);
-    if !changed && next.pending_notify.is_empty() {
+    let status_changed = next.last_status.is_some_and(|s| s != inputs.status);
+    let heartbeat = inputs.status == Status::Online
+        && next.last_sent_at.is_some_and(|at| now >= at.saturating_add(HEARTBEAT_MS));
+    if !changed && next.pending_notify.is_empty() && !status_changed && !heartbeat {
         next.dirty_since = None;
         return (next, Decision::Nothing);
     }
@@ -149,6 +187,8 @@ pub fn decide(prev: &State, inputs: &Inputs, now: Millis) -> (State, Decision) {
     // The first report has nothing to coalesce with, so it goes at once.
     let send_now = next.last_sent.is_none()
         || !next.pending_notify.is_empty()
+        || status_changed
+        || heartbeat
         || moved_into_needs_you(&next.last_sent, &terminals);
     let since = *next.dirty_since.get_or_insert(now);
     let due = since.saturating_add(COALESCE_MS);
@@ -164,6 +204,8 @@ pub fn decide(prev: &State, inputs: &Inputs, now: Millis) -> (State, Decision) {
         notify: std::mem::take(&mut next.pending_notify),
     };
     next.last_sent = Some(terminals);
+    next.last_status = Some(inputs.status);
+    next.last_sent_at = Some(now);
     next.dirty_since = None;
     (next, Decision::Send(report))
 }
@@ -319,5 +361,113 @@ mod tests {
         assert_eq!(sent(&d).notify, vec!["t-2".to_string()]);
         i.notify.clear();
         assert_eq!(decide(&st, &i, 30).1, Decision::Nothing);
+    }
+
+    fn quiet_at(st: &State, i: &Inputs, now: Millis) -> Decision {
+        decide(st, i, now).1
+    }
+
+    #[test]
+    fn ten_quiet_minutes_send_a_heartbeat() {
+        let (st, base) = baseline();
+        assert_eq!(heartbeat_due(&st), Some(HEARTBEAT_MS));
+        assert_eq!(quiet_at(&st, &base, HEARTBEAT_MS - 1), Decision::Nothing);
+        let (st, d) = decide(&st, &base, HEARTBEAT_MS);
+        assert_eq!(sent(&d).terminals, vec![t("a", Idle), t("b", Working)]);
+        assert!(sent(&d).notify.is_empty());
+        // The next heartbeat counts from this send.
+        assert_eq!(quiet_at(&st, &base, HEARTBEAT_MS + 1), Decision::Nothing);
+        assert!(matches!(quiet_at(&st, &base, 2 * HEARTBEAT_MS), Decision::Send(_)));
+    }
+
+    #[test]
+    fn a_change_send_resets_the_heartbeat() {
+        let (st, _) = baseline();
+        let c = inputs(&[("a", Working), ("b", Working)]);
+        let (st, _) = decide(&st, &c, 500_000);
+        let (st, d) = decide(&st, &c, 505_000);
+        assert!(matches!(d, Decision::Send(_)));
+        assert_eq!(heartbeat_due(&st), Some(505_000 + HEARTBEAT_MS));
+        assert_eq!(quiet_at(&st, &c, HEARTBEAT_MS + 1), Decision::Nothing);
+    }
+
+    #[test]
+    fn notify_is_empty_with_input_one_minute_ago_and_kept_at_three() {
+        let now = 1_000_000;
+        for (input_ago, expect) in [
+            (Some(60_000), false),
+            (Some(119_999), false),
+            (Some(120_000), true),
+            (Some(180_000), true),
+            (None, true),
+        ] {
+            let mut i = inputs(&[("t-1", NeedsYou)]);
+            i.notify = vec!["t-1".into()];
+            i.last_input_at = input_ago.map(|a| now - a);
+            let (_, d) = decide(&State::default(), &i, now);
+            assert_eq!(!sent(&d).notify.is_empty(), expect, "input {input_ago:?} ago");
+        }
+    }
+
+    #[test]
+    fn dropped_notify_is_not_held_for_later() {
+        let (st, _) = baseline();
+        let mut i = inputs(&[("a", Idle), ("b", NeedsYou)]);
+        i.notify = vec!["b".into()];
+        i.last_input_at = Some(0);
+        let (st, d) = decide(&st, &i, 30_000);
+        assert!(sent(&d).notify.is_empty());
+        i.notify.clear();
+        assert_eq!(quiet_at(&st, &i, 400_000), Decision::Nothing);
+    }
+
+    #[test]
+    fn input_arriving_during_a_wait_drops_the_held_notify() {
+        let (st, _) = baseline();
+        let mut i = inputs(&[("a", Working), ("b", Working)]);
+        i.notify = vec!["a".into()];
+        let (st, d) = decide(&st, &i, 400_000);
+        assert_eq!(sent(&d).notify, vec!["a".to_string()]);
+        // A held id (none here) would be dropped by recent input.
+        i.notify.clear();
+        i.last_input_at = Some(399_000);
+        assert_eq!(quiet_at(&st, &i, 401_000), Decision::Nothing);
+    }
+
+    #[test]
+    fn sleep_sends_asleep_at_once_and_wake_sends_online() {
+        let (st, base) = baseline();
+        let mut i = base.clone();
+        i.status = Status::Asleep;
+        let (st, d) = decide(&st, &i, 100);
+        assert_eq!(sent(&d).status, Status::Asleep);
+        assert_eq!(quiet_at(&st, &i, 101), Decision::Nothing);
+        assert_eq!(heartbeat_due(&st), None);
+        assert_eq!(quiet_at(&st, &i, 2 * HEARTBEAT_MS), Decision::Nothing);
+        i.status = Status::Online;
+        let (_, d) = decide(&st, &i, 200);
+        assert_eq!(sent(&d).status, Status::Online);
+    }
+
+    #[test]
+    fn clean_exit_sends_offline_once() {
+        let (st, base) = baseline();
+        let mut i = base;
+        i.status = Status::Offline;
+        let (st, d) = decide(&st, &i, 50);
+        let json: serde_json::Value = serde_json::from_str(&sent(&d).to_json()).unwrap();
+        assert_eq!(json["status"], "offline");
+        assert_eq!(quiet_at(&st, &i, 60), Decision::Nothing);
+    }
+
+    #[test]
+    fn status_change_flushes_pending_changes() {
+        let (st, _) = baseline();
+        let mut i = inputs(&[("a", Working), ("b", Working)]);
+        let (st, d) = decide(&st, &i, 10);
+        assert!(matches!(d, Decision::Wait { .. }));
+        i.status = Status::Offline;
+        let (_, d) = decide(&st, &i, 20);
+        assert_eq!(sent(&d).terminals[0], t("a", Working));
     }
 }
