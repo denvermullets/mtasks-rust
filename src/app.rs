@@ -1431,6 +1431,8 @@ pub struct App {
     /// The Host confirmed the import of `terminal_records` (JRST-818); the
     /// table is frozen from then on. Mirrors `db::host_import`.
     host_import_confirmed: bool,
+    /// JRST-828: what the Host was last told about the open Tabs.
+    host_tabs: crate::host_client::tabs::TabSync,
     /// Claude sessions running on this device now, as the watcher last said.
     claude_live: Vec<crate::claude::watcher::LiveSession>,
     /// The account's Usage as the watcher last read it.
@@ -4630,6 +4632,7 @@ impl App {
             updater,
             claude_watcher: None,
             host: crate::host_client::HostState::new(crate::host_client::enabled()),
+            host_tabs: Default::default(),
             host_import_confirmed: connection::open()
                 .and_then(|c| crate::db::host_import::is_confirmed(&c))
                 .unwrap_or(false),
@@ -5179,6 +5182,7 @@ impl App {
         self.discard_dead_composers();
         let tabs_saved = self.save_tabs();
         self.save_terminal_records(tabs_saved);
+        self.send_host_tabs();
         self.save_expanded_teams();
         self.save_panel();
         self.save_panel_width();

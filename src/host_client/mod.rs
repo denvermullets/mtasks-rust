@@ -20,6 +20,7 @@ pub mod import;
 mod link;
 pub mod roster;
 mod spawn;
+pub mod tabs;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
