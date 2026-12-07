@@ -19,5 +19,6 @@ pub mod live;
 pub mod ring;
 pub mod pairing;
 pub mod session;
+pub mod sleep;
 pub mod status;
 pub mod testing;

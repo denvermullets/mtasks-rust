@@ -152,6 +152,10 @@ pub enum Call {
     /// Stop every Open Terminal (local socket only): each shell ends, the
     /// records stay Stopped, the Host keeps running (ADR 0008).
     StopAll,
+    /// The foreground process (group leader) of each listed Terminal's PTY
+    /// (local socket only), for the desktop's Claude watcher. Open Terminals
+    /// get their pid; Stopped or unknown ones are answered with `pid: None`.
+    ForegroundPid { terminal_ids: Vec<String> },
     /// Rename a Terminal. The name is the user's, never the program's title.
     /// An empty (or blank) name is refused.
     Rename { terminal_id: String, name: String },
@@ -200,6 +204,21 @@ pub struct SetTabsResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StopAllResult {
     pub stopped: usize,
+}
+
+/// One Terminal's foreground process in [`ForegroundPidResult`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForegroundEntry {
+    pub terminal_id: String,
+    /// The PTY's foreground process group leader: the shell's own pid while
+    /// idle, the running program's while one is. None when Stopped/unknown.
+    pub pid: Option<i32>,
+}
+
+/// Result of [`Call::ForegroundPid`]: one entry per requested id, in order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForegroundPidResult {
+    pub terminals: Vec<ForegroundEntry>,
 }
 
 /// Result of [`Call::Retarget`]: how many records changed.
@@ -778,6 +797,22 @@ mod tests {
         assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(3, Call::StopAll)));
         let r = StopAllResult { stopped: 2 };
         assert_eq!(Response::ok(3, &r).result_as::<StopAllResult>(), Some(r));
+    }
+
+    #[test]
+    fn foreground_pid_roundtrips() {
+        let call = Call::ForegroundPid { terminal_ids: vec!["a".into(), "b".into()] };
+        let text = Request::new(4, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "foreground_pid");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(4, call)));
+        let r = ForegroundPidResult {
+            terminals: vec![
+                ForegroundEntry { terminal_id: "a".into(), pid: Some(42) },
+                ForegroundEntry { terminal_id: "b".into(), pid: None },
+            ],
+        };
+        assert_eq!(Response::ok(4, &r).result_as::<ForegroundPidResult>(), Some(r));
     }
 
     #[test]

@@ -18,6 +18,7 @@ mod arrange;
 mod close;
 mod create;
 mod detach;
+mod foreground_pid;
 mod import;
 mod key;
 mod mouse;
@@ -60,6 +61,7 @@ pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
         Call::SetTabs { tabs } => set_tabs::handle(ctx, session, req.id, tabs).await,
         Call::ListTabs => set_tabs::list(ctx, req.id).await,
         Call::StopAll => stop_all::handle(ctx, session, req.id).await,
+        Call::ForegroundPid { terminal_ids } => foreground_pid::handle(ctx, session, req.id, terminal_ids).await,
         Call::List => Response::ok(req.id, &ctx.roster.snapshot()),
         // `Unknown` never reaches dispatch (decode ignores it).
         _ => Response::err(req.id, ErrorCode::Invalid, "unsupported call"),
