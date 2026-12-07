@@ -4,10 +4,6 @@ use crate::tabs::TabId;
 
 pub use jait_term::types::*;
 
-/// Local id of one Terminal, unique for the life of the process.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct TerminalId(pub u64);
-
 /// The panel the active Tab shows (ADR 0004). `tab` owns the Terminals: the
 /// strip is every Terminal started in it, on whatever page it is on now. `team`
 /// and `project` are where the Tab is now, and only decide what a Terminal

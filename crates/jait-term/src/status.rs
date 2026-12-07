@@ -11,7 +11,8 @@
 use std::time::{Duration, Instant};
 
 use super::attention::{default_body, titled};
-use super::{Need, ProgramState, Signal};
+use super::attention::Need;
+use super::{ProgramState, Signal};
 
 /// What a Terminal is doing. Declared in the header counts' order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -174,8 +175,8 @@ pub fn notify(
 
 #[cfg(test)]
 mod tests {
-    use super::super::attention;
-    use super::super::{BlockKind, Signal};
+    use crate::attention;
+    use crate::{BlockKind, Signal};
     use super::*;
 
     fn at(base: Instant, s: u64) -> Instant {
