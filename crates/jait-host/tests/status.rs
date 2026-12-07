@@ -132,6 +132,49 @@ async fn a_bell_is_a_need_kind_but_stays_idle() {
     host.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_report_puts_its_title_and_name_on_the_roster() {
+    let host = TestHost::start();
+    let script = "printf '\\033]7501;state=working:app=claude-code:title=Rml4IGxvZ2lu\\033\\\\'; sleep 30";
+    let (_c, id) = open(&host, vec!["/bin/sh", "-c", script]).await;
+    let ctx = host.host().ctx();
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        status::tick(ctx, Instant::now());
+        if let Some(s) = ctx.roster.get(&id).unwrap().sidebar {
+            if s.title == "Fix login" {
+                assert!(!s.program.is_empty(), "the foreground program has a name");
+                assert!(s.claude, "an app named claude-code is Claude");
+                break;
+            }
+        }
+        assert!(Instant::now() < end, "timed out waiting for the program title");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shell_at_its_prompt_names_itself_and_a_stopped_terminal_shows_nothing() {
+    let host = TestHost::start();
+    let (mut c, id) = open(&host, vec!["/bin/sh", "-i"]).await;
+    let ctx = host.host().ctx();
+    until(&host, &id, "idle shell", |s, b| s == TerminalState::Idle && !b).await;
+    let end = Instant::now() + Duration::from_secs(20);
+    while ctx.roster.get(&id).unwrap().sidebar.is_none() {
+        status::tick(ctx, Instant::now());
+        assert!(Instant::now() < end, "timed out waiting for the shell's name");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let s = ctx.roster.get(&id).unwrap().sidebar.unwrap();
+    assert!(!s.program.is_empty(), "the shell names itself");
+    assert!(!s.claude);
+    assert_eq!(s.title, "");
+    c.call(Call::Stop { terminal_id: id.clone(), confirm: true }).await;
+    assert_eq!(ctx.roster.get(&id).unwrap().sidebar, None);
+    host.shutdown().await;
+}
+
 #[test]
 fn every_need_maps_to_its_roster_kind() {
     use jait_term::attention::Need;

@@ -472,6 +472,7 @@ mod tests {
             input_holder: None,
             ended: None,
             need: None,
+            sidebar: None,
             position: 0,
         }
     }

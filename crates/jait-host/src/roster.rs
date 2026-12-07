@@ -58,6 +58,7 @@ pub fn stopped_entry(r: &terminals::TerminalRecord) -> RosterEntry {
         input_holder: None,
         ended: None,
         need: None,
+        sidebar: None,
         position: r.position.max(0) as u32,
     }
 }
@@ -122,6 +123,27 @@ impl Roster {
             self.publish(&mut g, vec![changed], vec![]);
         }
         Some(g.revision)
+    }
+
+    /// Let `f` edit every entry in place, under one lock: one revision and one
+    /// delta carrying only the entries that changed (none = nothing sent).
+    /// `f` cannot change an entry's `terminal_id`.
+    pub fn modify(&self, mut f: impl FnMut(&mut RosterEntry)) -> Revision {
+        let mut g = self.lock();
+        let mut changed = Vec::new();
+        for e in g.entries.iter_mut() {
+            let before = e.clone();
+            f(e);
+            e.terminal_id = before.terminal_id.clone();
+            if *e != before {
+                changed.push(e.clone());
+            }
+        }
+        if changed.is_empty() {
+            return g.revision;
+        }
+        self.publish(&mut g, changed, vec![]);
+        g.revision
     }
 
     /// Remove an entry. `None` when it was not there.
@@ -218,6 +240,7 @@ mod tests {
             input_holder: None,
             ended: None,
             need: None,
+            sidebar: None,
             position: 0,
         }
     }

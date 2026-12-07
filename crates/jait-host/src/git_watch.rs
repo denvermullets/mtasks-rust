@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use jait_proto::control::{Event, GitBar};
+use jait_proto::control::{Event, GitBar, TerminalState};
 use jait_term::git::{self, GitStatus, Head};
 use tokio::sync::Notify;
 
@@ -135,6 +135,18 @@ fn probe(pid: u32, prev_root: Option<PathBuf>, due: bool) -> Probe {
     Probe { root, value, ran: true }
 }
 
+/// Put (or clear) the branch on the Terminal's roster entry.
+fn set_branch(ctx: &Ctx, id: &str, branch: Option<String>) {
+    ctx.roster.update(id, |e| {
+        if e.state == TerminalState::Stopped {
+            return;
+        }
+        let mut info = e.sidebar.take().unwrap_or_default();
+        info.branch = branch;
+        e.sidebar = info.or_none();
+    });
+}
+
 /// One pass over the attached Terminals. Pushes `Event::Git` for each whose
 /// value changed.
 pub async fn tick(ctx: &Ctx, now: Instant) {
@@ -172,6 +184,11 @@ pub async fn tick(ctx: &Ctx, now: Instant) {
             }
         };
         if let Some(e) = event {
+            // The Terminals-section row shows the branch (JRST-830): the roster
+            // entry carries it, so it is sent only when it changes.
+            if let Event::Git { repo, .. } = &e {
+                set_branch(ctx, &id, repo.as_ref().and_then(|r| r.branch.clone()));
+            }
             ctx.broadcast(e);
         }
     }

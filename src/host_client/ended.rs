@@ -53,6 +53,7 @@ mod tests {
             input_holder: None,
             ended,
             need: None,
+            sidebar: None,
             position: 0,
         }
     }

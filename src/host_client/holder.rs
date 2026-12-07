@@ -54,6 +54,7 @@ mod tests {
             input_holder: holder,
             ended: None,
             need: None,
+            sidebar: None,
             position: 0,
         }
     }

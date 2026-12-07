@@ -106,6 +106,28 @@ async fn attaching_pushes_the_branch_and_a_commit_or_checkout_updates_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_branch_lands_on_the_roster_row_and_follows_checkouts() {
+    let dir = repo("rowbranch");
+    let host = TestHost::start();
+    let ctx = host.host().ctx();
+    let (mut c, id) = setup(&host, &dir).await;
+    let branch = || ctx.roster.get(&id).unwrap().sidebar.and_then(|s| s.branch);
+    c.call(Call::Attach { terminal_id: id.clone() }).await;
+    git_event(&host, &mut c, &id, |r| r.is_some()).await;
+    assert_eq!(branch().as_deref(), Some("main"));
+
+    git(&dir, &["checkout", "-q", "-b", "jrst-830-rows"]);
+    git_event(&host, &mut c, &id, |r| r.as_ref().is_some_and(|b| b.branch.as_deref() == Some("jrst-830-rows"))).await;
+    assert_eq!(branch().as_deref(), Some("jrst-830-rows"));
+    // A status tick keeps the branch.
+    jait_host::status::tick(ctx, Instant::now());
+    assert_eq!(branch().as_deref(), Some("jrst-830-rows"));
+
+    host.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_terminal_outside_a_repo_gets_a_no_repo_value() {
     let dir = temp("norepo");
     let host = TestHost::start();
