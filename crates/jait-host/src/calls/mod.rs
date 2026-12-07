@@ -14,6 +14,7 @@ use jait_proto::envelope::Size;
 
 mod attach;
 mod begin_pairing;
+mod end_pairing;
 mod arrange;
 mod blur;
 mod close;
@@ -49,6 +50,7 @@ pub fn is_local_only(call: &Call) -> bool {
             | Call::MoveToTab { .. }
             | Call::StopAll
             | Call::BeginPairing
+            | Call::EndPairing
     )
 }
 
@@ -73,6 +75,7 @@ pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
             report_size::handle(ctx, session, req.id, terminal_id, Size { cols, rows, cell_w, cell_h }).await
         }
         Call::BeginPairing => begin_pairing::handle(ctx, session, req.id).await,
+        Call::EndPairing => end_pairing::handle(ctx, session, req.id).await,
         Call::Create { tab_id, name, cwd, team_id, project_id } => {
             create::handle(ctx, session, req.id, create::Fields { tab_id, name, cwd, team_id, project_id }).await
         }

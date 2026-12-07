@@ -21,16 +21,19 @@ pub enum SettingsSection {
     Terminal,
     Notifications,
     Connection,
+    /// Pair a phone (JRST-854).
+    Phone,
     Usage,
     Updates,
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 6] = [
+    pub const ALL: [SettingsSection; 7] = [
         SettingsSection::Appearance,
         SettingsSection::Terminal,
         SettingsSection::Notifications,
         SettingsSection::Connection,
+        SettingsSection::Phone,
         SettingsSection::Usage,
         SettingsSection::Updates,
     ];
@@ -41,6 +44,7 @@ impl SettingsSection {
             SettingsSection::Terminal => "Terminal",
             SettingsSection::Notifications => "Notifications",
             SettingsSection::Connection => "Connection",
+            SettingsSection::Phone => "Pair a phone",
             SettingsSection::Usage => "Usage",
             SettingsSection::Updates => "Updates",
         }
@@ -55,6 +59,7 @@ impl SettingsSection {
             SettingsSection::Connection => {
                 "The JAIT server this app syncs with. Save to apply a new URL or token."
             }
+            SettingsSection::Phone => "Connect JAIT on your phone to this Mac's Terminals over Tailscale.",
             SettingsSection::Usage => "Show your Claude plan Usage, taken from Claude Code's status line.",
             SettingsSection::Updates => "This install's version and how it updates.",
         }
@@ -125,6 +130,7 @@ pub fn view<'a>(
         SettingsSection::Terminal => terminal_rows(form),
         SettingsSection::Notifications => notification_rows(form),
         SettingsSection::Connection => connection_rows(form),
+        SettingsSection::Phone => phone_rows(),
         SettingsSection::Usage => usage_rows(form),
         SettingsSection::Updates => updates_rows(updates, form.update_note.as_deref(), ctx),
     };
@@ -349,6 +355,15 @@ fn connection_rows<'a>(form: &'a SettingsFormState) -> Vec<Element<'a, Message>>
         ),
         actions.into(),
     ]
+}
+
+/// Pair a phone (JRST-854): one row that opens the QR sheet.
+fn phone_rows<'a>() -> Vec<Element<'a, Message>> {
+    vec![setting_row(
+        "Pair a phone",
+        Some("Shows a QR code that lasts 5 minutes".into()),
+        secondary_button("Pair a phone…".into(), Some(Message::PairPhoneOpen)),
+    )]
 }
 
 fn appearance_rows<'a>(form: &'a SettingsFormState) -> Vec<Element<'a, Message>> {

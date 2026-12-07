@@ -92,6 +92,9 @@ pub enum Call {
     List,
     /// Open the "Pair a phone" window: mint a one-time pairing token (local socket only).
     BeginPairing,
+    /// Close the "Pair a phone" window: void the live pairing token (local
+    /// socket only). Harmless when there is none.
+    EndPairing,
     /// One-time import of the app's existing Terminal records (local socket
     /// only; refused once the Host holds any record).
     Import { terminals: Vec<ImportTerminal> },
@@ -687,6 +690,9 @@ mod tests {
 
     #[test]
     fn begin_pairing_roundtrips() {
+        let text = Request::new(4, Call::EndPairing).encode();
+        assert_eq!(text, r#"{"type":"end_pairing","id":4}"#);
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(4, Call::EndPairing)));
         let text = Request::new(3, Call::BeginPairing).encode();
         let v: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["type"], "begin_pairing");

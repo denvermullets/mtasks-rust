@@ -58,6 +58,11 @@ impl Pairing {
         token
     }
 
+    /// Void the live token (the "Pair a phone" window closed). True if there was one.
+    pub fn void(&self) -> bool {
+        self.live.lock().unwrap().take().is_some()
+    }
+
     /// The current token, if any (it may be expired or used; `admission` judges that).
     pub fn live(&self) -> Option<LiveToken> {
         self.live.lock().unwrap().clone()

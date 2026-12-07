@@ -42,6 +42,8 @@ pub enum Pending {
     Arrange,
     /// JRST-833: foreground pids for the Claude watcher.
     Foreground,
+    /// JRST-854: `begin_pairing` for the Pair a phone sheet.
+    BeginPairing,
 }
 
 /// A response to a tracked call, left for the app in [`HostState::take_answers`].

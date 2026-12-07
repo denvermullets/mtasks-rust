@@ -48,3 +48,32 @@ async fn device_client_is_refused_and_no_token_is_minted() {
     assert!(host.host().ctx().pairing.live().is_none());
     host.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn end_pairing_voids_the_token() {
+    use jait_proto::control::Done;
+    let host = TestHost::start();
+    fake_address(&host);
+    let mut c = TestClient::connect_as(&host, ClientKind::Desktop).await;
+    let a = c.call(Call::BeginPairing).await.result_as::<BeginPairingResult>().unwrap();
+    assert!(c.call(Call::EndPairing).await.result_as::<Done>().is_some());
+    assert!(!host.host().ctx().pairing.spend(&a.token));
+    // Ending with nothing live is fine.
+    assert!(c.call(Call::EndPairing).await.result_as::<Done>().is_some());
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn device_cannot_end_pairing() {
+    let host = TestHost::start();
+    fake_address(&host);
+    let mut owner = TestClient::connect_as(&host, ClientKind::Desktop).await;
+    let a = owner.call(Call::BeginPairing).await.result_as::<BeginPairingResult>().unwrap();
+    let mut c = TestClient::connect_as(&host, ClientKind::Device).await;
+    match c.call(Call::EndPairing).await.outcome {
+        Outcome::Err(e) => assert_eq!(e.code, ErrorCode::LocalOnly),
+        other => panic!("expected refusal, got {other:?}"),
+    }
+    assert!(host.host().ctx().pairing.spend(&a.token));
+    host.shutdown().await;
+}
