@@ -129,7 +129,8 @@ async fn handshake_returns_the_whois_identity() {
         let (s, peer) = listener.accept().await.unwrap();
         tailnet::handshake(s, peer.ip(), &backend).await.map(|(_, who)| who)
     });
-    let _client = dial(port, Some("100.64.0.7, 100.64.0.1")).await.unwrap();
+    // The first entry is client-supplied (forged); Serve's own entry is last.
+    let _client = dial(port, Some("100.64.0.1, 100.64.0.7")).await.unwrap();
     assert_eq!(server.await.unwrap(), Some(phone().1));
 }
 

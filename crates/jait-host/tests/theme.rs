@@ -93,6 +93,28 @@ async fn a_scheme_report_subscriber_is_told_on_change() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_already_open_terminal_is_answered_with_the_pushed_theme() {
+    let host = TestHost::start();
+    let mut c = connect(&host).await;
+    seed(&host);
+    // Query only after the theme was pushed (the shell waits a second).
+    let script = r"stty raw -echo; printf STARTED; sleep 1; printf '\033[?996n'; sleep 0.3; echo READY; exec cat -v";
+    host.host().ctx().live.set_program(Some(("/bin/sh".into(), vec!["-c".into(), script.into()])));
+    let id = c
+        .call(Call::Create { tab_id: "t1".into(), name: "x".into(), cwd: Some("/tmp".into()), team_id: None, project_id: None })
+        .await
+        .result_as::<CreateResult>()
+        .unwrap()
+        .terminal_id;
+    c.call(Call::Attach { terminal_id: id }).await;
+    let mut seen = Vec::new();
+    wait_for(&mut c, &mut seen, "STARTED").await;
+    set(&mut c, true).await;
+    wait_for(&mut c, &mut seen, "^[[?997;2n").await;
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_palette_without_sixteen_colours_is_invalid() {
     let host = TestHost::start();
     let mut c = connect(&host).await;

@@ -187,14 +187,16 @@ pub enum PeerRefused {
 
 /// The tailnet address of the connecting device. `socket_peer` must be loopback
 /// (Serve proxies from 127.0.0.1) and `forwarded_for` is the request's
-/// `X-Forwarded-For`; the first entry is the original client.
+/// `X-Forwarded-For`; the LAST entry is the one Serve saw, so it is the original
+/// client whether Serve overwrites the header or appends to a client-supplied one
+/// (earlier entries are client-controlled and ignored).
 pub fn peer_ip(socket_peer: IpAddr, forwarded_for: Option<&str>) -> Result<IpAddr, PeerRefused> {
     if !socket_peer.is_loopback() {
         return Err(PeerRefused::NotLoopback);
     }
     let header = forwarded_for.ok_or(PeerRefused::NoServeHeader)?;
-    let first = header.split(',').next().unwrap_or("").trim();
-    let ip: IpAddr = first.parse().map_err(|_| PeerRefused::BadHeader)?;
+    let last = header.rsplit(',').next().unwrap_or("").trim();
+    let ip: IpAddr = last.parse().map_err(|_| PeerRefused::BadHeader)?;
     // A forwarded loopback address is a local client pretending to be Serve.
     if ip.is_loopback() || ip.is_unspecified() {
         return Err(PeerRefused::BadHeader);
@@ -329,7 +331,9 @@ async fn accept_loop(
                 let Ok((stream, peer)) = accepted else { continue };
                 let (ctx, backend, stop) = (ctx.clone(), backend.clone(), stop.clone());
                 conns.spawn(async move {
-                    if let Some((conn, who)) = handshake(stream, peer.ip(), &backend).await {
+                    // A peer that never finishes the upgrade is dropped at the hello deadline.
+                    let upgraded = tokio::time::timeout(ctx.hello_timeout(), handshake(stream, peer.ip(), &backend));
+                    if let Ok(Some((conn, who))) = upgraded.await {
                         crate::session::serve(ctx, conn, stop, Origin::Tailnet(who)).await;
                     }
                 });
@@ -461,9 +465,10 @@ mod tests {
     }
 
     #[test]
-    fn peer_ip_is_the_first_forwarded_entry() {
+    fn peer_ip_is_the_last_forwarded_entry() {
+        // A client-forged first entry is ignored: Serve's own entry is last.
         let ip = peer_ip(lo(), Some("100.64.0.7, 100.64.0.9")).unwrap();
-        assert_eq!(ip, "100.64.0.7".parse::<IpAddr>().unwrap());
+        assert_eq!(ip, "100.64.0.9".parse::<IpAddr>().unwrap());
         assert_eq!(
             peer_ip(lo(), Some("fd7a:115c:a1e0::1")).unwrap(),
             "fd7a:115c:a1e0::1".parse::<IpAddr>().unwrap()

@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use jait_proto::control::{ClientKind, ErrorCode, ImportResult, ImportTerminal, RequestId, Response};
 
 use crate::host::Ctx;
+use crate::locked;
 use crate::roster::stopped_entry;
 use crate::session::Session;
 use crate::store::terminals::{self, Change, NewTerminal};
@@ -35,7 +36,7 @@ pub async fn handle(ctx: &Ctx, session: &Session, id: RequestId, records: Vec<Im
 
     // Check and write under one lock, so two imports cannot both see "empty".
     let stored = {
-        let db = ctx.db.lock().unwrap();
+        let db = locked(&ctx.db);
         let empty = terminals::list(&db).map(|l| l.is_empty());
         match empty {
             Err(e) => return Response::err(id, ErrorCode::Internal, e.to_string()),

@@ -127,6 +127,16 @@ async fn a_paired_device_with_its_secret_gets_the_roster_and_last_seen() {
     host.shutdown().await;
 }
 
+/// Admission asks the Tailscale CLI on the blocking pool, so a current-thread
+/// runtime works too (`block_in_place` would panic here).
+#[tokio::test]
+async fn admission_works_on_a_current_thread_runtime() {
+    let (host, port) = start().await;
+    let (a, _) = connect(port, "100.64.0.7", Some("s3cret"), ClientKind::Device).await;
+    assert!(matches!(a, HelloAnswer::Accepted { .. }), "{a:?}");
+    host.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn bad_credentials_are_closed_with_a_reason() {
     let (host, port) = start().await;
@@ -273,6 +283,24 @@ async fn removing_a_connected_device_closes_it_and_frees_its_input() {
     assert!(refused(&connect(port, "100.64.0.7", Some("s3cret"), ClientKind::Device).await.0).contains("not paired"));
     let r = desktop.call(Call::RemoveDevice { device_id: "d1".into() }).await;
     assert_eq!(error_code(&r), Some(ErrorCode::NotFound));
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn re_pairing_a_node_closes_the_replaced_devices_sessions() {
+    let (host, port) = start().await;
+    let ctx = host.host().ctx().clone();
+    let mut ws = dial(port, "100.64.0.7", "s3cret").await;
+    let who = WhoIs {
+        login: MAC.into(),
+        stable_id: "nPHONE".into(),
+        tagged: false,
+        shared_in: false,
+        node_name: "node-nPHONE".into(),
+    };
+    let (admitted, _secret) = jait_host::auth::approve(&ctx, &who).unwrap();
+    assert_ne!(admitted.device_id.as_deref(), Some("d1"), "a new device row");
+    assert!(closed(&mut ws).await, "the replaced device's socket is closed");
     host.shutdown().await;
 }
 

@@ -34,6 +34,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::backlog::{self, Charge, Backlog};
 use crate::host::Ctx;
+use crate::locked;
 use crate::ring::Ring;
 use crate::session::{Session, Sink};
 use crate::store::terminals;
@@ -587,7 +588,7 @@ impl Ctx {
         if !self.live.is_open(terminal_id) {
             return false;
         }
-        let effect = self.input.lock().unwrap().take(terminal_id, &who(session));
+        let effect = locked(&self.input).take(terminal_id, &who(session));
         self.apply_input(terminal_id, effect);
         true
     }
@@ -595,7 +596,7 @@ impl Ctx {
     /// Record the size `session` shows the Terminal at; resizes the PTY only
     /// when `session` is the holder.
     pub fn report_size(&self, terminal_id: &str, session: &Session, size: Size) {
-        let effect = self.input.lock().unwrap().report(terminal_id, &who(session), size);
+        let effect = locked(&self.input).report(terminal_id, &who(session), size);
         self.apply_input(terminal_id, effect);
     }
 
@@ -609,7 +610,7 @@ impl Ctx {
         }
         let open = self.live.is_open(terminal_id);
         let (focused, watched_now, left_watched) = {
-            let mut h = self.input.lock().unwrap();
+            let mut h = locked(&self.input);
             let f = h.focus(terminal_id, &who(session), open);
             let left = f.left.clone().map(|l| (h.is_focused(&l), l));
             let now = h.is_focused(terminal_id);
@@ -629,7 +630,7 @@ impl Ctx {
     /// the Terminal is no longer watched by it. Holder and sizes stay.
     pub fn blur(&self, session: &Session) {
         let unfocused = {
-            let mut h = self.input.lock().unwrap();
+            let mut h = locked(&self.input);
             h.release_focus(session.id).map(|t| (h.is_focused(&t), t))
         };
         if let Some((still, t)) = unfocused {
@@ -641,7 +642,7 @@ impl Ctx {
     /// become unheld.
     pub fn release_input(&self, session_id: u64) {
         let (freed, unfocused) = {
-            let mut h = self.input.lock().unwrap();
+            let mut h = locked(&self.input);
             let freed = h.release_session(session_id);
             let unfocused = h.release_focus(session_id).map(|t| (h.is_focused(&t), t));
             (freed, unfocused)
@@ -708,7 +709,7 @@ impl Ctx {
         let _ = tokio::task::spawn_blocking(move || run.engine.shutdown()).await;
         let _ = self.terminals_stopped(&[id]);
         self.status.forget(id);
-        self.input.lock().unwrap().forget_terminal(id);
+        locked(&self.input).forget_terminal(id);
         self.roster.update(id, |e| {
             e.state = TerminalState::Stopped;
             e.busy = false;
