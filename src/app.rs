@@ -4976,8 +4976,10 @@ impl App {
             // The attempt number is the identity: Retry changes it, iced drops
             // the dead task and starts a new one.
             subs.push(
-                Subscription::run_with(self.host.attempt(), |_| crate::host_client::stream())
-                    .map(Message::HostClient),
+                Subscription::run_with((self.host.attempt(), self.config.terminal_background), |(_, a)| {
+                    crate::host_client::stream(crate::host_client::login_item::Answer::from_config(*a))
+                })
+                .map(Message::HostClient),
             );
         }
         // A form chip holds the keyboard until the mouse is used.
@@ -8936,6 +8938,8 @@ impl App {
                 }
                 // Lets a pending system terminate go ahead (a no-op for the close button).
                 crate::quit::reply_to_terminate(true);
+                // A Host this app started ("Not now", dev switch) ends with it.
+                crate::host_client::stop_owned();
                 return iced::exit();
             }
             Message::InstallTerminateHook => {

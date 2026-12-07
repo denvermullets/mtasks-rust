@@ -1,6 +1,15 @@
 //! Finding and starting the dev Host child.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+/// Pid of the Host this process started (0 = none). Only a Host the app owns
+/// is stopped on a Clean quit; one found already running is never touched.
+static OWNED: AtomicU32 = AtomicU32::new(0);
+
+/// How long a Clean quit waits for the child to stop its Terminals and exit.
+const STOP_WAIT: Duration = Duration::from_secs(3);
 
 /// The Host binary sits next to the app binary in the build output
 /// (`target/debug/JAIT` and `target/debug/jait-host`).
@@ -20,11 +29,41 @@ pub fn start() -> Result<tokio::process::Child, String> {
             bin.display()
         ));
     }
-    tokio::process::Command::new(&bin)
+    let child = tokio::process::Command::new(&bin)
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|e| format!("cannot start {}: {e}", bin.display()))
+        .map_err(|e| format!("cannot start {}: {e}", bin.display()))?;
+    OWNED.store(child.id().unwrap_or(0), Ordering::SeqCst);
+    Ok(child)
+}
+
+/// Stop the Host this app started, if any: SIGINT makes it close its Terminals
+/// and exit cleanly (its Ctrl-C path); SIGKILL if it hasn't gone in `STOP_WAIT`.
+/// Blocking, called once on a Clean quit.
+pub fn stop_owned() {
+    let pid = OWNED.swap(0, Ordering::SeqCst) as libc::pid_t;
+    if pid <= 0 {
+        return;
+    }
+    // SAFETY: plain signal and wait calls on a pid this process spawned.
+    unsafe {
+        libc::kill(pid, libc::SIGINT);
+        let deadline = Instant::now() + STOP_WAIT;
+        loop {
+            let mut status = 0;
+            // Reaped here, or already reaped by tokio (ECHILD): either way gone.
+            if libc::waitpid(pid, &mut status, libc::WNOHANG) != 0 {
+                return;
+            }
+            if Instant::now() >= deadline {
+                libc::kill(pid, libc::SIGKILL);
+                libc::waitpid(pid, &mut status, 0);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 #[cfg(test)]
