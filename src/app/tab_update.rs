@@ -403,13 +403,10 @@ impl App {
 
     /// JRST-828: tell the Host the open Tabs (id, name, team, project) when
     /// they differ from what it was last told, and once on connect. Builds
-    /// nothing while the link is down or the Host is off.
+    /// nothing while the link is down.
     pub(super) fn send_host_tabs(&mut self) {
         use crate::host_client::tabs;
         use jait_proto::control::Call;
-        if !self.host.is_enabled() {
-            return;
-        }
         let up = self.host.is_up();
         let mut sync = std::mem::take(&mut self.host_tabs);
         let list = || {
@@ -891,10 +888,7 @@ impl App {
         self.project_map = None;
         self.view = view;
         // A Tab never shown has the default hidden panel.
-        let may_drop = crate::terminal::panel::may_drop_unknown(
-            self.host.is_enabled(),
-            self.host.roster().is_loaded(),
-        );
+        let may_drop = crate::terminal::panel::may_drop_unknown(self.host.roster().is_loaded());
         self.terminals.restore_panel_when(&panel.unwrap_or_default(), may_drop);
         let archived = self.claude_sync();
         self.reload_data();

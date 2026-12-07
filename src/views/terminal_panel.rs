@@ -1016,7 +1016,7 @@ fn held_badge<'a>(label: String) -> Element<'a, Message> {
 /// "Shell exited" over the bottom of the last screen, with Restart and Close.
 fn exited_bar<'a>(id: TerminalId, kind: PaneNotice) -> Element<'a, Message> {
     let (message, restart) = match kind {
-        PaneNotice::Exited => ("Shell exited", true),
+        PaneNotice::Exited => (crate::host_client::ended::EXITED_MESSAGE, true),
         PaneNotice::HostCrashed => (crate::host_client::ended::MESSAGE, true),
     };
     let mut actions = row![text(message).size(12).color(t::text_primary())]

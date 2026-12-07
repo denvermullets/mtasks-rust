@@ -31,6 +31,8 @@ pub struct Stored {
 /// A change to the strip, as `Roster` reports it and `apply` stores it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
+    /// Only tests add records now: the Host owns them (ADR 0007).
+    #[cfg(test)]
     Added(Stored),
     Renamed { key: String, name: String },
     Removed { key: String },
@@ -51,6 +53,7 @@ pub fn apply(conn: &Connection, changes: &[Change]) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     for change in changes {
         match change {
+            #[cfg(test)]
             Change::Added(s) => {
                 tx.execute(
                     "INSERT OR IGNORE INTO terminal_records (id, team_id, name, cwd, position, project_id, tab_id)

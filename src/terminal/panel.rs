@@ -125,11 +125,10 @@ impl PaneTree {
 }
 
 /// Whether Panes whose Terminal id is unknown may be dropped from a restored
-/// layout. With the Host on, only once it has sent a roster: while connecting
-/// or down, "unknown" just means "not heard yet" (JRST-819). With it off, as
-/// ever.
-pub fn may_drop_unknown(host_enabled: bool, roster_loaded: bool) -> bool {
-    !host_enabled || roster_loaded
+/// layout: only once the Host has sent a roster. While connecting or down,
+/// "unknown" just means "not heard yet" (JRST-819).
+pub fn may_drop_unknown(roster_loaded: bool) -> bool {
+    roster_loaded
 }
 
 impl PanelState {
@@ -369,6 +368,7 @@ impl PanelState {
     }
 
     /// Whether every pane holds something (a new Terminal would displace one).
+    #[cfg(test)]
     pub fn is_full(&self) -> bool {
         self.tree.contents().iter().all(|c| !c.is_empty())
     }
@@ -554,6 +554,7 @@ pub fn too_small(cols: u16, rows: u16) -> bool {
 }
 
 /// The size a new shell starts at: the pane's, or the smallest usable one.
+#[cfg(test)]
 pub fn spawn_grid((cols, rows): (u16, u16)) -> (u16, u16) {
     (cols.max(MIN_COLS), rows.max(MIN_ROWS))
 }
@@ -892,10 +893,8 @@ mod tests {
 
     #[test]
     fn unknown_panes_drop_only_with_the_host_off_or_answered() {
-        assert!(may_drop_unknown(false, false));
-        assert!(may_drop_unknown(false, true));
-        assert!(!may_drop_unknown(true, false));
-        assert!(may_drop_unknown(true, true));
+        assert!(!may_drop_unknown(false));
+        assert!(may_drop_unknown(true));
     }
 
     fn key_of(id: TerminalId) -> Option<String> {

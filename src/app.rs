@@ -4693,7 +4693,7 @@ impl App {
             sync_paused_auth: false,
             updater,
             claude_watcher: None,
-            host: crate::host_client::HostState::new(true),
+            host: crate::host_client::HostState::new(),
             host_tabs: Default::default(),
             host_theme: Default::default(),
             host_resumes: Default::default(),
@@ -9316,7 +9316,7 @@ impl App {
                 } else if connected {
                     self.terminals.host_link_up();
                 }
-                if self.host.is_enabled() && self.host.roster().is_loaded() {
+                if self.host.roster().is_loaded() {
                     self.terminals.release_held_panel();
                 }
                 let answers = self.host.take_answers();

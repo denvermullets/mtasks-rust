@@ -6,7 +6,9 @@
 //! nothing of the database.
 use std::path::{Path, PathBuf};
 
-use super::{Scope, TerminalId};
+#[cfg(test)]
+use super::Scope;
+use super::TerminalId;
 use crate::db::terminal_records::{Change, Stored};
 use crate::tabs::TabId;
 
@@ -58,11 +60,13 @@ pub fn default_name(label: Option<&str>, taken: &[&str]) -> String {
 
 impl Roster {
     /// Add a Terminal to the Tab of `scope`; returns the default name it got.
+#[cfg(test)]
     pub fn add(&mut self, id: TerminalId, scope: &Scope, cwd: Option<PathBuf>) -> String {
         self.add_labeled(id, scope, cwd, None)
     }
 
     /// `add`, naming the Terminal after `label` (the team's identifier) when given.
+#[cfg(test)]
     pub fn add_labeled(
         &mut self,
         id: TerminalId,
@@ -136,6 +140,7 @@ impl Roster {
 
     /// The record with this id if it has no shell yet (restored and never
     /// shown): the one a pane starting it needs.
+#[cfg(test)]
     pub fn unstarted(&self, id: TerminalId) -> Option<&Record> {
         self.get(id).filter(|r| !r.shell)
     }
@@ -159,6 +164,7 @@ impl Roster {
     }
 
     /// Delete every record of a Tab for good.
+#[cfg(test)]
     pub fn forget_tab(&mut self, tab: TabId) {
         for id in self.ids_of_tab(tab) {
             self.remove(id);
@@ -264,6 +270,7 @@ impl Roster {
     /// JRST-827: put `id` at `index` among its Tab's records (clamped).
     /// Returns whether the order changed. Reports nothing: with the Host up
     /// the Host stores the order.
+#[cfg(test)]
     pub fn move_to_index(&mut self, id: TerminalId, index: usize) -> bool {
         let Some(tab) = self.get(id).map(|r| r.tab) else { return false };
         let mut keys: Vec<String> = self.of_tab(tab).map(|r| r.key.clone()).collect();
@@ -302,6 +309,7 @@ impl Roster {
     }
 
     /// A restarted shell has a new id but keeps its name, place and directory.
+#[cfg(test)]
     pub fn replace_id(&mut self, old: TerminalId, new: TerminalId) {
         if let Some(r) = self.records.iter_mut().find(|r| r.id == old) {
             r.id = new;

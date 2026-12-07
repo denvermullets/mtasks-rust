@@ -94,11 +94,8 @@ impl App {
 
     /// Everything the Host side of Terminals does after a Host event or a
     /// strip change: answers to tracked calls, the strip's calls, and the
-    /// roster reconcile. Does nothing while the Host is off.
+    /// roster reconcile.
     pub(super) fn host_terminals_step(&mut self, answers: &[Answer]) {
-        if !self.host.is_enabled() {
-            return;
-        }
         for answer in answers {
             match answer.pending {
                 Pending::Create => self.host_created(answer),
@@ -236,9 +233,6 @@ impl App {
     /// one is focused, only what changed since the last message. Nothing
     /// while the link is down (the next connect starts from scratch).
     pub(super) fn send_host_report(&mut self) {
-        if !self.host.is_enabled() {
-            return;
-        }
         if !self.host.is_up() {
             self.host_report.reset();
             return;
@@ -257,9 +251,6 @@ impl App {
     /// connection, then when the theme changes), so programs in Host
     /// Terminals see its light or dark.
     pub(super) fn send_host_theme(&mut self) {
-        if !self.host.is_enabled() {
-            return;
-        }
         let up = self.host.is_up();
         let key = crate::theme::tok().key;
         if let Some(call) = self.host_theme.next(up, key, crate::terminal::active_term_theme) {
@@ -306,6 +297,7 @@ impl App {
                 HostOp::MoveToTab { key, tab } => {
                     (key.clone(), terminals::arrange_call(&key, Arrange::MoveToTab(tab)), true)
                 }
+                #[cfg(test)]
                 HostOp::Reorder { key, index } => {
                     (key.clone(), terminals::arrange_call(&key, Arrange::Reorder(index)), true)
                 }

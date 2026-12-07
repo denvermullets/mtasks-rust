@@ -41,11 +41,6 @@ impl ClaudePanel {
         self.open = false;
     }
 
-    /// Open it, or close it when it is open.
-    pub fn toggle(&mut self) {
-        self.open = !self.open;
-    }
-
     /// Show `session_id`, pinned, and open the panel.
     pub fn open_pinned(&mut self, session_id: &str) {
         self.mode = ClaudeMode::Pinned(session_id.to_string());
@@ -53,6 +48,7 @@ impl ClaudePanel {
     }
 
     /// Follow the Tab's focused session again, and open the panel.
+    #[cfg(test)]
     pub fn open_following(&mut self) {
         self.mode = ClaudeMode::Following;
         self.open = true;

@@ -1,9 +1,6 @@
 //! Terminals in the app: the Host owns every shell (ADR 0007); the app keeps a
 //! mirror per Terminal, draws it, and sends input as Host calls. The engine
 //! lives in `crates/jait-term` and only the Host runs it.
-// Leftovers from the local-shell path (pane_tree::from_json, Roster::add, drag-hold, ...) are
-// only used by tests now; S8 deletes or test-gates them and drops this allow.
-#![allow(dead_code)]
 pub mod age;
 mod chip_drag;
 pub mod claude_panel;

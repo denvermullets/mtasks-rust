@@ -16,8 +16,6 @@ use super::{Event, Handle};
 /// Where the connection stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Link {
-    /// Dev switch off: the app does not use a Host at all.
-    Off,
     /// Starting or connecting; no answer yet.
     Connecting,
     Up,
@@ -112,10 +110,9 @@ pub struct Banner {
 // The reads below are the API later Host tickets (818-833) build on.
 #[allow(dead_code)]
 impl HostState {
-    /// `enabled` is `host_client::enabled()`.
-    pub fn new(enabled: bool) -> HostState {
+    pub fn new() -> HostState {
         HostState {
-            link: if enabled { Link::Connecting } else { Link::Off },
+            link: Link::Connecting,
             roster: HostRoster::default(),
             handle: None,
             attempt: 0,
@@ -135,10 +132,6 @@ impl HostState {
 
     pub fn link(&self) -> &Link {
         &self.link
-    }
-
-    pub fn is_enabled(&self) -> bool {
-        self.link != Link::Off
     }
 
     pub fn is_up(&self) -> bool {
@@ -453,7 +446,7 @@ mod tests {
 
     fn connected() -> (HostState, mpsc::UnboundedReceiver<Request>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let mut s = HostState::new(true);
+        let mut s = HostState::new();
         assert!(s.on_event(Event::Connected(Handle::new(tx))));
         (s, rx)
     }
@@ -499,13 +492,6 @@ mod tests {
     }
 
     #[test]
-    fn off_stays_off_and_cannot_retry() {
-        let mut s = HostState::new(false);
-        assert_eq!(*s.link(), Link::Off);
-        assert!(!s.retry());
-    }
-
-    #[test]
     fn connect_then_full_then_delta() {
         let (mut s, _rx) = connected();
         assert!(s.is_up());
@@ -518,7 +504,7 @@ mod tests {
 
     #[test]
     fn failure_goes_down_and_retry_starts_a_new_attempt() {
-        let mut s = HostState::new(true);
+        let mut s = HostState::new();
         assert!(s.on_event(Event::Failed("no socket".into())));
         assert_eq!(s.down_reason(), Some("no socket"));
         assert!(s.handle().is_none());
@@ -622,13 +608,13 @@ mod tests {
     #[test]
     fn three_crashes_in_five_minutes_stop_reconnecting_until_retry() {
         let t0 = Instant::now();
-        let mut s = HostState::new(true);
+        let mut s = HostState::new();
         assert!(crash(&mut s, t0));
         assert!(s.may_reconnect());
         s.retry();
         // retry clears the count by design, so model auto-reconnects
         // (which do not clear it) by connecting directly.
-        let mut s = HostState::new(true);
+        let mut s = HostState::new();
         crash(&mut s, t0);
         crash(&mut s, after(t0, 60));
         assert!(!s.keeps_failing(), "two crashes do not trigger it");
@@ -649,7 +635,7 @@ mod tests {
     #[test]
     fn crashes_spread_over_more_than_five_minutes_do_not_trigger() {
         let t0 = Instant::now();
-        let mut s = HostState::new(true);
+        let mut s = HostState::new();
         for i in 0..4u64 {
             crash(&mut s, after(t0, i * 200));
             assert!(!s.keeps_failing());
@@ -659,7 +645,7 @@ mod tests {
     #[test]
     fn reconnect_keeps_the_count_and_stops_once_failing() {
         let t0 = Instant::now();
-        let mut s = HostState::new(true);
+        let mut s = HostState::new();
         for i in 0..2u64 {
             crash(&mut s, after(t0, i));
             assert!(s.reconnect());
@@ -673,7 +659,7 @@ mod tests {
 
     #[test]
     fn a_refused_major_shows_outdated_not_down() {
-        let mut s = HostState::new(true);
+        let mut s = HostState::new();
         let host = ProtocolVersion { major: ProtocolVersion::CURRENT.major + 2, minor: 0 };
         assert!(s.on_event(Event::Refused { host, reason: "no".into() }));
         assert_eq!(s.down_reason(), None);
@@ -686,7 +672,7 @@ mod tests {
 
     #[test]
     fn an_older_host_can_be_restarted() {
-        let mut s = HostState::new(true);
+        let mut s = HostState::new();
         let host = ProtocolVersion { major: ProtocolVersion::CURRENT.major.saturating_sub(1), minor: 0 };
         if host.major < ProtocolVersion::CURRENT.major {
             s.on_event(Event::Refused { host, reason: "no".into() });
@@ -696,7 +682,7 @@ mod tests {
 
     #[test]
     fn a_refusal_inside_the_window_is_just_down() {
-        let mut s = HostState::new(true);
+        let mut s = HostState::new();
         s.on_event(Event::Refused { host: ProtocolVersion::CURRENT, reason: "odd".into() });
         assert!(s.outdated().is_none());
         assert!(s.down_reason().is_some());
@@ -705,7 +691,7 @@ mod tests {
     #[test]
     fn failing_to_connect_is_not_a_crash() {
         let t0 = Instant::now();
-        let mut s = HostState::new(true);
+        let mut s = HostState::new();
         for _ in 0..4 {
             s.on_event_at(Event::Failed("no socket".into()), t0);
             assert!(!s.keeps_failing());

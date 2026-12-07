@@ -53,6 +53,7 @@ pub enum HostOp {
     /// JRST-827: the Terminal went to another Tab (the Tab's id, as the Host knows it).
     MoveToTab { key: String, tab: String },
     /// JRST-827: the Terminal took this place within its Tab.
+    #[cfg(test)]
     Reorder { key: String, index: u32 },
     /// JRST-829: a folder's team/project mapping moved Terminals started on
     /// (`team`, `project`) from `old` to `new` (the same decision the local
@@ -331,12 +332,12 @@ pub struct TerminalState {
     /// are never started locally, their mirror draws them.
     hosted: std::collections::HashSet<String>,
     /// JRST-830: the Host roster's facts for hosted Terminals, by Host id.
-    /// `None` while the Host is off or down. Set only when the roster changed.
+    /// `None` while the Host is down. Set only when the roster changed.
     host_facts: Option<std::collections::HashMap<String, crate::terminal_list::HostFact>>,
     /// JRST-832: the git bars the Host sent, by Host id. Host Terminals run no git here.
     host_git: HashMap<String, Arc<jait_proto::control::GitBar>>,
     /// JRST-825: badge text ("On iPhone") by Host id for Terminals another
-    /// device holds input of. Empty while the Host is off or down.
+    /// device holds input of. Empty while the Host is down.
     held_away: std::collections::HashMap<String, String>,
     /// JRST-845: Host Terminals a Host crash ended, waiting for Restart (not
     /// attached, so the Host does not start them silently).
@@ -539,6 +540,7 @@ impl TerminalState {
     }
 
     /// The panel is being moved by its grip (the press has travelled far enough).
+    #[cfg(test)]
     pub fn is_moving_panel(&self) -> bool {
         self.grip.as_ref().is_some_and(|g| g.moving)
     }
@@ -1190,18 +1192,6 @@ impl TerminalState {
             // A position seen before focus began may be stale by the time of a press.
             self.pointer = None;
         }
-    }
-
-    /// A drag started (chip or panel grip): hold every Terminal's grid resize
-    /// until `end_drag`. `sync` keeps running; its resizes are held.
-    pub fn begin_drag(&mut self) {
-        self.dragging = true;
-    }
-
-    /// The drag ended, dropped or cancelled: each Terminal whose size ended
-    /// different gets one resize. Harmless when no drag is on.
-    pub fn end_drag(&mut self) {
-        self.dragging = false;
     }
 
     /// Whether a drag is holding resizes back.
@@ -2468,6 +2458,7 @@ impl TerminalState {
 
     /// JRST-827: move `id` to place `index` within its Tab (clamped). The
     /// Host hears of it through `take_outgoing`.
+    #[cfg(test)]
     pub fn reorder(&mut self, id: TerminalId, index: usize) -> bool {
         if !self.roster.move_to_index(id, index) {
             return false;
@@ -2479,6 +2470,7 @@ impl TerminalState {
         true
     }
 
+    #[cfg(test)]
     fn tab_index_of(&self, id: TerminalId) -> Option<usize> {
         let tab = self.roster.get(id)?.tab;
         self.roster.of_tab(tab).position(|r| r.id == id)

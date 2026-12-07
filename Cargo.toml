@@ -21,6 +21,7 @@ libc = "0.2"
 name = "mtasks-rusty"
 version = "0.24.0"
 edition = "2021"
+default-run = "JAIT"
 
 # The executable is named after the app: macOS uses it for the process name and
 # the "About/Hide/Quit" items in the app menu.

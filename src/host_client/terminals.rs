@@ -149,6 +149,7 @@ fn arrangement(plan: &mut Plan, local: &[LocalRecord], host: &[RosterEntry]) {
 pub fn arrange_call(key: &str, change: Arrange) -> Call {
     match change {
         Arrange::MoveToTab(tab) => Call::MoveToTab { terminal_id: key.to_string(), tab_id: tab },
+        #[cfg(test)]
         Arrange::Reorder(index) => Call::Reorder { terminal_id: key.to_string(), index },
     }
 }
@@ -202,6 +203,7 @@ pub fn stop_call(key: &str) -> Call {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Arrange {
     MoveToTab(String),
+    #[cfg(test)]
     Reorder(u32),
 }
 

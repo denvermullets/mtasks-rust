@@ -19,7 +19,9 @@ use super::TerminalId;
 /// Most Panes one tree may hold, empty ones included.
 pub const MAX_PANES: usize = 4;
 /// A split has between these many children.
+#[cfg(test)]
 pub const MIN_CHILDREN: usize = 2;
+#[cfg(test)]
 pub const MAX_CHILDREN: usize = 4;
 
 /// Direction a split lays its children out, relative to the Dock (ADR 0005):
@@ -81,6 +83,7 @@ pub struct PaneTree {
 
 /// Why a tree could not be read from JSON.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(test)]
 pub enum PaneTreeError {
     /// Not JSON, or not the agreed shape.
     Malformed(String),
@@ -90,6 +93,7 @@ pub enum PaneTreeError {
     TooManyPanes(usize),
 }
 
+#[cfg(test)]
 impl std::fmt::Display for PaneTreeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -100,6 +104,7 @@ impl std::fmt::Display for PaneTreeError {
     }
 }
 
+#[cfg(test)]
 impl std::error::Error for PaneTreeError {}
 
 impl PaneNode {
@@ -407,6 +412,7 @@ impl PaneTree {
     /// key becomes an empty Pane. Rejects bad JSON, splits with fewer than 2 or
     /// more than 4 children, and trees over `MAX_PANES` Panes. Weights are kept
     /// as stored (repairing them is `normalize`'s job).
+    #[cfg(test)]
     pub fn from_json(
         s: &str,
         id_of: impl Fn(&str) -> Option<TerminalId>,
@@ -435,6 +441,7 @@ fn node_to_json(n: &PaneNode, key_of: &impl Fn(TerminalId) -> Option<String>) ->
     }
 }
 
+#[cfg(test)]
 fn node_from_json(
     j: NodeJson,
     id_of: &impl Fn(&str) -> Option<TerminalId>,
@@ -1113,13 +1120,6 @@ impl PaneTree {
                 Ok(CentreDrop::Replaced { displaced: there.terminal() })
             }
         }
-    }
-}
-
-impl PaneTree {
-    /// Replace the content of the Pane at tree-order `at`. A no-op past the end.
-    pub fn set_pane(&mut self, at: usize, content: PaneContent) {
-        set_nth_pane(&mut self.root, at, content);
     }
 }
 
