@@ -137,6 +137,18 @@ _Avoid_: Console, shell, agent session
 The Mac whose Terminals run on it. Once the user allows it, its Terminals keep running in the background while the desktop app is closed; otherwise they stop when the app quits. Other devices reach its Terminals only by connecting to it directly, never through the server.
 _Avoid_: Server (that's the JAIT Rails app), daemon, machine
 
+**Paired device**:
+A device, such as a phone, that the Host's owner approved to reach that Host's Terminals directly. It stays paired until it is removed on the Mac or unpaired on the device itself; pairing it again replaces the old pairing. The desktop app on the same Mac is never a Paired device: it doesn't need to pair.
+_Avoid_: Client (that includes the desktop app), linked device, trusted device
+
+**Pairing**:
+Approving a device on the Mac so it becomes a Paired device. It is started only from the desktop app, and only devices signed in to the owner's own tailnet account can pair.
+_Avoid_: Linking, login, sign-in (signing in to the server is separate)
+
+**Input holder**:
+The one device whose typing goes to a Terminal and whose size it's drawn at. Typing, pasting or clicking into a Terminal makes that device its Input holder. When the Input holder stops showing it, the next device to look at it takes over without typing. Other devices showing it see who holds it, such as "On iPhone".
+_Avoid_: Owner, controller, active device
+
 **Open**:
 The state of a Terminal whose shell is still alive, even if it's sitting at a prompt. A tab counts its open Terminals.
 _Avoid_: Running, active
