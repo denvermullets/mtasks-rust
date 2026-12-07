@@ -14,6 +14,7 @@ pub mod auth;
 pub mod calls;
 pub mod git_watch;
 pub mod host;
+pub mod input;
 pub mod live;
 pub mod ring;
 pub mod pairing;
