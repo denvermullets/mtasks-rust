@@ -24,6 +24,8 @@ pub struct Ctx {
     /// Host-wide events: anything sent here reaches every connected client
     /// (roster deltas, notifications). Per-client frames go through `Session`.
     pub events: broadcast::Sender<Event>,
+    /// The live pairing token (in memory only; JRST-852).
+    pub pairing: crate::pairing::Pairing,
 }
 
 impl Ctx {
@@ -65,7 +67,7 @@ impl Host {
         let listener = Listener::bind(data_dir.path()).map_err(StartError::Bind)?;
         let socket_path = listener.path().to_path_buf();
         let (events, _) = broadcast::channel(256);
-        let ctx = Arc::new(Ctx { data_dir, db: Mutex::new(conn), events });
+        let ctx = Arc::new(Ctx { data_dir, db: Mutex::new(conn), events, pairing: Default::default() });
         let (stop, stop_rx) = watch::channel(false);
         let task = tokio::spawn(accept_loop(listener, ctx.clone(), stop_rx));
         Ok(Host { ctx, socket_path, stop, task: Some(task) })

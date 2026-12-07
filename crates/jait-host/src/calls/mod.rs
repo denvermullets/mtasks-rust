@@ -11,12 +11,15 @@
 
 use jait_proto::control::{Call, ErrorCode, Request, Response};
 
+mod begin_pairing;
+
 use crate::host::Ctx;
 use crate::session::Session;
 
 /// Answer one request. Every request gets exactly one response with its id.
-pub async fn dispatch(_ctx: &Ctx, _session: &Session, req: Request) -> Response {
+pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
     match req.call {
+        Call::BeginPairing => begin_pairing::handle(ctx, session, req.id).await,
         // JRST-790 replaces this with the roster.
         Call::List => Response::err(req.id, ErrorCode::Internal, "not implemented"),
         // `Unknown` never reaches dispatch (decode ignores it).
