@@ -1489,6 +1489,8 @@ pub struct App {
     claude_transcripts: crate::claude::held::Transcripts,
     /// The Terminal state last sent to the watcher; sent again only on change.
     claude_sent_terminals: Vec<crate::claude::watcher::TerminalFg>,
+    /// JRST-833: foreground pids of Host Terminals, asked of the Host.
+    host_foreground: crate::host_client::foreground::Foreground,
     /// The screen state last sent to the watcher.
     claude_sent_screen: Option<(Vec<String>, bool)>,
     /// The drilled-in Subagents last sent as `SetSubagentsOnScreen`.
@@ -4690,6 +4692,7 @@ impl App {
             claude_panel_ui: Default::default(),
             claude_transcripts: Default::default(),
             claude_sent_terminals: Vec::new(),
+            host_foreground: Default::default(),
             claude_sent_screen: None,
             claude_sent_subs: Vec::new(),
             claude_usage_wake_gen: 0,
@@ -4798,7 +4801,11 @@ impl App {
         if crate::updater::swap::ignores_quit(self.restart_exiting) {
             return Task::none();
         }
-        match self.terminals.quit_plan(confirmed) {
+        let host_busy = self.host.is_up() && self.host.roster().entries().iter().any(|e| e.busy);
+        let fate = crate::host_client::quit::fate_now(crate::host_client::login_item::Answer::from_config(
+            self.config.terminal_background,
+        ));
+        match self.terminals.quit_plan(host_busy, fate, confirmed) {
             QuitPlan::Ignore => Task::none(),
             QuitPlan::Ask => {
                 self.modal = Modal::QuitConfirm;
@@ -9144,7 +9151,16 @@ impl App {
                 if connected {
                     self.host_resumes.clear();
                 }
-                let changed = self.host.on_event(event);
+                if connected || lost {
+                    self.host_foreground.reset();
+                }
+                let was_up = self.host.is_up();
+                let mut changed = self.host.on_event(event);
+                // A connection that dropped after being up is a crash (JRST-846):
+                // reconnect once, unless it was the third in five minutes.
+                if lost && was_up && self.host.reconnect() {
+                    changed = true;
+                }
                 if changed || reconnect {
                     // Only a roster/link change recomputes the list's Host facts.
                     let facts = (self.host.is_up() && self.host.roster().is_loaded())
@@ -9152,6 +9168,12 @@ impl App {
                     self.terminals.set_host_facts(facts);
                     // The Host's git bars come with the same events (JRST-832).
                     self.terminals.set_host_bars(self.host.git().all().clone());
+                    let held = if self.host.is_up() {
+                        crate::host_client::holder::badges(self.host.roster().entries())
+                    } else {
+                        Default::default()
+                    };
+                    self.terminals.set_held_away(held);
                 }
                 if lost {
                     self.host_resumes.clear();
@@ -9175,6 +9197,12 @@ impl App {
                     self.terminals.host_notify(&b.terminal_id, b.title, b.body);
                 }
                 self.post_terminal_alerts();
+                // The watcher hears of a roster change or a new pid; a no-op
+                // when neither moved the list it was last sent.
+                let pids_changed = self.host_foreground_step(&answers);
+                if changed || reconnect || pids_changed {
+                    return self.claude_sync();
+                }
             }
             Message::HostRetry => {
                 self.host.retry();
@@ -10313,10 +10341,15 @@ impl App {
         // Terminal state and its Pane layouts are left exactly as they are.
         let mut terminal_panel = match self.host.link() {
             crate::host_client::Link::Down { why } => {
-                self.terminals.host_down_view(panel_scope.as_ref(), why, false)
+                let title = if self.host.keeps_failing() {
+                    crate::host_client::crash_loop::MESSAGE
+                } else {
+                    "Terminal Host not reachable"
+                };
+                self.terminals.host_down_view(panel_scope.as_ref(), title, why, false)
             }
             crate::host_client::Link::Connecting => {
-                self.terminals.host_down_view(panel_scope.as_ref(), "Connecting to the Host.", true)
+                self.terminals.host_down_view(panel_scope.as_ref(), "Terminal Host not reachable", "Connecting to the Host.", true)
             }
             _ => self.terminals.panel_view(panel_scope.as_ref(), &self.tab_titles(), claude_feed),
         };

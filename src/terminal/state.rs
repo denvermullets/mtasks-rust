@@ -59,6 +59,10 @@ pub enum HostOp {
     MoveToTab { key: String, tab: String },
     /// JRST-827: the Terminal took this place within its Tab.
     Reorder { key: String, index: u32 },
+    /// JRST-829: a folder's team/project mapping moved Terminals started on
+    /// (`team`, `project`) from `old` to `new` (the same decision the local
+    /// roster's `retarget` takes).
+    Retarget { team: String, project: Option<String>, old: Option<String>, new: Option<String> },
 }
 
 #[derive(Debug, Clone)]
@@ -381,6 +385,9 @@ pub struct TerminalState {
     host_facts: Option<std::collections::HashMap<String, crate::terminal_list::HostFact>>,
     /// JRST-832: the git bars the Host sent, by Host id. Host Terminals run no git here.
     host_git: HashMap<String, Arc<jait_proto::control::GitBar>>,
+    /// JRST-825: badge text ("On iPhone") by Host id for Terminals another
+    /// device holds input of. Empty while the Host is off or down.
+    held_away: std::collections::HashMap<String, String>,
     /// JRST-826: Terminals asked of the Host, to show in a Pane once its
     /// roster delta puts them in the strip: (key, scope, pane).
     expected: Vec<(String, Scope, usize)>,
@@ -488,6 +495,7 @@ impl TerminalState {
             hosted: Default::default(),
             host_facts: None,
             host_git: HashMap::new(),
+            held_away: Default::default(),
             expected: Vec::new(),
             outgoing: Vec::new(),
             host_input: Vec::new(),
@@ -1467,7 +1475,12 @@ impl TerminalState {
     /// its Tab's most recently focused (for the Claude watcher, ADR 0004).
     /// `active` is the Tab whose panel is live; the others' focus comes from
     /// what was remembered while they were active, else their parked panel.
-    pub fn claude_terminals(&mut self, active: Option<TabId>, parked: &crate::tab_state::Parked) -> Vec<TerminalFg> {
+    pub fn claude_terminals(
+        &mut self,
+        active: Option<TabId>,
+        parked: &crate::tab_state::Parked,
+        host_pids: &std::collections::HashMap<String, i32>,
+    ) -> Vec<TerminalFg> {
         if let Some((tab, id)) = active.zip(self.panel.focused_terminal()) {
             self.claude_focus.insert(tab, id);
         }
@@ -1486,11 +1499,12 @@ impl TerminalState {
         self.roster
             .records()
             .iter()
-            .filter(|r| r.shell)
+            .filter(|r| r.shell || host_pids.contains_key(&r.key))
             .map(|r| TerminalFg {
                 tab: r.tab.uuid(),
                 terminal: r.id.0,
-                foreground_pid: self.terminals.foreground_pgid(r.id),
+                // A local engine first; a Host Terminal's pid comes from the Host.
+                foreground_pid: self.terminals.foreground_pgid(r.id).or_else(|| host_pids.get(&r.key).copied()),
                 focused_in_tab: self.claude_focus.get(&r.tab) == Some(&r.id),
             })
             .collect()
@@ -1510,12 +1524,12 @@ impl TerminalState {
 
     /// The Host-down panel in place of `panel_view`, same visibility and size;
     /// nothing in the panel state changes. `connecting` greys out Retry.
-    pub fn host_down_view(&self, scope: Option<&Scope>, why: &str, connecting: bool) -> Option<Element<'_, Message>> {
+    pub fn host_down_view(&self, scope: Option<&Scope>, title: &str, why: &str, connecting: bool) -> Option<Element<'_, Message>> {
         scope?;
         if !self.panel.visible {
             return None;
         }
-        Some(terminal_panel::host_down(self.dock, self.height(), self.panel_width(), why, connecting))
+        Some(terminal_panel::host_down(self.dock, self.height(), self.panel_width(), title, why, connecting))
     }
 
     /// The panel for the current strip, if it is showing.
@@ -1555,6 +1569,7 @@ impl TerminalState {
                         let exited = self.roster.get(id).is_some_and(|r| r.shell) && self.terminals.is_exited(id);
                         panel::pane_notice(exited, dead).map(|n| (id, n))
                     }),
+                    held: id.and_then(|id| self.held_badge(id)).cloned(),
                     git: self.bar_folder(slot).filter(|_| !too_small).map(|folder| {
                         let (status, files) = self.git_summary(slot);
                         let issue = match status.as_ref().and_then(|s| s.head.as_ref()) {
@@ -1968,6 +1983,13 @@ impl TerminalState {
             let new = self.dir_at(&scope.team, p.as_deref()).cloned();
             if new != old {
                 self.roster.retarget(&scope.team, p.as_deref(), old.as_deref(), new.as_deref());
+                let text = |d: Option<&std::path::PathBuf>| d.map(|d| d.to_string_lossy().into_owned());
+                self.outgoing.push(HostOp::Retarget {
+                    team: scope.team.clone(),
+                    project: p.clone(),
+                    old: text(old.as_ref()),
+                    new: text(new.as_ref()),
+                });
             }
         }
     }
@@ -1993,8 +2015,8 @@ impl TerminalState {
         self.terminals.any_busy()
     }
 
-    pub fn quit_plan(&self, confirmed: bool) -> panel::QuitPlan {
-        panel::quit_plan(self.any_busy(), confirmed, self.shutting_down)
+    pub fn quit_plan(&self, host_busy: bool, fate: crate::host_client::quit::Fate, confirmed: bool) -> panel::QuitPlan {
+        crate::host_client::quit::plan(self.any_busy(), host_busy, fate, confirmed, self.shutting_down)
     }
 
     /// Close every Terminal for quitting, and hand back every close in flight
@@ -2218,6 +2240,25 @@ impl TerminalState {
         }
         self.host_facts = facts;
         true
+    }
+
+    /// JRST-825: which Host Terminals another device holds input of (badge
+    /// text by Host id). Redraws the shown Panes when it changed.
+    pub fn set_held_away(&mut self, held: std::collections::HashMap<String, String>) -> bool {
+        if self.held_away == held {
+            return false;
+        }
+        self.held_away = held;
+        self.refresh_frame();
+        true
+    }
+
+    /// The badge for a Terminal another device holds input of.
+    fn held_badge(&self, id: TerminalId) -> Option<&String> {
+        if self.held_away.is_empty() {
+            return None;
+        }
+        self.held_away.get(&self.roster.key_of(id)?)
     }
 
     /// Rebuild `list` from every Open Terminal in every open Tab. `tabs` is
@@ -2784,11 +2825,16 @@ impl TerminalState {
         if !self.mirrors.is_empty() {
             let mirrored = self.roster.key_of(id).and_then(|key| self.mirrors.frame(&key));
             if let Some(frame) = mirrored {
+                // JRST-825: held by another device, the mirror is at that
+                // device's size: draw it letterboxed.
+                let held = self.held_badge(id).is_some();
+                self.panes[slot].set_letterbox(held);
                 self.panes[slot].show(frame);
                 return;
             }
         }
         if let Some(frame) = self.terminals.frame(id) {
+            self.panes[slot].set_letterbox(false);
             self.panes[slot].show(frame);
         }
     }
@@ -3262,6 +3308,25 @@ mod tests {
         assert!(t.take_record_changes_if_tabs_saved(false).is_empty());
         assert_eq!(t.take_record_changes_if_tabs_saved(true).len(), 1, "stored once the Tabs are");
         assert!(t.take_record_changes_if_tabs_saved(true).is_empty());
+    }
+
+    #[test]
+    fn a_new_folder_is_reported_to_the_host_per_start() {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a"), project_record("k2", "a", "p")]);
+        let _ = t.take_outgoing();
+        t.set_dir(&a(), Some("/work".into()));
+        let ops = t.take_outgoing();
+        assert_eq!(ops.len(), 2);
+        assert!(ops.contains(&HostOp::Retarget { team: "a".into(), project: None, old: None, new: Some("/work".into()) }));
+        assert!(ops.contains(&HostOp::Retarget {
+            team: "a".into(),
+            project: Some("p".into()),
+            old: None,
+            new: Some("/work".into())
+        }));
+        t.set_dir(&a(), Some("/work".into()));
+        assert!(t.take_outgoing().is_empty(), "no change, no call");
     }
 
     #[test]
