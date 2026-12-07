@@ -11,6 +11,7 @@
 //! Host directories never overlap with it.
 
 pub mod tabs;
+pub mod terminals;
 
 use rusqlite::Connection;
 use std::fmt;
@@ -140,6 +141,7 @@ const MIGRATIONS: &[Migration] = &[
         name: "host_meta",
         up: "CREATE TABLE host_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
     },
+    Migration { version: 2, name: "terminal_records", up: terminals::MIGRATION_SQL },
     Migration { version: 3, name: "tabs", up: tabs::MIGRATION_SQL },
 ];
 
@@ -232,7 +234,7 @@ mod tests {
         assert!(dir.db_path().exists());
         assert_ne!(dir.db_path().file_name().unwrap(), "jait.db");
         let first = applied_versions(&conn).unwrap();
-        assert_eq!(first, vec![1, 3]);
+        assert_eq!(first, vec![1, 2, 3]);
         migrate(&conn).unwrap();
         assert_eq!(applied_versions(&conn).unwrap(), first);
         drop(conn);

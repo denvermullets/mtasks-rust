@@ -383,7 +383,7 @@ impl Engine {
     /// report, all from one `tcgetpgrp`.
     pub(super) fn foreground(&self) -> Foreground {
         let pgid = self.foreground_pgid();
-        let busy = pgid.is_some_and(|fg| fg != self.pid as libc::pid_t);
+        let busy = status::is_busy(pgid, self.pid as i32);
         Foreground { pgid, busy, report: self.report_for(pgid) }
     }
 
