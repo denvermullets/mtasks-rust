@@ -45,6 +45,8 @@ pub enum Pending {
     /// JRST-827: a move to another Tab or a reorder; until it is answered the
     /// strip's place for that Terminal is not overwritten from the roster.
     Arrange,
+    /// JRST-837: Stop all Terminals from Settings; the answer is toasted.
+    StopAll,
     /// JRST-833: foreground pids for the Claude watcher.
     Foreground,
 }

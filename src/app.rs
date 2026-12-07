@@ -386,6 +386,16 @@ pub enum Message {
     BackgroundTerminalsAnswered(bool),
     /// The Login Item registration finished.
     LoginItemRegistered(crate::host_client::login_item::Registered),
+    /// Settings: the background toggle was flipped (JRST-837).
+    SettingsBackgroundToggled(bool),
+    /// The confirmation before a toggle that replaces the running Host.
+    BackgroundSwitchConfirmed(bool),
+    /// The Login Item change finished: `Ok(true)` = registered but awaiting approval.
+    BackgroundSwitched(bool, Result<bool, String>),
+    /// What macOS says about the Login Item now (`None`: unbundled build).
+    LoginItemStatus(Option<crate::host_client::login_item::Status>),
+    SettingsStopAllTerminals,
+    StopAllConfirmed,
     /// `?`: open or focus the Shortcuts Tab.
     OpenShortcuts,
     /// A Terminals section row was clicked: go to that Terminal.
@@ -842,6 +852,10 @@ pub enum Modal {
     /// The one-time question before the first Terminal (JRST-835); the
     /// Terminal action that raised it waits in `App::background_ask_pending`.
     BackgroundTerminalsAsk,
+    /// Settings: ends the Open Terminals by replacing the Host (`true` = turning on).
+    BackgroundSwitchConfirm(bool),
+    /// Settings: Stop all Terminals.
+    StopAllConfirm,
     /// Ask before quitting with a busy Terminal.
     QuitConfirm,
     /// "Restart to update?": Restart now with a busy Terminal. The Quit
@@ -1441,6 +1455,8 @@ pub struct App {
     host: crate::host_client::HostState,
     /// The Terminal action held back while the background question is open.
     background_ask_pending: Option<crate::terminal::TerminalMessage>,
+    /// A Login Item change is running; the toggle ignores clicks until it ends.
+    background_switching: bool,
     /// The Host confirmed the import of `terminal_records` (JRST-818); the
     /// table is frozen from then on. Mirrors `db::host_import`.
     host_import_confirmed: bool,
@@ -4664,6 +4680,7 @@ impl App {
             host_seen: Default::default(),
             host_report: Default::default(),
             background_ask_pending: None,
+            background_switching: false,
             host_import_confirmed: connection::open()
                 .and_then(|c| crate::db::host_import::is_confirmed(&c))
                 .unwrap_or(false),
@@ -4739,7 +4756,7 @@ impl App {
         } else {
             Task::none()
         };
-        let task = Task::batch([restored, opened, settings]);
+        let task = Task::batch([restored, opened, settings, Self::refresh_login_item()]);
 
         // The app delegate exists once the event loop is up; hook terminate then.
         let task = Task::batch([task, Task::done(Message::InstallTerminateHook)]);
@@ -4909,6 +4926,78 @@ impl App {
         crate::window_effects::set_blur(radius)
     }
 
+    /// The Host's Open Terminals (empty while it is not connected).
+    fn host_open(&self) -> crate::host_client::background::Open {
+        if self.host.is_up() {
+            crate::host_client::background::open_terminals(self.host.roster().entries())
+        } else {
+            Default::default()
+        }
+    }
+
+    /// Ask macOS for the Login Item's status (off the UI thread).
+    fn refresh_login_item() -> Task<Message> {
+        Task::perform(
+            async { tokio::task::spawn_blocking(crate::host_client::login_item::status_now).await.unwrap_or(None) },
+            Message::LoginItemStatus,
+        )
+    }
+
+    /// Flip the Login Item. A bundled build changes it off the UI thread; the
+    /// saved answer follows once that succeeded.
+    fn apply_background_switch(&mut self, on: bool) -> Task<Message> {
+        use crate::host_client::background::{switch, Switch};
+        use crate::host_client::login_item;
+        match switch(login_item::bundled_now(), on) {
+            Switch::ConfigOnly => {
+                let mut new_cfg = self.config.clone();
+                new_cfg.terminal_background = Some(on);
+                self.save_config_change(new_cfg);
+                self.sync_background_toggle(None);
+                Task::none()
+            }
+            sw => {
+                self.background_switching = true;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            if sw == Switch::Register {
+                                // The app's own Host (if any) makes way for the Login Item's.
+                                crate::host_client::stop_owned();
+                                match login_item::register_now() {
+                                    login_item::Registered::Yes => Ok(false),
+                                    login_item::Registered::NeedsApproval => Ok(true),
+                                    login_item::Registered::Failed(why) => Err(why),
+                                }
+                            } else {
+                                match login_item::unregister_now() {
+                                    login_item::Unregistered::Yes => {
+                                        let socket = jait_host::store::DataDir::resolve().socket_path();
+                                        crate::host_client::wait_until_gone(&socket, std::time::Duration::from_secs(3));
+                                        Ok(false)
+                                    }
+                                    login_item::Unregistered::Failed(why) => Err(why),
+                                }
+                            }
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    move |r| Message::BackgroundSwitched(on, r),
+                )
+            }
+        }
+    }
+
+    /// Show the toggle as macOS (or, unbundled, the saved answer) says.
+    fn sync_background_toggle(&mut self, status: Option<crate::host_client::login_item::Status>) {
+        use crate::host_client::login_item::Answer;
+        let answer = Answer::from_config(self.config.terminal_background);
+        if let Some(f) = self.settings_form.as_mut() {
+            f.background_on = crate::host_client::background::shown_on(answer, status);
+        }
+    }
+
     /// What the confirm button of the open running-program dialog sends.
     fn confirm_accept_message(&self) -> Option<Message> {
         match &self.modal {
@@ -4916,6 +5005,8 @@ impl App {
             Modal::RestartConfirm(_) => Some(Message::RestartConfirmed),
             Modal::TabCloseConfirm(key) => Some(Message::Tab(TabMessage::CloseConfirmed(*key))),
             Modal::BackgroundTerminalsAsk => Some(Message::BackgroundTerminalsAnswered(true)),
+            Modal::BackgroundSwitchConfirm(on) => Some(Message::BackgroundSwitchConfirmed(*on)),
+            Modal::StopAllConfirm => Some(Message::StopAllConfirmed),
             Modal::TerminalCloseConfirm(id) => Some(Message::Terminal(
                 crate::terminal::TerminalMessage::CloseConfirmed(*id),
             )),
@@ -6327,6 +6418,64 @@ impl App {
                     None => Task::none(),
                 };
                 return Task::batch([register, replay]);
+            }
+            Message::SettingsBackgroundToggled(on) => {
+                use crate::host_client::{background, login_item};
+                if self.background_switching {
+                    return Task::none();
+                }
+                let replaces = background::switch(login_item::bundled_now(), on) != background::Switch::ConfigOnly;
+                if replaces && self.modal == Modal::None && background::switch_body(&self.host_open(), on).is_some() {
+                    self.modal = Modal::BackgroundSwitchConfirm(on);
+                } else {
+                    return self.apply_background_switch(on);
+                }
+            }
+            Message::BackgroundSwitchConfirmed(on) => {
+                self.modal = Modal::None;
+                return self.apply_background_switch(on);
+            }
+            Message::BackgroundSwitched(on, result) => {
+                self.background_switching = false;
+                match result {
+                    Ok(needs_approval) => {
+                        let mut new_cfg = self.config.clone();
+                        new_cfg.terminal_background = Some(on);
+                        self.save_config_change(new_cfg);
+                        if needs_approval {
+                            self.push_toast(
+                                "Allow JAIT in System Settings, Login Items, to keep Terminals running in the background",
+                                ToastKind::Info,
+                                false,
+                            );
+                        }
+                        // The old Host is gone; reconnect (or start our own) under the new answer.
+                        self.host.retry();
+                    }
+                    Err(why) => {
+                        eprintln!("Terminal Host Login Item: {why}");
+                        self.push_toast("Could not change background Terminals", ToastKind::Error, false);
+                        self.host.retry();
+                    }
+                }
+                return Self::refresh_login_item();
+            }
+            Message::LoginItemStatus(status) => self.sync_background_toggle(status),
+            Message::SettingsStopAllTerminals => {
+                if !self.host.is_up() {
+                    self.push_toast("The Terminal host is not running", ToastKind::Info, false);
+                } else if self.host_open().count == 0 {
+                    self.push_toast("No Terminals are open", ToastKind::Info, false);
+                } else if self.modal == Modal::None {
+                    self.modal = Modal::StopAllConfirm;
+                }
+            }
+            Message::StopAllConfirmed => {
+                self.modal = Modal::None;
+                let sent = self.host.call_tracked(jait_proto::control::Call::StopAll, crate::host_client::Pending::StopAll);
+                if sent.is_none() {
+                    self.push_toast("The Terminal host is not running", ToastKind::Error, false);
+                }
             }
             Message::LoginItemRegistered(result) => {
                 use crate::host_client::login_item::Registered;
@@ -8329,6 +8478,9 @@ impl App {
                 if section == settings::SettingsSection::Usage {
                     self.refresh_usage_state();
                 }
+                if section == settings::SettingsSection::Terminal {
+                    return Self::refresh_login_item();
+                }
             }
 
             Message::SettingsUsageSetUp => {
@@ -9024,6 +9176,12 @@ impl App {
                         Default::default()
                     };
                     self.terminals.set_held_away(held);
+                    let ended = if self.host.is_up() {
+                        crate::host_client::ended::crashed_keys(self.host.roster().entries())
+                    } else {
+                        Default::default()
+                    };
+                    self.terminals.set_host_ended(ended);
                 }
                 if lost {
                     self.host_resumes.clear();
@@ -9038,6 +9196,10 @@ impl App {
                 self.host_import_step(&answers);
                 self.host_terminals_step(&answers);
                 self.host_attach_step(&answers);
+                self.host_stop_all_step(&answers);
+                if let Some(f) = self.settings_form.as_mut() {
+                    f.host_up = self.host.is_up();
+                }
                 // The Host decided these banners (JRST-806/831); post them.
                 for b in self.host.take_notifies() {
                     self.terminals.host_notify(&b.terminal_id, b.title, b.body);
@@ -9100,7 +9262,9 @@ impl App {
                 self.terminals.set_window_focused(true);
                 self.send_host_report();
                 self.claude_send(crate::claude::watcher::Command::SetWindowFocus(true));
-                return self.drive_sync(SchedEvent::FocusGained);
+                // The Login Item may have been changed in System Settings meanwhile.
+                let status = if self.view == View::Settings { Self::refresh_login_item() } else { Task::none() };
+                return Task::batch([status, self.drive_sync(SchedEvent::FocusGained)]);
             }
             Message::WindowUnfocused => {
                 self.modifiers = keyboard::Modifiers::default();
@@ -10740,6 +10904,27 @@ impl App {
                     Message::BackgroundTerminalsAnswered(false),
                 );
                 modal_layer(ask).into()
+            }
+            Modal::BackgroundSwitchConfirm(on) => {
+                let open = self.host_open();
+                let body = crate::host_client::background::switch_body(&open, *on).unwrap_or_default();
+                let confirm = crate::views::terminal_panel::confirm_modal(
+                    if *on { "Run Terminals in the background?" } else { "Stop running in the background?" },
+                    body,
+                    "Continue",
+                    Message::BackgroundSwitchConfirmed(*on),
+                );
+                modal_layer(confirm).into()
+            }
+            Modal::StopAllConfirm => {
+                let open = self.host_open();
+                let confirm = crate::views::terminal_panel::confirm_modal(
+                    "Stop all Terminals?",
+                    crate::host_client::background::stop_all_body(&open),
+                    "Stop all",
+                    Message::StopAllConfirmed,
+                );
+                modal_layer(confirm).into()
             }
             Modal::TerminalCloseConfirm(id) => {
                 let name = self.terminals.name_of(*id).unwrap_or_else(|| "this Terminal".into());

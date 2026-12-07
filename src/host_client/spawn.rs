@@ -71,9 +71,28 @@ pub fn stop_owned() {
     }
 }
 
+/// Wait (blocking, bounded) until nothing accepts connections on `socket`.
+/// Used after the Login Item's Host is told to stop, so the app does not
+/// reconnect to it while it is going away. Ends as soon as it is gone.
+pub fn wait_until_gone(socket: &Path, max: Duration) -> bool {
+    let deadline = Instant::now() + max;
+    while std::os::unix::net::UnixStream::connect(socket).is_ok() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_socket_is_already_gone() {
+        assert!(wait_until_gone(Path::new("/nonexistent/jait-test.sock"), Duration::from_secs(1)));
+    }
 
     #[test]
     fn host_binary_is_next_to_the_app() {
