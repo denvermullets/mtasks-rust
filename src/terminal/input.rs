@@ -2,7 +2,9 @@
 use iced::keyboard::key::Code;
 use iced::keyboard::Modifiers;
 
-use super::{KeyInput, KeyMods, TermKey};
+use jait_proto::control;
+
+use super::{KeyInput, KeyMods, MouseAction, MouseButton, MouseInput, TermKey, WheelInput};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Route {
@@ -238,6 +240,55 @@ pub fn term_key(code: Code) -> Option<TermKey> {
     }
 }
 
+// Host input (JRST-823): the app's input types as the Host protocol's. Plain
+// and one-to-one; `key_event` takes the key by value so its text moves, not
+// copies.
+
+fn mods(m: KeyMods) -> control::Mods {
+    control::Mods { shift: m.shift, alt: m.alt, ctrl: m.ctrl, logo: m.logo }
+}
+
+pub fn host_key(k: KeyInput) -> control::KeyEvent {
+    let key = match k.key {
+        TermKey::Char(c) => control::Key::Char(c),
+        TermKey::Space => control::Key::Space,
+        TermKey::Enter => control::Key::Enter,
+        TermKey::Escape => control::Key::Escape,
+        TermKey::Backspace => control::Key::Backspace,
+        TermKey::Tab => control::Key::Tab,
+        TermKey::Delete => control::Key::Delete,
+        TermKey::Insert => control::Key::Insert,
+        TermKey::Home => control::Key::Home,
+        TermKey::End => control::Key::End,
+        TermKey::PageUp => control::Key::PageUp,
+        TermKey::PageDown => control::Key::PageDown,
+        TermKey::ArrowUp => control::Key::ArrowUp,
+        TermKey::ArrowDown => control::Key::ArrowDown,
+        TermKey::ArrowLeft => control::Key::ArrowLeft,
+        TermKey::ArrowRight => control::Key::ArrowRight,
+        TermKey::F(n) => control::Key::F(n),
+    };
+    control::KeyEvent { key, mods: mods(k.mods), text: k.text, option_as_alt: k.option_as_alt }
+}
+
+pub fn host_mouse(m: MouseInput) -> control::MouseEvent {
+    let button = |b| match b {
+        MouseButton::Left => control::MouseButton::Left,
+        MouseButton::Middle => control::MouseButton::Middle,
+        MouseButton::Right => control::MouseButton::Right,
+    };
+    let action = match m.action {
+        MouseAction::Press(b) => control::MouseAction::Press(button(b)),
+        MouseAction::Release(b) => control::MouseAction::Release(button(b)),
+        MouseAction::Move => control::MouseAction::Move,
+    };
+    control::MouseEvent { action, col: m.col, row: m.row, mods: mods(m.mods) }
+}
+
+pub fn host_wheel(w: WheelInput) -> control::WheelEvent {
+    control::WheelEvent { rows: w.rows, col: w.col, row: w.row, mods: mods(w.mods) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,6 +431,70 @@ mod tests {
             panic!("numpad Enter must be sent");
         };
         assert_eq!(k.key, TermKey::Enter);
+    }
+
+    #[test]
+    fn a_key_maps_to_the_host_event_with_mods_text_and_option_as_alt() {
+        let k = KeyInput {
+            key: TermKey::Char('b'),
+            mods: KeyMods { shift: false, alt: true, ctrl: true, logo: false },
+            text: Some("b".into()),
+            option_as_alt: true,
+        };
+        let e = host_key(k);
+        assert_eq!(e.key, control::Key::Char('b'));
+        assert_eq!(e.mods, control::Mods { shift: false, alt: true, ctrl: true, logo: false });
+        assert_eq!(e.text.as_deref(), Some("b"));
+        assert!(e.option_as_alt);
+        let f = host_key(KeyInput { key: TermKey::F(5), mods: KeyMods::default(), text: None, option_as_alt: false });
+        assert_eq!(f.key, control::Key::F(5));
+        assert_eq!(f.text, None);
+    }
+
+    #[test]
+    fn every_named_key_maps_to_its_own_host_key() {
+        let pairs = [
+            (TermKey::Space, control::Key::Space),
+            (TermKey::Enter, control::Key::Enter),
+            (TermKey::Escape, control::Key::Escape),
+            (TermKey::Backspace, control::Key::Backspace),
+            (TermKey::Tab, control::Key::Tab),
+            (TermKey::Delete, control::Key::Delete),
+            (TermKey::Insert, control::Key::Insert),
+            (TermKey::Home, control::Key::Home),
+            (TermKey::End, control::Key::End),
+            (TermKey::PageUp, control::Key::PageUp),
+            (TermKey::PageDown, control::Key::PageDown),
+            (TermKey::ArrowUp, control::Key::ArrowUp),
+            (TermKey::ArrowDown, control::Key::ArrowDown),
+            (TermKey::ArrowLeft, control::Key::ArrowLeft),
+            (TermKey::ArrowRight, control::Key::ArrowRight),
+        ];
+        for (k, want) in pairs {
+            let e = host_key(KeyInput { key: k, mods: KeyMods::default(), text: None, option_as_alt: false });
+            assert_eq!(e.key, want);
+        }
+    }
+
+    #[test]
+    fn mouse_and_wheel_map_to_host_events() {
+        let m = MouseInput {
+            action: MouseAction::Press(MouseButton::Right),
+            col: -2,
+            row: 7,
+            mods: KeyMods { shift: true, ..KeyMods::default() },
+        };
+        let e = host_mouse(m);
+        assert_eq!(e.action, control::MouseAction::Press(control::MouseButton::Right));
+        assert_eq!((e.col, e.row), (-2, 7));
+        assert!(e.mods.shift && !e.mods.ctrl);
+        let up = host_mouse(MouseInput { action: MouseAction::Release(MouseButton::Left), ..m });
+        assert_eq!(up.action, control::MouseAction::Release(control::MouseButton::Left));
+        let mv = host_mouse(MouseInput { action: MouseAction::Move, ..m });
+        assert_eq!(mv.action, control::MouseAction::Move);
+        let w = host_wheel(WheelInput { rows: -1.5, col: 3, row: 4, mods: KeyMods { alt: true, ..KeyMods::default() } });
+        assert_eq!((w.rows, w.col, w.row), (-1.5, 3, 4));
+        assert!(w.mods.alt);
     }
 
     #[test]
