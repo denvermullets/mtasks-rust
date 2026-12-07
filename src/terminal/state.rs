@@ -47,6 +47,14 @@ use crate::app::Message;
 use crate::theme as t;
 use crate::views::terminal_panel::{self, Pane, PaneView, PanelView, StripItem, TermFont};
 
+/// A change in the strip that the Host should hear of (JRST-826).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostOp {
+    Rename { key: String, name: String },
+    /// The Terminal's Tab left the reopen history: its record is deleted.
+    Forget { key: String },
+}
+
 #[derive(Debug, Clone)]
 pub enum TerminalMessage {
     /// The engine has a new frame.
@@ -357,6 +365,14 @@ pub struct TerminalState {
     project_dirs: HashMap<String, std::path::PathBuf>,
     /// Each team's identifier ("JRST"), which new Terminals are named after.
     team_labels: HashMap<String, String>,
+    /// JRST-826: keys of Terminals the Host owns that have no shell here: they
+    /// are never started locally, their mirror draws them.
+    hosted: std::collections::HashSet<String>,
+    /// JRST-826: Terminals asked of the Host, to show in a Pane once its
+    /// roster delta puts them in the strip: (key, scope, pane).
+    expected: Vec<(String, Scope, usize)>,
+    /// JRST-826: Host calls the strip's changes call for (`take_outgoing`).
+    outgoing: Vec<HostOp>,
     /// For the app to show (`take_notices`).
     notices: Vec<String>,
     panel: PanelState,
@@ -453,6 +469,9 @@ impl TerminalState {
             team_dirs: HashMap::new(),
             project_dirs: HashMap::new(),
             team_labels: HashMap::new(),
+            hosted: Default::default(),
+            expected: Vec::new(),
+            outgoing: Vec::new(),
             notices: Vec::new(),
             panel: PanelState::default(),
             dock: Dock::Bottom,
@@ -1022,7 +1041,11 @@ impl TerminalState {
             }
             TerminalMessage::RenameSubmit => {
                 if let Some((id, draft)) = self.renaming.take() {
-                    self.roster.rename(id, &draft);
+                    if self.roster.rename(id, &draft) {
+                        if let Some(r) = self.roster.get(id) {
+                            self.outgoing.push(HostOp::Rename { key: r.key.clone(), name: r.name.clone() });
+                        }
+                    }
                     self.focused = true;
                 }
             }
@@ -2004,6 +2027,9 @@ impl TerminalState {
 
     /// The Tab left the reopen history: delete its records.
     pub fn forget_tab(&mut self, tab: TabId) {
+        for r in self.roster.of_tab(tab) {
+            self.outgoing.push(HostOp::Forget { key: r.key.clone() });
+        }
         self.close_tab(tab);
     }
 
@@ -2397,7 +2423,7 @@ impl TerminalState {
     /// that is gone, as for any spawn). Returns the shell's id.
     fn start_restored(&mut self, id: TerminalId, slot: usize) -> Option<TerminalId> {
         let rec = self.roster.unstarted(id)?.clone();
-        if self.start_failed.contains(&id) {
+        if self.start_failed.contains(&id) || self.hosted.contains(&rec.key) {
             return None;
         }
         match self.spawn(&rec.team, rec.cwd, slot) {
@@ -2467,6 +2493,115 @@ impl TerminalState {
                 None
             }
         }
+    }
+
+    /// JRST-826: what a New Terminal asks of the Host: the `Create` call and
+    /// the Pane it will take. Opens the panel like a local New does.
+    pub fn host_create(&mut self, message: &TerminalMessage, scope: &Scope) -> Option<(jait_proto::control::Call, usize)> {
+        let slot = match message {
+            TerminalMessage::New => self.panel.slot_for_new(),
+            TerminalMessage::NewIn(slot) => *slot,
+            _ => return None,
+        };
+        self.panel.visible = true;
+        self.focused = true;
+        let label = self.team_labels.get(&scope.team).map(String::as_str);
+        let name = {
+            let taken: Vec<&str> = self.roster.of_tab(scope.tab).map(|r| r.name.as_str()).collect();
+            super::roster::default_name(label, &taken)
+        };
+        let cwd = self.dir_for(scope).map(|d| d.to_string_lossy().into_owned());
+        let has_team = scope.team != Scope::NO_TEAM;
+        let call = jait_proto::control::Call::Create {
+            tab_id: scope.tab.to_string(),
+            name,
+            cwd,
+            team_id: has_team.then(|| scope.team.clone()),
+            project_id: scope.project.clone(),
+        };
+        Some((call, slot))
+    }
+
+    /// JRST-826: the Host made this Terminal for `scope`; show it in `slot`
+    /// as soon as it is in the strip (`host_adopt`, from the roster delta).
+    pub fn host_expect(&mut self, key: String, scope: Scope, slot: usize) {
+        self.roster.set_start(&key, &scope.team, scope.project.as_deref());
+        self.expected.push((key, scope, slot));
+    }
+
+    /// JRST-826: put a Host Terminal in the strip. Its team and project come
+    /// from the Tab's other Terminals (or the ask that made it).
+    pub fn host_adopt(&mut self, key: &str, name: &str, tab: TabId) {
+        if self.roster.id_of_key(key).is_some() {
+            return;
+        }
+        let (team, project) = match self.expected.iter().find(|(k, ..)| k == key) {
+            Some((_, scope, _)) => (scope.team.clone(), scope.project.clone()),
+            None => self
+                .roster
+                .of_tab(tab)
+                .next()
+                .map(|r| (r.team.clone(), r.project.clone()))
+                .unwrap_or_else(|| (Scope::NO_TEAM.to_string(), None)),
+        };
+        self.roster.adopt(key.to_string(), tab, team, project, name.to_string());
+        self.hosted.insert(key.to_string());
+    }
+
+    /// JRST-826: show the Terminals asked of the Host that are now in the
+    /// strip. Returns whether any was placed.
+    pub fn host_place_expected(&mut self) -> bool {
+        let mut placed = false;
+        let mut waiting = Vec::new();
+        for (key, scope, slot) in std::mem::take(&mut self.expected) {
+            match self.roster.id_of_key(&key) {
+                Some(id) => {
+                    self.panel.visible = true;
+                    self.focused = true;
+                    self.focus_slot(slot);
+                    self.place(self.panel.focused_pane, id);
+                    placed = true;
+                }
+                None => waiting.push((key, scope, slot)),
+            }
+        }
+        self.expected = waiting;
+        placed
+    }
+
+    /// JRST-826: the Host closed (or no longer has) this Terminal: drop it
+    /// from the strip and its Pane.
+    pub fn host_closed(&mut self, key: &str) {
+        self.hosted.remove(key);
+        self.expected.retain(|(k, ..)| k != key);
+        if let Some(id) = self.roster.id_of_key(key) {
+            self.close(id);
+        }
+    }
+
+    /// JRST-826: a name the Host has changed.
+    pub fn host_renamed(&mut self, key: &str, name: &str) {
+        if let Some(id) = self.roster.id_of_key(key) {
+            self.roster.rename(id, name);
+        }
+    }
+
+    /// The (key, name) of every record, for reconciling with the Host.
+    pub fn record_names(&self) -> Vec<(String, String)> {
+        self.roster.records().iter().map(|r| (r.key.clone(), r.name.clone())).collect()
+    }
+
+    pub fn key_of(&self, id: TerminalId) -> Option<String> {
+        self.roster.key_of(id)
+    }
+
+    pub fn id_of_key(&self, key: &str) -> Option<TerminalId> {
+        self.roster.id_of_key(key)
+    }
+
+    /// Host calls the strip's changes call for since the last take.
+    pub fn take_outgoing(&mut self) -> Vec<HostOp> {
+        std::mem::take(&mut self.outgoing)
     }
 
     /// Start a Terminal in the Tab of `scope`, in pane `slot`.
@@ -2685,6 +2820,47 @@ mod tests {
             tree: Some(crate::terminal::pane_tree::fixtures::shape_json(shape, panes)),
             ..StoredPanel::default()
         }
+    }
+
+    #[test]
+    fn a_host_terminal_joins_the_strip_without_a_local_shell_and_takes_its_pane() {
+        use jait_proto::control::Call;
+        let mut t = TerminalState::new();
+        let scope = a();
+        let (call, slot) = t.host_create(&TerminalMessage::New, &scope).expect("a call");
+        match call {
+            Call::Create { tab_id, team_id, .. } => {
+                assert_eq!(tab_id, scope.tab.to_string());
+                assert_eq!(team_id.as_deref(), Some("a"));
+            }
+            other => panic!("{other:?}"),
+        }
+        t.host_expect("h1".into(), scope.clone(), slot);
+        // Not in the strip yet: nothing is placed.
+        assert!(!t.host_place_expected());
+        t.host_adopt("h1", "Terminal 1", scope.tab);
+        assert!(t.host_place_expected());
+        let id = t.id_of_key("h1").expect("in the strip");
+        assert!(t.roster.get(id).is_some_and(|r| !r.shell));
+        assert_eq!(t.shown[slot], Some(id));
+        // Showing it never starts a local shell.
+        assert!(t.start_restored(id, slot).is_none());
+        // The Host closing it removes it from strip and pane.
+        t.host_closed("h1");
+        assert!(t.id_of_key("h1").is_none());
+        assert_eq!(t.shown[slot], None);
+    }
+
+    #[test]
+    fn a_rename_is_queued_for_the_host() {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a")]);
+        let id = t.id_of_key("k1").unwrap();
+        let _ = t.update(TerminalMessage::RenameStart(id), Some(&a()));
+        let _ = t.update(TerminalMessage::RenameInput("changed".into()), Some(&a()));
+        let _ = t.update(TerminalMessage::RenameSubmit, Some(&a()));
+        assert_eq!(t.take_outgoing(), vec![HostOp::Rename { key: "k1".into(), name: "changed".into() }]);
+        assert!(t.take_outgoing().is_empty());
     }
 
     #[test]
