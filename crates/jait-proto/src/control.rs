@@ -118,6 +118,17 @@ pub enum Call {
     /// Rename a Terminal. The name is the user's, never the program's title.
     /// An empty (or blank) name is refused.
     Rename { terminal_id: String, name: String },
+    /// Folder following (local socket only): every Terminal record whose start
+    /// label is `start` and whose working directory is `old_cwd` gets
+    /// `new_cwd`. The Host never interprets `start`.
+    Retarget {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old_cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_cwd: Option<String>,
+    },
     /// A call from a newer client. Never sent; decodes to "ignore".
     #[serde(other)]
     Unknown,
@@ -139,6 +150,12 @@ pub struct TabInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetTabsResult {
     pub count: usize,
+}
+
+/// Result of [`Call::Retarget`]: how many records changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetargetResult {
+    pub updated: usize,
 }
 
 /// Result of [`Call::ListTabs`].
@@ -521,6 +538,18 @@ mod tests {
         let text = Request::new(8, rename.clone()).encode();
         assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(8, rename)));
         assert_eq!(Response::ok(8, &Done {}).result_as::<Done>(), Some(Done {}));
+    }
+
+    #[test]
+    fn retarget_roundtrips() {
+        let call = Call::Retarget { start: Some("a/p".into()), old_cwd: None, new_cwd: Some("/w".into()) };
+        let text = Request::new(8, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "retarget");
+        assert!(v.get("old_cwd").is_none());
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(8, call)));
+        let r = RetargetResult { updated: 2 };
+        assert_eq!(Response::ok(8, &r).result_as::<RetargetResult>(), Some(r));
     }
 
     #[test]

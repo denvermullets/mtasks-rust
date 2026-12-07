@@ -15,6 +15,7 @@ mod begin_pairing;
 mod close;
 mod create;
 mod import;
+mod retarget;
 mod set_tabs;
 mod rename;
 
@@ -31,6 +32,9 @@ pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
         Call::Close { terminal_id, confirm } => close::handle(ctx, session, req.id, terminal_id, confirm).await,
         Call::Rename { terminal_id, name } => rename::handle(ctx, session, req.id, terminal_id, name).await,
         Call::Import { terminals } => import::handle(ctx, session, req.id, terminals).await,
+        Call::Retarget { start, old_cwd, new_cwd } => {
+            retarget::handle(ctx, session, req.id, start, old_cwd, new_cwd).await
+        }
         Call::SetTabs { tabs } => set_tabs::handle(ctx, session, req.id, tabs).await,
         Call::ListTabs => set_tabs::list(ctx, req.id).await,
         Call::List => Response::ok(req.id, &ctx.roster.snapshot()),
