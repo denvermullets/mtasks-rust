@@ -1464,7 +1464,12 @@ impl TerminalState {
     /// its Tab's most recently focused (for the Claude watcher, ADR 0004).
     /// `active` is the Tab whose panel is live; the others' focus comes from
     /// what was remembered while they were active, else their parked panel.
-    pub fn claude_terminals(&mut self, active: Option<TabId>, parked: &crate::tab_state::Parked) -> Vec<TerminalFg> {
+    pub fn claude_terminals(
+        &mut self,
+        active: Option<TabId>,
+        parked: &crate::tab_state::Parked,
+        host_pids: &std::collections::HashMap<String, i32>,
+    ) -> Vec<TerminalFg> {
         if let Some((tab, id)) = active.zip(self.panel.focused_terminal()) {
             self.claude_focus.insert(tab, id);
         }
@@ -1483,11 +1488,12 @@ impl TerminalState {
         self.roster
             .records()
             .iter()
-            .filter(|r| r.shell)
+            .filter(|r| r.shell || host_pids.contains_key(&r.key))
             .map(|r| TerminalFg {
                 tab: r.tab.uuid(),
                 terminal: r.id.0,
-                foreground_pid: self.terminals.foreground_pgid(r.id),
+                // A local engine first; a Host Terminal's pid comes from the Host.
+                foreground_pid: self.terminals.foreground_pgid(r.id).or_else(|| host_pids.get(&r.key).copied()),
                 focused_in_tab: self.claude_focus.get(&r.tab) == Some(&r.id),
             })
             .collect()

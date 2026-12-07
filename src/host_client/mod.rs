@@ -17,6 +17,7 @@
 
 pub mod attach;
 mod connection;
+pub mod foreground;
 pub mod import;
 mod link;
 pub mod report;

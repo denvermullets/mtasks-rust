@@ -1473,6 +1473,8 @@ pub struct App {
     claude_transcripts: crate::claude::held::Transcripts,
     /// The Terminal state last sent to the watcher; sent again only on change.
     claude_sent_terminals: Vec<crate::claude::watcher::TerminalFg>,
+    /// JRST-833: foreground pids of Host Terminals, asked of the Host.
+    host_foreground: crate::host_client::foreground::Foreground,
     /// The screen state last sent to the watcher.
     claude_sent_screen: Option<(Vec<String>, bool)>,
     /// The drilled-in Subagents last sent as `SetSubagentsOnScreen`.
@@ -4673,6 +4675,7 @@ impl App {
             claude_panel_ui: Default::default(),
             claude_transcripts: Default::default(),
             claude_sent_terminals: Vec::new(),
+            host_foreground: Default::default(),
             claude_sent_screen: None,
             claude_sent_subs: Vec::new(),
             claude_usage_wake_gen: 0,
@@ -8992,6 +8995,9 @@ impl App {
                 if connected {
                     self.host_resumes.clear();
                 }
+                if connected || lost {
+                    self.host_foreground.reset();
+                }
                 let changed = self.host.on_event(event);
                 if changed || reconnect {
                     // Only a roster/link change recomputes the list's Host facts.
@@ -9012,6 +9018,12 @@ impl App {
                 self.host_import_step(&answers);
                 self.host_terminals_step(&answers);
                 self.host_attach_step(&answers);
+                // The watcher hears of a roster change or a new pid; a no-op
+                // when neither moved the list it was last sent.
+                let pids_changed = self.host_foreground_step(&answers);
+                if changed || reconnect || pids_changed {
+                    return self.claude_sync();
+                }
             }
             Message::HostRetry => {
                 self.host.retry();
