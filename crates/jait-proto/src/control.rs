@@ -90,6 +90,18 @@ pub enum Call {
     /// One-time import of the app's existing Terminal records (local socket
     /// only; refused once the Host holds any record).
     Import { terminals: Vec<ImportTerminal> },
+    /// Create a Terminal at the end of a Tab. It starts Stopped; its shell
+    /// starts on first attach. `team_id` / `project_id` become the start label.
+    Create {
+        tab_id: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_id: Option<String>,
+    },
     /// A call from a newer client. Never sent; decodes to "ignore".
     #[serde(other)]
     Unknown,
@@ -122,6 +134,12 @@ pub struct ImportTerminal {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportResult {
     pub imported: usize,
+}
+
+/// Result of [`Call::Create`]: the new Terminal's id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateResult {
+    pub terminal_id: String,
 }
 
 /// Result of [`Call::BeginPairing`]: what the QR code holds.
@@ -402,6 +420,24 @@ mod tests {
         assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(4, call)));
         let resp = Response::ok(4, &ImportResult { imported: 1 });
         assert_eq!(resp.result_as::<ImportResult>(), Some(ImportResult { imported: 1 }));
+    }
+
+    #[test]
+    fn create_roundtrips() {
+        let call = Call::Create {
+            tab_id: "t1".into(),
+            name: "build".into(),
+            cwd: None,
+            team_id: None,
+            project_id: Some("p".into()),
+        };
+        let text = Request::new(5, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "create");
+        assert!(v.get("cwd").is_none());
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(5, call)));
+        let r = CreateResult { terminal_id: "x".into() };
+        assert_eq!(Response::ok(5, &r).result_as::<CreateResult>(), Some(r));
     }
 
     #[test]

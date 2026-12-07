@@ -2399,6 +2399,7 @@ dependencies = [
  "subtle",
  "tokio",
  "tokio-tungstenite",
+ "uuid",
 ]
 
 [[package]]
