@@ -38,6 +38,8 @@ pub enum Pending {
     /// JRST-827: a move to another Tab or a reorder; until it is answered the
     /// strip's place for that Terminal is not overwritten from the roster.
     Arrange,
+    /// JRST-833: foreground pids for the Claude watcher.
+    Foreground,
 }
 
 /// A response to a tracked call, left for the app in [`HostState::take_answers`].

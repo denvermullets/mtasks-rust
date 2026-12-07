@@ -130,8 +130,9 @@ impl App {
     /// follow. Cheap (a `tcgetpgrp` per Terminal), and called only after a
     /// message that can change focus or a foreground program.
     pub(super) fn claude_sync(&mut self) -> Task<super::Message> {
+        self.host_foreground_ask();
         let active = self.active_tab_id();
-        let terminals = self.terminals.claude_terminals(active, &self.parked_tabs);
+        let terminals = self.terminals.claude_terminals(active, &self.parked_tabs, self.host_foreground.pids());
         let now_ms = chrono::Utc::now().timestamp_millis();
         self.claude_panel_ui.sync(&terminals, &self.claude_live, now_ms);
         if terminals != self.claude_sent_terminals {
@@ -140,6 +141,35 @@ impl App {
         }
         self.claude_sync_screen();
         self.claude_load_archived()
+    }
+
+    /// JRST-833: asks the Host for foreground pids when its roster moved or
+    /// the open Terminals changed (see `host_client::foreground`). Only
+    /// while the link is up; no timer.
+    fn host_foreground_ask(&mut self) {
+        let ids = crate::host_client::foreground::open_ids(self.host.roster().entries());
+        let up = self.host.is_up() && self.host.roster().is_loaded();
+        let revision = self.host.roster().revision();
+        if let Some(terminal_ids) = self.host_foreground.wanted(up, revision, ids) {
+            let sent = self.host.call_tracked(
+                jait_proto::control::Call::ForegroundPid { terminal_ids },
+                crate::host_client::Pending::Foreground,
+            );
+            if sent.is_none() {
+                self.host_foreground.reset();
+            }
+        }
+    }
+
+    /// Takes the Host's pid answers; true when one arrived (the roster may
+    /// have moved meanwhile, so the caller syncs again, which re-asks).
+    pub(super) fn host_foreground_step(&mut self, answers: &[crate::host_client::Answer]) -> bool {
+        let mut changed = false;
+        for a in answers.iter().filter(|a| a.pending == crate::host_client::Pending::Foreground) {
+            self.host_foreground.answered(&a.response);
+            changed = true;
+        }
+        changed
     }
 
     /// A pinned panel whose session this run never saw (it ended while the
