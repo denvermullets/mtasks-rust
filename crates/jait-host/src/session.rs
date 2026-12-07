@@ -6,7 +6,7 @@
 //! frames are stream data (no handler yet; stream tickets add one in
 //! `Session::on_binary`). A refused or malformed hello gets a Close frame.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -18,6 +18,7 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::auth;
+use crate::backlog::Backlog;
 use crate::calls;
 use crate::host::Ctx;
 use crate::socket::Connection;
@@ -31,18 +32,57 @@ pub struct Session {
     pub id: u64,
     pub client: ClientKind,
     pub device_name: Option<String>,
-    out: mpsc::UnboundedSender<Message>,
+    out: mpsc::UnboundedSender<Out>,
+}
+
+/// One queued message. Live stream frames carry a [`Charge`] so the writer can
+/// free the client's backlog as it sends, or discard the frame if the backlog
+/// was dropped for a catch-up snapshot (JRST-803).
+struct Out {
+    msg: Message,
+    charge: Option<Charge>,
+}
+
+struct Charge {
+    backlog: Arc<Mutex<Backlog>>,
+    generation: u64,
+    len: usize,
+}
+
+impl Out {
+    fn plain(msg: Message) -> Out {
+        Out { msg, charge: None }
+    }
+}
+
+impl Charge {
+    /// True if the backlog was dropped since this frame was queued: do not send it.
+    fn stale(&self) -> bool {
+        self.backlog.lock().unwrap_or_else(|p| p.into_inner()).is_stale(self.generation)
+    }
+
+    /// Leaving the queue (sent or discarded): free its bytes.
+    fn done(self) {
+        self.backlog.lock().unwrap_or_else(|p| p.into_inner()).sent(self.generation, self.len);
+    }
 }
 
 /// A cloneable handle for pushing binary stream frames to one client from any
 /// thread (the per-Terminal runtime holds one per attached session).
 #[derive(Clone)]
-pub struct Sink(mpsc::UnboundedSender<Message>);
+pub struct Sink(mpsc::UnboundedSender<Out>);
 
 impl Sink {
     /// Queue a binary frame; false once the connection is gone.
     pub fn send_binary(&self, bytes: Vec<u8>) -> bool {
-        self.0.send(Message::binary(bytes)).is_ok()
+        self.0.send(Out::plain(Message::binary(bytes))).is_ok()
+    }
+
+    /// Queue a live frame charged to `backlog` under `generation` (the value
+    /// `Backlog::charge` returned). False once the connection is gone.
+    pub fn send_charged(&self, bytes: Vec<u8>, backlog: &Arc<Mutex<Backlog>>, generation: u64) -> bool {
+        let charge = Charge { backlog: backlog.clone(), generation, len: bytes.len() };
+        self.0.send(Out { msg: Message::binary(bytes), charge: Some(charge) }).is_ok()
     }
 
     pub fn is_closed(&self) -> bool {
@@ -59,12 +99,12 @@ impl Session {
     /// Push an event to this client only (host-wide events: `Ctx::broadcast`).
     pub fn send_event(&self, event: &Event) {
         let text = ServerMessage::Event(event.clone()).encode();
-        let _ = self.out.send(Message::text(text));
+        let _ = self.out.send(Out::plain(Message::text(text)));
     }
 
     /// Push a binary stream frame to this client.
     pub fn send_binary(&self, bytes: Vec<u8>) {
-        let _ = self.out.send(Message::binary(bytes));
+        let _ = self.out.send(Out::plain(Message::binary(bytes)));
     }
 
     /// Handle a binary frame from the client (stream input). No stream yet.
@@ -147,8 +187,13 @@ pub async fn serve(ctx: Arc<Ctx>, mut ws: Connection, mut stop: watch::Receiver<
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                 Some(Ok(_)) => {}
             },
-            Some(msg) = out_rx.recv() => {
-                if ws.send(msg).await.is_err() { break; }
+            Some(Out { msg, charge }) = out_rx.recv() => {
+                let mut failed = false;
+                if !charge.as_ref().is_some_and(Charge::stale) {
+                    failed = ws.send(msg).await.is_err();
+                }
+                if let Some(c) = charge { c.done(); }
+                if failed { break; }
             }
             ev = events.recv() => match ev {
                 Ok(Event::RosterDelta { revision, .. }) if revision <= sent => {}
