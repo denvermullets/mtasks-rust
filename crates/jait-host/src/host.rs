@@ -29,6 +29,8 @@ pub struct Ctx {
     pub roster: Roster,
     /// The live pairing token (in memory only; JRST-852).
     pub pairing: crate::pairing::Pairing,
+    /// The running Terminals (PTY + Emulator + seq counter + attached sessions).
+    pub live: crate::live::Live,
 }
 
 impl Ctx {
@@ -106,13 +108,16 @@ impl Host {
         let (events, _) = broadcast::channel(256);
         store::runs::recover_after_crash(&conn).map_err(|e| StartError::Store(e.into()))?;
         let roster = Roster::load(&conn, events.clone()).map_err(|e| StartError::Store(e.into()))?;
+        let (live, exits) = crate::live::Live::new();
         let ctx = Arc::new(Ctx {
             data_dir,
             db: Mutex::new(conn),
             events,
             roster,
             pairing: Default::default(),
+            live,
         });
+        crate::live::spawn_reaper(&ctx, exits);
         let (stop, stop_rx) = watch::channel(false);
         let task = tokio::spawn(accept_loop(listener, ctx.clone(), stop_rx));
         Ok(Host { ctx, socket_path, stop, task: Some(task) })
@@ -132,6 +137,7 @@ impl Host {
         if let Some(task) = self.task.take() {
             let _ = task.await;
         }
+        self.ctx.live.shutdown_all();
         // A clean exit: nothing was ended by a crash (ADR 0008, JRST-844).
         let db = self.ctx.db.lock().unwrap_or_else(|p| p.into_inner());
         let _ = store::runs::clear_open(&db);

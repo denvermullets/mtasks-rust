@@ -27,12 +27,35 @@ pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What a call handler knows about the connection it is serving.
 pub struct Session {
+    /// Unique per connection for the life of the process (stream bookkeeping).
+    pub id: u64,
     pub client: ClientKind,
     pub device_name: Option<String>,
     out: mpsc::UnboundedSender<Message>,
 }
 
+/// A cloneable handle for pushing binary stream frames to one client from any
+/// thread (the per-Terminal runtime holds one per attached session).
+#[derive(Clone)]
+pub struct Sink(mpsc::UnboundedSender<Message>);
+
+impl Sink {
+    /// Queue a binary frame; false once the connection is gone.
+    pub fn send_binary(&self, bytes: Vec<u8>) -> bool {
+        self.0.send(Message::binary(bytes)).is_ok()
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.0.is_closed()
+    }
+}
+
 impl Session {
+    /// A handle that outlives this borrow and works from any thread.
+    pub fn sink(&self) -> Sink {
+        Sink(self.out.clone())
+    }
+
     /// Push an event to this client only (host-wide events: `Ctx::broadcast`).
     pub fn send_event(&self, event: &Event) {
         let text = ServerMessage::Event(event.clone()).encode();
@@ -91,7 +114,9 @@ pub async fn serve(ctx: Arc<Ctx>, mut ws: Connection, mut stop: watch::Receiver<
     };
 
     let (out, mut out_rx) = mpsc::unbounded_channel();
-    let session = Session { client: admitted.kind, device_name: admitted.device_name, out };
+    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let session = Session { id, client: admitted.kind, device_name: admitted.device_name, out };
     // The full roster goes right after the answer, whatever revision the client
     // last saw (a resume with an old revision just gets a fresh full roster).
     // Subscribed above, so a delta may already be queued: skip those <= `sent`.

@@ -2391,6 +2391,7 @@ dependencies = [
  "dirs",
  "futures-util",
  "jait-proto",
+ "jait-term",
  "libc",
  "rusqlite",
  "serde",
