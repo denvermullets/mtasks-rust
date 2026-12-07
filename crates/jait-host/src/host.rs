@@ -35,6 +35,8 @@ pub struct Ctx {
     pub status: crate::status::Status,
     /// The idle-sleep assertion, held while any Terminal is Open (JRST-815).
     pub sleep: crate::sleep::SleepGuard,
+    /// Git bar data for attached Terminals (JRST-807).
+    pub git: crate::git_watch::GitWatch,
 }
 
 impl Ctx {
@@ -131,9 +133,11 @@ impl Host {
             live,
             status: Default::default(),
             sleep: crate::sleep::SleepGuard::system(),
+            git: Default::default(),
         });
         crate::live::spawn_reaper(&ctx, exits);
         crate::status::spawn(&ctx);
+        crate::git_watch::spawn(&ctx);
         let (stop, stop_rx) = watch::channel(false);
         let task = tokio::spawn(accept_loop(listener, ctx.clone(), stop_rx));
         Ok(Host { ctx, socket_path, stop, task: Some(task) })
