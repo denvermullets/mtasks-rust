@@ -39,7 +39,7 @@ use crate::db::panel_states::StoredPanel;
 use crate::tabs::TabId;
 use crate::window_arrangement::{arrange, Arrangement, Inputs, SidebarSide};
 use super::{
-    active_term_theme, Closing, MouseAction, MouseInput, Scope, SpawnConfig, TerminalId, Terminals,
+    active_term_theme, Closing, MouseAction, MouseInput, Scope, TerminalId, Terminals,
     WheelInput,
 };
 /// How often the activity tick runs (JRST-640).
@@ -438,9 +438,9 @@ pub struct TerminalState {
     mirrors: super::mirror::Mirrors,
     theme_key: &'static str,
     error: Option<String>,
-    /// Restored Terminals whose shell failed to start; `sync` doesn't retry
-    /// them every message. Restart does.
-    start_failed: Vec<TerminalId>,
+    /// A drag (a chip, or the panel's grip) is in progress: the Host is told
+    /// to hold Pane sizes back until it ends (`host_wants().holding`).
+    dragging: bool,
     /// Terminals whose program is waiting on the person (attention.rs).
     attention: HashMap<TerminalId, Need>,
     /// Banners to post, for the app to take (`take_alerts`).
@@ -531,9 +531,9 @@ impl TerminalState {
             sent_visible: HashMap::new(),
             sent_size: HashMap::new(),
             mirrors: super::mirror::Mirrors::default(),
+            dragging: false,
             theme_key: t::tok().key,
             error: None,
-            start_failed: Vec::new(),
             attention: HashMap::new(),
             alerts: Vec::new(),
             window_focused: true,
@@ -697,7 +697,7 @@ impl TerminalState {
         if scope.is_some() {
             self.sync(scope);
         }
-        self.terminals.end_drag();
+        self.dragging = false;
     }
 
     pub fn update(&mut self, message: TerminalMessage, scope: Option<&Scope>) -> Task<Message> {
@@ -859,7 +859,7 @@ impl TerminalState {
                 }
                 let moving = g.moving;
                 if starts {
-                    self.terminals.begin_drag();
+                    self.dragging = true;
                 }
                 // The panel follows the nearest edge, live. Outside the window
                 // it stays where it was: a release there reverts.
@@ -902,7 +902,7 @@ impl TerminalState {
                     return Task::none();
                 };
                 if c.sample(x, y, inside) {
-                    self.terminals.begin_drag();
+                    self.dragging = true;
                 }
             }
             TerminalMessage::ChipLeft => {
@@ -955,22 +955,9 @@ impl TerminalState {
                 self.panel.visible = false;
                 self.focused = false;
             }
-            TerminalMessage::New => {
-                if let Some(scope) = scope {
-                    self.panel.visible = true;
-                    self.focused = true;
-                    // It takes the first empty Pane, else the focused one (the
-                    // Terminal there goes back to the strip on its own).
-                    let slot = self.panel.slot_for_new();
-                    self.create(scope, slot);
-                }
-            }
-            TerminalMessage::NewIn(slot) => {
-                if let Some(scope) = scope {
-                    self.focused = true;
-                    self.create(scope, slot);
-                }
-            }
+            // The App turns these into a Host `Create` (`host_create`); no
+            // shell starts here.
+            TerminalMessage::New | TerminalMessage::NewIn(_) => {}
             TerminalMessage::Select(id) => {
                 self.renaming = None;
                 if scope.is_some_and(|s| self.owned_by(s).contains(&id)) {
@@ -1002,7 +989,9 @@ impl TerminalState {
                 }
             }
             TerminalMessage::Split => {
-                let Some(scope) = scope else { return Task::none() };
+                if scope.is_none() {
+                    return Task::none();
+                }
                 // The focused pane splits along its longer side; the new pane
                 // starts empty and the new shell takes it.
                 let Some(slot) = self.panel.split(self.body(), self.dock) else {
@@ -1012,7 +1001,8 @@ impl TerminalState {
                 self.sent_size.clear();
                 self.panel.visible = true;
                 self.focused = true;
-                self.create(scope, slot);
+                // The new Pane starts empty; the Host makes the Terminal for it.
+                return Task::done(Message::Terminal(TerminalMessage::NewIn(slot)));
             }
             TerminalMessage::ShowClaudePanel => {
                 self.actions_menu = false;
@@ -1114,8 +1104,8 @@ impl TerminalState {
             }
             TerminalMessage::CloseConfirmed(id) => self.close(id),
             TerminalMessage::Restart(id) => {
-                if !self.host_restart_ended(id) && !self.host_restart_exited(id) {
-                    self.restart(id)
+                if !self.host_restart_ended(id) {
+                    self.host_restart_exited(id);
                 }
             }
             TerminalMessage::PickDir => {
@@ -1248,6 +1238,15 @@ impl TerminalState {
         }
         let on_screen = scope.is_some() && self.panel.visible;
         self.on_screen = on_screen;
+        // The cell is measured once, when the panel is first on screen; Pane
+        // sizes (the Host's `ReportSize`) come from it.
+        if on_screen && self.cell.is_none() {
+            let cell = terminal_panel::measure_cell(self.font);
+            self.cell = Some(cell);
+            for pane in &mut self.panes {
+                pane.set_cell(cell);
+            }
+        }
         if let Some(s) = scope {
             let owned = self.owned_by(s);
             // Groups lose Terminals closed or moved to another Tab. With
@@ -1260,16 +1259,7 @@ impl TerminalState {
             }
             self.panel.reconcile(&owned);
         }
-        let mut shown = if scope.is_some() { self.panel.slots() } else { [None; MAX_PANES] };
-        // A restored Terminal starts its shell when a pane first shows it
-        // (`start_restored` puts the new id in the panel).
-        if on_screen {
-            for (slot, pane) in shown.iter_mut().enumerate() {
-                if let Some(started) = pane.and_then(|id| self.start_restored(id, slot)) {
-                    *pane = Some(started);
-                }
-            }
-        }
+        let shown = if scope.is_some() { self.panel.slots() } else { [None; MAX_PANES] };
         for (slot, ((new, old), pane)) in shown.iter().zip(self.shown.iter()).zip(self.panes.iter_mut()).enumerate() {
             if new != old {
                 pane.reset();
@@ -1338,18 +1328,18 @@ impl TerminalState {
     /// A drag started (chip or panel grip): hold every Terminal's grid resize
     /// until `end_drag`. `sync` keeps running; its resizes are held.
     pub fn begin_drag(&mut self) {
-        self.terminals.begin_drag();
+        self.dragging = true;
     }
 
     /// The drag ended, dropped or cancelled: each Terminal whose size ended
     /// different gets one resize. Harmless when no drag is on.
     pub fn end_drag(&mut self) {
-        self.terminals.end_drag();
+        self.dragging = false;
     }
 
     /// Whether a drag is holding resizes back.
     pub fn is_dragging(&self) -> bool {
-        self.terminals.is_dragging()
+        self.dragging
     }
 
     /// Apply the Terminal font from config, live. The cell is measured again;
@@ -2684,82 +2674,6 @@ impl TerminalState {
         Task::batch(tasks)
     }
 
-    /// Start the shell of a restored record in its working directory (home if
-    /// that is gone, as for any spawn). Returns the shell's id.
-    fn start_restored(&mut self, id: TerminalId, slot: usize) -> Option<TerminalId> {
-        let rec = self.roster.unstarted(id)?.clone();
-        if self.start_failed.contains(&id) || self.hosted.contains(&rec.key) {
-            return None;
-        }
-        match self.spawn(&rec.team, rec.cwd, slot) {
-            Some(new) => {
-                self.roster.replace_id(id, new);
-                self.panel.replace_id(id, new);
-                Some(new)
-            }
-            None => {
-                self.start_failed.push(id);
-                None
-            }
-        }
-    }
-
-    fn restart(&mut self, id: TerminalId) {
-        let Some(rec) = self.roster.get(id).cloned() else { return };
-        self.start_failed.retain(|f| *f != id);
-        if !self.terminals.is_exited(id) {
-            return;
-        }
-        let slot = self.shown.iter().position(|p| *p == Some(id)).unwrap_or(0);
-        let Some(new) = self.spawn(&rec.team, rec.cwd.clone(), slot) else { return };
-        self.roster.replace_id(id, new);
-        self.attention.remove(&id);
-        if let Some(old) = self.terminals.close(id) {
-            self.closing.retain(|c| !c.is_done());
-            self.closing.push(old);
-        }
-        self.sent_visible.remove(&id);
-        self.sent_size.remove(&id);
-        self.panel.replace_id(id, new);
-        self.shown = self.panel.slots();
-        self.focused = true;
-    }
-
-    /// Start a shell for `team`; shows the error in the strip on failure.
-    /// `slot` is the pane it starts in, whose size it takes.
-    fn spawn(&mut self, team: &str, cwd: Option<std::path::PathBuf>, slot: usize) -> Option<TerminalId> {
-        let font = self.font;
-        let cell = *self.cell.get_or_insert_with(|| terminal_panel::measure_cell(font));
-        for pane in &mut self.panes {
-            pane.set_cell(cell);
-        }
-        let (cols, rows) = panel::spawn_grid(self.grid(cell, slot));
-        if let Some(note) = cwd.as_deref().and_then(unusable_dir_notice) {
-            if !self.notices.contains(&note) {
-                self.notices.push(note);
-            }
-        }
-        let config = SpawnConfig {
-            team: team.to_string(),
-            cols,
-            rows,
-            theme: active_term_theme(),
-            cwd,
-            program: None,
-        };
-        match self.terminals.spawn(config) {
-            Ok(id) => {
-                self.error = None;
-                self.sent_size.insert(id, (cols, rows));
-                Some(id)
-            }
-            Err(e) => {
-                self.error = Some(format!("could not start a shell: {e}"));
-                None
-            }
-        }
-    }
-
     /// JRST-826: what a New Terminal asks of the Host: the `Create` call and
     /// the Pane it will take. Opens the panel like a local New does.
     pub fn host_create(&mut self, message: &TerminalMessage, scope: &Scope) -> Option<(jait_proto::control::Call, usize)> {
@@ -2775,6 +2689,11 @@ impl TerminalState {
             let taken: Vec<&str> = self.roster.of_tab(scope.tab).map(|r| r.name.as_str()).collect();
             super::roster::default_name(label, &taken)
         };
+        if let Some(note) = self.dir_for(scope).and_then(|d| unusable_dir_notice(d)) {
+            if !self.notices.contains(&note) {
+                self.notices.push(note);
+            }
+        }
         let cwd = self.dir_for(scope).map(|d| d.to_string_lossy().into_owned());
         let has_team = scope.team != Scope::NO_TEAM;
         let call = jait_proto::control::Call::Create {
@@ -2895,17 +2814,6 @@ impl TerminalState {
     /// Host calls the strip's changes call for since the last take.
     pub fn take_outgoing(&mut self) -> Vec<HostOp> {
         std::mem::take(&mut self.outgoing)
-    }
-
-    /// Start a Terminal in the Tab of `scope`, in pane `slot`.
-    fn create(&mut self, scope: &Scope, slot: usize) {
-        let cwd = self.dir_for(scope).cloned();
-        if let Some(id) = self.spawn(&scope.team, cwd.clone(), slot) {
-            let label = self.team_labels.get(&scope.team).map(String::as_str);
-            self.roster.add_labeled(id, scope, cwd, label);
-            self.focus_slot(slot);
-            self.place(self.panel.focused_pane, id);
-        }
     }
 
     fn refresh_frame(&mut self) {
@@ -3189,9 +3097,11 @@ impl TerminalState {
         self.panel.focused_terminal().and_then(|id| self.roster.key_of(id))
     }
 
-    /// The grid (cols, rows) the engine was last told for `id`.
+    /// The grid (cols, rows) the Pane showing `id` works out to; `None` when
+    /// it is in no Pane or the cell is unmeasured.
     pub fn grid_of(&self, id: TerminalId) -> Option<(u16, u16)> {
-        self.terminals.entries.get(&id).map(|e| e.size)
+        let slot = self.shown.iter().position(|p| *p == Some(id))?;
+        Some(self.grid(self.cell?, slot))
     }
 }
 
@@ -3269,7 +3179,8 @@ mod tests {
         assert!(t.roster.get(id).is_some_and(|r| !r.shell));
         assert_eq!(t.shown[slot], Some(id));
         // Showing it never starts a local shell.
-        assert!(t.start_restored(id, slot).is_none());
+        t.sync(Some(&scope));
+        assert!(t.terminals.ids().is_empty());
         // The Host closing it removes it from strip and pane.
         t.host_closed("h1");
         assert!(t.id_of_key("h1").is_none());
@@ -4178,7 +4089,12 @@ mod tests {
         let mut t = grid_of_four();
         let _ = t.update(TerminalMessage::CyclePane(1), Some(&a()));
         let displaced = t.focused_terminal().unwrap();
-        let _ = t.update(TerminalMessage::New, Some(&a()));
+        // The Host makes it: the Create names the focused Pane, the adopt fills it.
+        let (_, slot) = t.host_create(&TerminalMessage::New, &a()).expect("a call");
+        assert_eq!(slot, 1);
+        t.host_expect("h1".into(), a(), slot);
+        t.host_adopt("h1", "Terminal 5", Scope::tab_n(1));
+        assert!(t.host_place_expected());
         let new = t.focused_terminal().unwrap();
         assert_ne!(new, displaced);
         assert_eq!((t.panel.pane_count(), t.panel.focused_pane), (4, 1), "same split, same focus");
@@ -4326,10 +4242,67 @@ mod tests {
         assert!(!t.stored_panel().visible);
     }
 
+    /// The Host's facts for hosted Terminals h1, h2: `waiting` need you.
+    fn host_rows(waiting: &[&str]) -> Option<std::collections::HashMap<String, crate::terminal_list::HostFact>> {
+        use crate::terminal_list::{Bucket, HostFact};
+        Some(
+            ["h1", "h2"]
+                .iter()
+                .enumerate()
+                .map(|(i, k)| {
+                    let need = waiting.contains(k);
+                    let fact = HostFact {
+                        bucket: if need { Bucket::NeedsYou } else { Bucket::Idle },
+                        busy: false,
+                        name: k.to_string(),
+                        position: i as u32,
+                        need: need.then_some(Need::Done),
+                    };
+                    (k.to_string(), fact)
+                })
+                .collect(),
+        )
+    }
+
+    /// What Cmd+P does: reveal the top Needs-you row of the list. The Host
+    /// clears the need once the person looks (JRST-805); `still` is what it
+    /// then reports as waiting.
+    fn press_cmd_p(t: &mut TerminalState, tick: u64, still: &[&str]) -> Option<TerminalId> {
+        let tabs = [(Scope::tab_n(1), "t".to_string())];
+        let now = std::time::Instant::now() + std::time::Duration::from_secs(tick);
+        t.refresh_list(&tabs, Some(Scope::tab_n(1)), now);
+        let id = t.list().first_needing_you()?;
+        t.reveal(id, Some(&a()));
+        t.set_host_facts(host_rows(still));
+        t.refresh_list(&tabs, Some(Scope::tab_n(1)), now + std::time::Duration::from_millis(1));
+        Some(id)
+    }
+
+    #[test]
+    fn cmd_p_walks_the_terminals_that_need_you_in_list_order_then_does_nothing() {
+        let mut t = TerminalState::new();
+        t.host_adopt("h1", "h1", Scope::tab_n(1));
+        t.host_adopt("h2", "h2", Scope::tab_n(1));
+        let h1 = t.id_of_key("h1").unwrap();
+        t.set_host_facts(host_rows(&["h1", "h2"]));
+        let tabs = [(Scope::tab_n(1), "t".to_string())];
+        t.refresh_list(&tabs, Some(Scope::tab_n(1)), std::time::Instant::now());
+        let needing = crate::terminal_list::Bucket::NeedsYou;
+        let order: Vec<_> = t.list().rows.iter().filter(|r| r.bucket == needing).map(|r| r.id).collect();
+        assert_eq!(order.len(), 2);
+        let other = if order[0] == h1 { "h2" } else { "h1" };
+        assert_eq!(press_cmd_p(&mut t, 1, &[other]), Some(order[0]));
+        assert_eq!(t.focused_terminal(), Some(order[0]));
+        assert_eq!(press_cmd_p(&mut t, 2, &[]), Some(order[1]));
+        assert_eq!(t.focused_terminal(), Some(order[1]));
+        assert_eq!(press_cmd_p(&mut t, 3, &[]), None, "nothing is waiting any more");
+        assert_eq!(t.focused_terminal(), Some(order[1]), "a no-op leaves the focus alone");
+    }
+
     // The Terminals section's list (JRST-639), over real /bin/sh shells.
 
     fn open_sh(t: &mut TerminalState, tab: u128) -> TerminalId {
-        let config = SpawnConfig {
+        let config = crate::terminal::SpawnConfig {
             team: "a".into(),
             cols: 80,
             rows: 24,

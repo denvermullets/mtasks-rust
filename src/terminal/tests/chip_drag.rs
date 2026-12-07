@@ -265,7 +265,7 @@ fn a_dropped_terminal_leaves_its_parked_group() {
 }
 
 #[test]
-fn pty_grids_hold_during_the_drag_and_update_once_on_the_drop() {
+fn pane_sizes_are_held_during_the_drag_and_change_once_on_the_drop() {
     // k1 | k2 with unequal shares, so a swap changes both grids.
     let mut t = TerminalState::new();
     t.restore_records(["k1", "k2", "k3", "k4"].map(record).to_vec());
@@ -285,9 +285,10 @@ fn pty_grids_hold_during_the_drag_and_update_once_on_the_drop() {
     send(&mut t, M::ChipMove(at.0, at.1));
     t.sync(Some(&scope()));
     assert_eq!((t.grid_of(a), t.grid_of(b)), before, "nothing resizes mid-drag");
+    assert!(t.host_wants(|_| true).holding, "the Host is told to hold sizes");
     send(&mut t, M::ChipEnd);
     assert_eq!((t.grid_of(a), t.grid_of(b)), (before.1, before.0), "each took the other's Pane size");
-    assert!(!t.is_dragging());
+    assert!(!t.is_dragging() && !t.host_wants(|_| true).holding);
 }
 
 #[test]
@@ -493,7 +494,7 @@ fn an_edge_drop_that_changes_nothing_does_nothing() {
 }
 
 #[test]
-fn an_edge_drop_is_stored_and_resizes_each_terminal_once_on_the_drop() {
+fn an_edge_drop_is_stored_and_changes_each_pane_size_once_on_the_drop() {
     let mut t = docked(Dock::Bottom, "single", [Some("k1"), None, None, None]);
     let a = id(&t, "k1");
     let whole = t.grid_of(a);
