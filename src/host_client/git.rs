@@ -34,7 +34,7 @@ impl HostGit {
         had
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn get(&self, terminal_id: &str) -> Option<&Arc<GitBar>> {
         self.bars.get(terminal_id)
     }

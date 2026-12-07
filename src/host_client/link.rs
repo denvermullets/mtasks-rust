@@ -114,8 +114,6 @@ pub struct Banner {
     pub body: String,
 }
 
-// The reads below are the API later Host tickets (818-833) build on.
-#[allow(dead_code)]
 impl HostState {
     pub fn new() -> HostState {
         HostState {
@@ -159,6 +157,7 @@ impl HostState {
     }
 
     /// The reason to show while the Host is down; `None` in every other state.
+    #[cfg(test)]
     pub fn down_reason(&self) -> Option<&str> {
         match &self.link {
             Link::Down { why } => Some(why),
@@ -167,6 +166,7 @@ impl HostState {
     }
 
     /// The Host's version and how it sits against ours, while it refused us.
+    #[cfg(test)]
     pub fn outdated(&self) -> Option<(ProtocolVersion, Compat)> {
         match self.link {
             Link::Outdated { host, compat } => Some((host, compat)),
@@ -182,6 +182,7 @@ impl HostState {
 
     /// Whether anything may start a new connection on its own. False once the
     /// crash loop tripped; Retry is the only way out.
+    #[cfg(test)]
     pub fn may_reconnect(&self) -> bool {
         !self.failing
     }

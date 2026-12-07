@@ -45,10 +45,7 @@ use tokio::sync::mpsc;
 
 pub use connection::stream;
 pub use spawn::{owns_host, stop_owned, wait_until_gone};
-#[allow(unused_imports)]
-pub use link::{Answer, Banner, HostState, Link, Pending};
-#[allow(unused_imports)]
-pub use roster::{Applied, HostRoster};
+pub use link::{Answer, HostState, Link, Pending};
 
 /// What the connection task tells the app.
 #[derive(Debug, Clone)]
