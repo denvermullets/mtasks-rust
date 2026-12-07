@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use jait_proto::control::Event;
+use jait_proto::control::{Event, TerminalState};
 use rusqlite::Connection;
 use tokio::sync::{broadcast, watch};
 use tokio::task::{JoinHandle, JoinSet};
@@ -35,6 +35,14 @@ impl Ctx {
     /// Push an event to every connected client. No clients is fine.
     pub fn broadcast(&self, event: Event) {
         let _ = self.events.send(event);
+    }
+
+    /// Is this Terminal Busy (a program other than the shell is running in
+    /// the foreground)? The seam `close` asks before ending a shell. Today it
+    /// reads the roster's `busy` flag, which nothing sets yet (JRST-795/804
+    /// fill it from the PTY); a Stopped Terminal is never Busy.
+    pub fn is_busy(&self, terminal_id: &str) -> bool {
+        self.roster.get(terminal_id).is_some_and(|e| e.busy && e.state != TerminalState::Stopped)
     }
 
     /// Record these Terminals as Open (durable, one transaction) and clear
