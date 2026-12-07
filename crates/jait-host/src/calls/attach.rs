@@ -2,6 +2,7 @@
 //! Terminal in its record's working directory, then the client gets a snapshot
 //! and every Output frame after it (see `crate::live`).
 
+use jait_proto::hello::SnapshotFormat;
 use jait_proto::control::{AttachResult, ErrorCode, RequestId, Response};
 
 use crate::host::Ctx;
@@ -18,7 +19,10 @@ pub async fn resume(
     last_seq: u64,
 ) -> Response {
     match ctx.resume(session, &terminal_id, last_seq).await {
-        Ok((seq, replayed)) => Response::ok(id, &jait_proto::control::ResumeResult { seq, replayed }),
+        Ok((seq, replayed)) => {
+            let reemit = !replayed && session.snapshot_format == SnapshotFormat::VtReemit;
+            Response::ok(id, &jait_proto::control::ResumeResult { seq, replayed, reemit })
+        }
         Err(AttachError::NotFound) => Response::err(id, ErrorCode::NotFound, "no such open Terminal"),
         Err(AttachError::Internal(m)) => Response::err(id, ErrorCode::Internal, m),
     }
@@ -26,7 +30,10 @@ pub async fn resume(
 
 pub async fn handle(ctx: &Ctx, session: &Session, id: RequestId, terminal_id: String) -> Response {
     match ctx.attach(session, &terminal_id).await {
-        Ok(seq) => Response::ok(id, &AttachResult { seq }),
+        Ok(seq) => {
+            let reemit = session.snapshot_format == SnapshotFormat::VtReemit;
+            Response::ok(id, &AttachResult { seq, reemit })
+        }
         Err(AttachError::NotFound) => Response::err(id, ErrorCode::NotFound, "no such Terminal"),
         Err(AttachError::Internal(m)) => Response::err(id, ErrorCode::Internal, m),
     }

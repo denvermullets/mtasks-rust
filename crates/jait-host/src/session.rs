@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use jait_proto::control::{ClientKind, Decoded, Event, Request, ServerMessage};
-use jait_proto::hello::{self, Hello, HelloAnswer, ProtocolVersion};
+use jait_proto::hello::{self, Hello, HelloAnswer, ProtocolVersion, SnapshotFormat};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
@@ -31,6 +31,10 @@ pub struct Session {
     pub id: u64,
     pub client: ClientKind,
     pub device_name: Option<String>,
+    /// What the hello negotiated for catch-up snapshots (JRST-784/814): sent on
+    /// attach, resume and catch-up. `VtReemit` when the client reads no format
+    /// the Host writes.
+    pub snapshot_format: SnapshotFormat,
     out: mpsc::UnboundedSender<Message>,
 }
 
@@ -116,7 +120,12 @@ pub async fn serve(ctx: Arc<Ctx>, mut ws: Connection, mut stop: watch::Receiver<
     let (out, mut out_rx) = mpsc::unbounded_channel();
     static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let session = Session { id, client: admitted.kind, device_name: admitted.device_name, out };
+    let snapshot_format = match &answer {
+        HelloAnswer::Accepted { snapshot_format, .. } => *snapshot_format,
+        _ => SnapshotFormat::VtReemit,
+    };
+    let session =
+        Session { id, client: admitted.kind, device_name: admitted.device_name, snapshot_format, out };
     // The full roster goes right after the answer, whatever revision the client
     // last saw (a resume with an old revision just gets a fresh full roster).
     // Subscribed above, so a delta may already be queued: skip those <= `sent`.

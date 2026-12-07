@@ -26,7 +26,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 
 use jait_proto::control::TerminalState;
-use jait_proto::envelope::{split_output, split_snapshot, Body, Frame, Size};
+use jait_proto::envelope::{split_output, split_reemit, split_snapshot, Body, Frame, Size};
+use jait_proto::hello::SnapshotFormat;
 use jait_term::engine::{Cmd, Engine, Tap, Wake};
 use jait_term::{SpawnConfig, TermTheme};
 use tokio::sync::{mpsc, oneshot};
@@ -241,6 +242,39 @@ pub fn default_theme() -> TermTheme {
     }
 }
 
+/// The frames that bring a client up to date as of a seq, in the format it
+/// negotiated: a binary snapshot, or for `VtReemit` a `Resize` frame (the
+/// re-emit bytes carry no size) followed by `VtReemit` frames, all at that seq.
+/// Run on the engine thread (`Cmd::Inspect`); the returned closure takes the
+/// stream's seq (read under its lock) and builds the frames. Every path that
+/// sends a snapshot (attach, resume fallback, catch-up) goes through this.
+fn catch_up_frames(
+    emu: &mut jait_term::engine::emulator::Emulator,
+    format: SnapshotFormat,
+    id: &str,
+) -> Result<Box<dyn FnOnce(u64) -> Vec<Frame>>, String> {
+    let id = id.to_string();
+    match format {
+        SnapshotFormat::Versioned(_) => {
+            let snap = emu.snapshot().map_err(|e| format!("snapshot failed: {e:?}"))?;
+            Ok(Box::new(move |seq| {
+                split_snapshot(&id, seq, &snap.bytes, snap.ready_offset).unwrap_or_default()
+            }))
+        }
+        SnapshotFormat::VtReemit => {
+            emu.invalidate();
+            let bytes = jait_term::reemit::encode(emu);
+            let (cols, rows, cw, ch) = emu.size();
+            let size = Size { cols, rows, cell_w: cw as u16, cell_h: ch as u16 };
+            Ok(Box::new(move |seq| {
+                let mut frames = vec![Frame::new(&id, seq, Body::Resize(size))];
+                frames.extend(split_reemit(&id, seq, &bytes).unwrap_or_default());
+                frames
+            }))
+        }
+    }
+}
+
 impl Ctx {
     /// Attach `session` to Terminal `id`: start it if Stopped (its record's
     /// working directory; roster -> Idle, durable Open mark), then send the
@@ -272,15 +306,15 @@ impl Ctx {
         let (tx, rx) = oneshot::channel();
         let sink = session.sink();
         let session_id = session.id;
+        let format = session.snapshot_format;
         let terminal_id = id.to_string();
         let sent = self.live.with_running(id, |run| {
             let stream = run.stream.clone();
             run.engine.send(Cmd::Inspect(Box::new(move |emu| {
-                let result = emu.snapshot().map_err(|e| format!("snapshot failed: {e:?}"));
-                let _ = tx.send(result.map(|snap| {
+                let result = catch_up_frames(emu, format, &terminal_id);
+                let _ = tx.send(result.map(|make| {
                     let mut s = stream.lock().unwrap_or_else(|p| p.into_inner());
-                    let frames = split_snapshot(&terminal_id, s.seq, &snap.bytes, snap.ready_offset)
-                        .unwrap_or_default();
+                    let frames = make(s.seq);
                     let encoded: Vec<Vec<u8>> =
                         frames.iter().filter_map(|f| f.encode().ok()).collect();
                     let ok = encoded.iter().all(|f| sink.send_binary(f.clone()));

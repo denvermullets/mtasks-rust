@@ -708,6 +708,11 @@ impl Emulator {
         self.term.vt_write(bytes);
     }
 
+    /// The grid size and cell size in pixels: (cols, rows, cell_w, cell_h).
+    pub fn size(&self) -> (u16, u16, u32, u32) {
+        *self.size.lock().unwrap()
+    }
+
     /// Encode this Terminal as a snapshot: screens first, READY, then history (ADR 0009).
     pub fn snapshot(&mut self) -> Result<Snapshot, SnapshotError> {
         snapshot::encode(&mut self.term)
