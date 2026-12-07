@@ -34,6 +34,8 @@ pub struct Session {
     pub id: u64,
     pub client: ClientKind,
     pub device_name: Option<String>,
+    /// The Paired device's id (`None` for the desktop); JRST-857.
+    pub device_id: Option<String>,
     /// How the connection arrived; `Tailnet` carries the WhoIs identity (JRST-850).
     pub origin: Origin,
     /// What the hello negotiated for catch-up snapshots (JRST-784/814): sent on
@@ -175,8 +177,20 @@ pub async fn serve<S>(
         HelloAnswer::Accepted { snapshot_format, .. } => *snapshot_format,
         _ => SnapshotFormat::VtReemit,
     };
-    let session =
-        Session { id, client: admitted.kind, device_name: admitted.device_name, origin, snapshot_format, out };
+    let session = Session {
+        id,
+        client: admitted.kind,
+        device_name: admitted.device_name,
+        device_id: admitted.device_id,
+        origin,
+        snapshot_format,
+        out,
+    };
+    // A device connection can be ended from outside (removed, unpaired, voided).
+    let mut kill = match &session.device_id {
+        Some(device) => Some(ctx.device_sessions.register(session.id, device)),
+        None => None,
+    };
     // The full roster goes right after the answer, whatever revision the client
     // last saw (a resume with an old revision just gets a fresh full roster).
     // Subscribed above, so a delta may already be queued: skip those <= `sent`.
@@ -243,8 +257,18 @@ pub async fn serve<S>(
                 let _ = ws.send(close(CloseCode::Away, "host stopping")).await;
                 break;
             }
+            _ = async {
+                match kill.as_mut() {
+                    Some(k) => { let _ = k.changed().await; }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                let _ = ws.send(close(CloseCode::Policy, "device removed")).await;
+                break;
+            }
         }
     }
+    ctx.device_sessions.unregister(session.id);
     // However the connection ended, it stops receiving streams (the loop only
     // leaves by `break`).
     ctx.live.detach_all(session.id);

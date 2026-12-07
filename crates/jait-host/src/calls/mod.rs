@@ -37,6 +37,8 @@ mod restart_to_update;
 mod stop;
 mod stop_all;
 mod tailnet;
+mod unpair;
+mod remove_device;
 
 use crate::host::Ctx;
 use crate::session::Session;
@@ -59,6 +61,7 @@ pub fn is_local_only(call: &Call) -> bool {
             | Call::BeginPairing
             | Call::EndPairing
             | Call::ListDevices
+            | Call::RemoveDevice { .. }
             | Call::Tailnet
             | Call::SetTheme { .. }
     )
@@ -89,6 +92,8 @@ pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
         }
         Call::BeginPairing => begin_pairing::handle(ctx, session, req.id).await,
         Call::EndPairing => end_pairing::handle(ctx, session, req.id).await,
+        Call::RemoveDevice { device_id } => remove_device::handle(ctx, req.id, device_id).await,
+        Call::Unpair {} => unpair::handle(ctx, session, req.id).await,
         Call::ListDevices => list_devices::handle(ctx, req.id).await,
         Call::Create { tab_id, name, cwd, team_id, project_id } => {
             create::handle(ctx, session, req.id, create::Fields { tab_id, name, cwd, team_id, project_id }).await

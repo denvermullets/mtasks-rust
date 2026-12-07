@@ -535,7 +535,15 @@ fn device_rows<'a>(form: &'a SettingsFormState, now: i64) -> Vec<Element<'a, Mes
                             .size(type_scale::XS)
                             .color(t::text_muted()),
                     );
-                row![left, iced::widget::space::horizontal(), right].align_y(Alignment::Center).into()
+                row![
+                    left,
+                    iced::widget::space::horizontal(),
+                    right,
+                    secondary_button("Remove".into(), Some(Message::RemoveDevice(d.id.clone())))
+                ]
+                .spacing(space::S3)
+                .align_y(Alignment::Center)
+                .into()
             })
             .collect(),
     }
