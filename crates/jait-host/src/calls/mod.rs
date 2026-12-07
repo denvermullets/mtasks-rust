@@ -20,6 +20,7 @@ mod import;
 mod retarget;
 mod set_tabs;
 mod rename;
+mod stop_all;
 
 use crate::host::Ctx;
 use crate::session::Session;
@@ -42,6 +43,7 @@ pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
         }
         Call::SetTabs { tabs } => set_tabs::handle(ctx, session, req.id, tabs).await,
         Call::ListTabs => set_tabs::list(ctx, req.id).await,
+        Call::StopAll => stop_all::handle(ctx, session, req.id).await,
         Call::List => Response::ok(req.id, &ctx.roster.snapshot()),
         // `Unknown` never reaches dispatch (decode ignores it).
         _ => Response::err(req.id, ErrorCode::Invalid, "unsupported call"),

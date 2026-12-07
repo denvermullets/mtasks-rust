@@ -558,3 +558,23 @@ fn a_release_with_nowhere_to_drop_fades_the_ghost_and_a_drop_does_not() {
     drag_chip_to(&mut t, "k3", at);
     assert!(t.fading_ghost(Instant::now()).is_none(), "a drop that worked leaves no ghost");
 }
+
+#[test]
+fn unknown_panes_are_held_until_the_host_answers() {
+    let mut t = TerminalState::new();
+    t.restore_records(["k1"].map(record).to_vec());
+    let stored = StoredPanel {
+        visible: true,
+        height: Some(300.0),
+        tree: Some(shape_json("columns", [Some("k1"), Some("k2"), None, None])),
+        ..StoredPanel::default()
+    };
+    // Host down or slow: k2 is not known yet, and the layout is kept as stored.
+    t.restore_panel_when(&stored, false);
+    assert_eq!(t.stored_panel(), stored);
+    // The roster arrived: k2 is still unknown, so it goes and k1 stays.
+    assert!(t.release_held_panel());
+    assert_ne!(t.stored_panel(), stored);
+    assert_eq!(t.pane_keys().iter().flatten().collect::<Vec<_>>(), vec!["k1"]);
+    assert!(!t.release_held_panel());
+}

@@ -124,6 +124,9 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         confirm: bool,
     },
+    /// Stop every Open Terminal (local socket only): each shell ends, the
+    /// records stay Stopped, the Host keeps running (ADR 0008).
+    StopAll,
     /// Rename a Terminal. The name is the user's, never the program's title.
     /// An empty (or blank) name is refused.
     Rename { terminal_id: String, name: String },
@@ -166,6 +169,12 @@ pub struct TabInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetTabsResult {
     pub count: usize,
+}
+
+/// Result of [`Call::StopAll`]: how many Terminals were Open and are now Stopped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopAllResult {
+    pub stopped: usize,
 }
 
 /// Result of [`Call::Retarget`]: how many records changed.
@@ -536,6 +545,16 @@ mod tests {
         assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, call)));
         let r = AttachResult { seq: 9 };
         assert_eq!(Response::ok(6, &r).result_as::<AttachResult>(), Some(r));
+    }
+
+    #[test]
+    fn stop_all_roundtrips() {
+        let text = Request::new(3, Call::StopAll).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "stop_all");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(3, Call::StopAll)));
+        let r = StopAllResult { stopped: 2 };
+        assert_eq!(Response::ok(3, &r).result_as::<StopAllResult>(), Some(r));
     }
 
     #[test]

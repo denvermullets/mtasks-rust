@@ -1,7 +1,7 @@
 //! `close`: end a Terminal's shell and remove its record. A Busy Terminal
 //! needs `confirm`; without it nothing changes and the client asks the person.
-//! The roster delta goes out after the Terminal's last stream bytes (the
-//! shell is ended and drained first once JRST-795 owns the PTY).
+//! The roster delta goes out after the Terminal's last stream bytes (an
+//! Open Terminal's shell is ended and drained first).
 
 use jait_proto::control::{Done, ErrorCode, RequestId, Response};
 
@@ -16,8 +16,10 @@ pub async fn handle(ctx: &Ctx, _session: &Session, id: RequestId, terminal_id: S
     if !confirm && ctx.is_busy(&terminal_id) {
         return Response::err(id, ErrorCode::NeedsConfirm, "busy");
     }
-    // JRST-795: end the shell and flush its remaining stream bytes here,
-    // before the record goes and the delta is pushed.
+    // End an Open Terminal's shell first: `stop_terminal` reaps it and drains
+    // its last output to attached sessions, so those bytes precede the
+    // roster `removed` delta below.
+    ctx.stop_terminal(&terminal_id).await;
     {
         let db = ctx.db.lock().unwrap_or_else(|p| p.into_inner());
         let stored = runs::mark_stopped(&db, &[&terminal_id])
