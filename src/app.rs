@@ -6614,12 +6614,9 @@ impl App {
                 // Terminal has focus or what it runs, so they skip the sync.
                 let can_change_claude = !matches!(
                     m,
-                    crate::terminal::TerminalMessage::Wake
-                        | crate::terminal::TerminalMessage::Mouse(..)
+                    crate::terminal::TerminalMessage::Mouse(..)
                         | crate::terminal::TerminalMessage::Wheel(..)
                         | crate::terminal::TerminalMessage::Hover(..)
-                        | crate::terminal::TerminalMessage::GitTick
-                        | crate::terminal::TerminalMessage::GitLoaded(..)
                         | crate::terminal::TerminalMessage::Window(_)
                         | crate::terminal::TerminalMessage::BodySize(_)
                         | crate::terminal::TerminalMessage::GhostFadeTick

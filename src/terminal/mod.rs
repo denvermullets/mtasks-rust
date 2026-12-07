@@ -25,7 +25,7 @@ mod roster;
 mod state;
 mod types;
 
-pub use jait_term::{activity, attention, program, status};
+pub use jait_term::{attention, program, status};
 pub use attention::Need;
 pub use jait_term::engine::{self, Foreground, Wake};
 pub use jait_term::links;
