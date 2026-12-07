@@ -15,6 +15,7 @@ pub mod git;
 pub mod links;
 pub mod pointer;
 pub mod reemit;
+pub use engine::snapshot;
 pub mod types;
 
 pub use types::*;

@@ -7,6 +7,7 @@
 //! `!Send` libghostty state, so it lives on whichever one thread made it.
 use crate::contrast::{min_contrast, CONTRAST_FLOOR};
 use crate::pointer;
+use super::snapshot::{self, Snapshot, SnapshotError};
 use crate::types::*;
 use libghostty_vt::fmt::{Format, Formatter, FormatterOptions};
 use libghostty_vt::render::{CellIterator, CursorVisualStyle, Dirty, RowIterator};
@@ -592,6 +593,8 @@ impl Emulator {
         let mut term: Terminal<'static, 'static> = Terminal::new(cols, rows).unwrap();
         term.set_scrollback_max_lines(Some(scrollback_rows)).unwrap();
         term.set_scrollback_max_bytes(Some(SCROLLBACK_BYTES)).unwrap();
+        // Continuation tracking on, so a snapshot can be taken mid escape sequence (ADR 0009).
+        term.set_continuation_max_bytes(snapshot::CONTINUATION_MAX_BYTES).unwrap();
         term.set_terminfo_name("xterm-256color").unwrap();
         let w = reply.clone();
         term.on_pty_write(move |_t, d| w(d.to_vec())).unwrap();
@@ -675,6 +678,11 @@ impl Emulator {
     /// Parse bytes the program wrote.
     pub fn feed(&mut self, bytes: &[u8]) {
         self.term.vt_write(bytes);
+    }
+
+    /// Encode this Terminal as a snapshot: screens first, READY, then history (ADR 0009).
+    pub fn snapshot(&mut self) -> Result<Snapshot, SnapshotError> {
+        snapshot::encode(&mut self.term)
     }
 
     /// Resize the grid; the cell size is in pixels (rounded). Returns the
@@ -1037,6 +1045,44 @@ mod bytes_only {
         let f = emu.frame(false).unwrap();
         assert!(!f.alt);
         assert_eq!(f.lines()[0], "$ vim notes");
+    }
+
+    fn history_emulator() -> Emulator {
+        let mut emu = Emulator::new(80, 24, 10_000, &theme(), |_| {}, |_| {});
+        for i in 0..10_000 {
+            emu.feed(format!("line {i}\r\n").as_bytes());
+        }
+        emu
+    }
+
+    #[test]
+    fn snapshot_with_10k_lines_is_in_range_and_screen_part_is_small() {
+        let mut emu = history_emulator();
+        let s = emu.snapshot().unwrap();
+        assert_eq!(s.format, 1);
+        assert_eq!(&s.bytes[..8], b"GHOSTSNP");
+        println!("total {} ready {}", s.bytes.len(), s.ready_offset);
+        assert!(s.ready_offset < 10 * 1024, "screen part {} B", s.ready_offset);
+        assert!(s.bytes.len() > s.ready_offset);
+        assert!((80 * 1024..=180 * 1024).contains(&s.bytes.len()), "total {} B", s.bytes.len());
+    }
+
+    #[test]
+    fn snapshot_can_be_taken_in_the_middle_of_an_escape_sequence() {
+        let mut emu = emulator(Rc::default());
+        emu.feed(b"abc\x1b[31");
+        let s = emu.snapshot().expect("continuation tracking is on");
+        assert!(s.ready_offset <= s.bytes.len());
+    }
+
+    #[test]
+    fn alt_screen_state_is_in_the_part_before_ready() {
+        let mut emu = emulator(Rc::default());
+        emu.feed(b"$ vim\r\n\x1b[?1049h\x1b[2J\x1b[H~");
+        let s = emu.snapshot().unwrap();
+        let t = &s.bytes[..s.ready_offset];
+        let c = libghostty_vt::snapshot::Decoder::new_buf(t).unwrap().ready().unwrap();
+        assert!(c.terminal().mode(Mode::ALT_SCREEN_SAVE).unwrap());
     }
 
     #[test]
