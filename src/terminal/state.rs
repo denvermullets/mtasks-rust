@@ -59,6 +59,10 @@ pub enum HostOp {
     MoveToTab { key: String, tab: String },
     /// JRST-827: the Terminal took this place within its Tab.
     Reorder { key: String, index: u32 },
+    /// JRST-829: a folder's team/project mapping moved Terminals started on
+    /// (`team`, `project`) from `old` to `new` (the same decision the local
+    /// roster's `retarget` takes).
+    Retarget { team: String, project: Option<String>, old: Option<String>, new: Option<String> },
 }
 
 #[derive(Debug, Clone)]
@@ -1979,6 +1983,13 @@ impl TerminalState {
             let new = self.dir_at(&scope.team, p.as_deref()).cloned();
             if new != old {
                 self.roster.retarget(&scope.team, p.as_deref(), old.as_deref(), new.as_deref());
+                let text = |d: Option<&std::path::PathBuf>| d.map(|d| d.to_string_lossy().into_owned());
+                self.outgoing.push(HostOp::Retarget {
+                    team: scope.team.clone(),
+                    project: p.clone(),
+                    old: text(old.as_ref()),
+                    new: text(new.as_ref()),
+                });
             }
         }
     }
@@ -3297,6 +3308,25 @@ mod tests {
         assert!(t.take_record_changes_if_tabs_saved(false).is_empty());
         assert_eq!(t.take_record_changes_if_tabs_saved(true).len(), 1, "stored once the Tabs are");
         assert!(t.take_record_changes_if_tabs_saved(true).is_empty());
+    }
+
+    #[test]
+    fn a_new_folder_is_reported_to_the_host_per_start() {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a"), project_record("k2", "a", "p")]);
+        let _ = t.take_outgoing();
+        t.set_dir(&a(), Some("/work".into()));
+        let ops = t.take_outgoing();
+        assert_eq!(ops.len(), 2);
+        assert!(ops.contains(&HostOp::Retarget { team: "a".into(), project: None, old: None, new: Some("/work".into()) }));
+        assert!(ops.contains(&HostOp::Retarget {
+            team: "a".into(),
+            project: Some("p".into()),
+            old: None,
+            new: Some("/work".into())
+        }));
+        t.set_dir(&a(), Some("/work".into()));
+        assert!(t.take_outgoing().is_empty(), "no change, no call");
     }
 
     #[test]

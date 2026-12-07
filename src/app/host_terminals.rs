@@ -204,6 +204,14 @@ impl App {
         }
         let up = self.host.is_up();
         for op in ops {
+            if let HostOp::Retarget { team, project, old, new } = op {
+                // Folder following: the Host moves every record with this start
+                // label and old folder. Nothing to do while it is not up.
+                if up {
+                    self.host.handle().map(|h| h.call(terminals::retarget_call(&team, project.as_deref(), old, new)));
+                }
+                continue;
+            }
             let (key, call, tracked) = match op {
                 HostOp::Rename { key, name } => (key.clone(), Call::Rename { terminal_id: key, name }, false),
                 HostOp::Forget { key } => (key.clone(), Call::Close { terminal_id: key, confirm: true }, false),
@@ -213,6 +221,7 @@ impl App {
                 HostOp::Reorder { key, index } => {
                     (key.clone(), terminals::arrange_call(&key, Arrange::Reorder(index)), true)
                 }
+                HostOp::Retarget { .. } => continue,
             };
             let known = self.host.roster().get(&key).is_some();
             if terminals::route_existing(up, known) != Route::Host {
