@@ -38,6 +38,11 @@ pub fn start() -> Result<tokio::process::Child, String> {
     Ok(child)
 }
 
+/// Whether this process started a Host that is still its child.
+pub fn owns_host() -> bool {
+    OWNED.load(Ordering::SeqCst) != 0
+}
+
 /// Stop the Host this app started, if any: SIGINT makes it close its Terminals
 /// and exit cleanly (its Ctrl-C path); SIGKILL if it hasn't gone in `STOP_WAIT`.
 /// Blocking, called once on a Clean quit.

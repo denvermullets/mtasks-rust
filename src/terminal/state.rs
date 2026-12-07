@@ -1999,8 +1999,8 @@ impl TerminalState {
         self.terminals.any_busy()
     }
 
-    pub fn quit_plan(&self, confirmed: bool) -> panel::QuitPlan {
-        panel::quit_plan(self.any_busy(), confirmed, self.shutting_down)
+    pub fn quit_plan(&self, host_busy: bool, fate: crate::host_client::quit::Fate, confirmed: bool) -> panel::QuitPlan {
+        crate::host_client::quit::plan(self.any_busy(), host_busy, fate, confirmed, self.shutting_down)
     }
 
     /// Close every Terminal for quitting, and hand back every close in flight
