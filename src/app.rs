@@ -380,6 +380,11 @@ pub enum Message {
 
     // UI
     CloseModal,
+    /// The answer to the one-time "keep Terminals running in the background?"
+    /// question (JRST-835).
+    BackgroundTerminalsAnswered(bool),
+    /// The Login Item registration finished.
+    LoginItemRegistered(crate::host_client::login_item::Registered),
     /// `?`: open or focus the Shortcuts Tab.
     OpenShortcuts,
     /// A Terminals section row was clicked: go to that Terminal.
@@ -831,6 +836,9 @@ pub enum Modal {
     DeleteConfirm(String),
     /// Ask before closing a busy Terminal.
     TerminalCloseConfirm(crate::terminal::TerminalId),
+    /// The one-time question before the first Terminal (JRST-835); the
+    /// Terminal action that raised it waits in `App::background_ask_pending`.
+    BackgroundTerminalsAsk,
     /// Ask before quitting with a busy Terminal.
     QuitConfirm,
     /// "Restart to update?": Restart now with a busy Terminal. The Quit
@@ -1428,6 +1436,11 @@ pub struct App {
     claude_watcher: Option<crate::claude::watcher::CommandSender>,
     /// Dev-switch Host connection: link state, call handle and the roster.
     host: crate::host_client::HostState,
+    /// The Terminal action held back while the background question is open.
+    background_ask_pending: Option<crate::terminal::TerminalMessage>,
+    /// The Host confirmed the import of `terminal_records` (JRST-818); the
+    /// table is frozen from then on. Mirrors `db::host_import`.
+    host_import_confirmed: bool,
     /// Claude sessions running on this device now, as the watcher last said.
     claude_live: Vec<crate::claude::watcher::LiveSession>,
     /// The account's Usage as the watcher last read it.
@@ -4419,6 +4432,9 @@ impl App {
 impl App {
     pub fn new() -> (Self, Task<Message>) {
         let (config, config_error) = config::load();
+        let host_wanted = crate::host_client::wanted(crate::host_client::login_item::Answer::from_config(
+            config.terminal_background,
+        ));
         let mut updater = crate::updater::machine::UpdaterState::new(
             semver::Version::parse(env!("CARGO_PKG_VERSION")).expect("crate version is semver"),
         );
@@ -4626,7 +4642,11 @@ impl App {
             sync_paused_auth: false,
             updater,
             claude_watcher: None,
-            host: crate::host_client::HostState::new(crate::host_client::enabled()),
+            host: crate::host_client::HostState::new(host_wanted),
+            background_ask_pending: None,
+            host_import_confirmed: connection::open()
+                .and_then(|c| crate::db::host_import::is_confirmed(&c))
+                .unwrap_or(false),
             claude_live: Vec::new(),
             claude_usage: crate::claude::watcher::UsageState::NotSetUp,
             claude_gauges: Default::default(),
@@ -4812,6 +4832,19 @@ impl App {
         tab_bar::tab_span(self.config.sidebar_side, self.drawn_sidebar_width(), self.window_width)
     }
 
+    /// Whether this Terminal action is the first need for a Terminal in a
+    /// bundled build that hasn't asked about the background yet.
+    fn asks_background_first(&self, m: &crate::terminal::TerminalMessage) -> bool {
+        use crate::host_client::login_item::{startup_now, Answer, Startup};
+        use crate::terminal::TerminalMessage as T;
+        let creates = match m {
+            T::New | T::NewIn(_) => true,
+            T::ToggleFocus => !self.terminals.any_open(),
+            _ => false,
+        };
+        creates && startup_now(Answer::from_config(self.config.terminal_background)) == Startup::Ask
+    }
+
     fn save_config_change(&mut self, new_cfg: Config) {
         let saved = config::save(&new_cfg);
         self.config = new_cfg;
@@ -4857,6 +4890,7 @@ impl App {
             Modal::QuitConfirm => Some(Message::QuitConfirmed),
             Modal::RestartConfirm(_) => Some(Message::RestartConfirmed),
             Modal::TabCloseConfirm(key) => Some(Message::Tab(TabMessage::CloseConfirmed(*key))),
+            Modal::BackgroundTerminalsAsk => Some(Message::BackgroundTerminalsAnswered(true)),
             Modal::TerminalCloseConfirm(id) => Some(Message::Terminal(
                 crate::terminal::TerminalMessage::CloseConfirmed(*id),
             )),
@@ -4936,7 +4970,9 @@ impl App {
             Subscription::run(crate::claude::watcher::stream).map(Message::Claude),
         ];
         // Dev switch: off means no Host and no subscription at all.
-        if crate::host_client::enabled() {
+        if crate::host_client::wanted(crate::host_client::login_item::Answer::from_config(
+            self.config.terminal_background,
+        )) {
             // The attempt number is the identity: Retry changes it, iced drops
             // the dead task and starts a new one.
             subs.push(
@@ -5299,6 +5335,49 @@ impl App {
         match crate::db::panel_states::save(&self.db(), &rows) {
             Ok(()) => self.saved_panels = Some(rows),
             Err(e) => eprintln!("could not save panel state: {e}"),
+        }
+    }
+
+    /// JRST-818: take the Host's answer to the import, then send the import if
+    /// it is time (see `host_client::import`). Reads the records only when an
+    /// import is actually worth considering.
+    fn host_import_step(&mut self) {
+        use crate::host_client::import::{self, Action, Outcome};
+        use crate::host_client::Pending;
+        for answer in self.host.take_answers() {
+            if answer.pending != Pending::Import {
+                continue;
+            }
+            match import::outcome(&answer.response) {
+                Outcome::Confirmed { .. } => self.confirm_host_import(),
+                Outcome::NotImported(why) => eprintln!("Terminal Host import not done (retried on next connect): {why}"),
+            }
+        }
+        let roster = self.host.roster();
+        if !import::wanted(self.host.is_up(), roster.is_loaded(), self.host_import_confirmed, self.host.import_tried()) {
+            return;
+        }
+        let local = match crate::db::terminal_records::all(&self.db()) {
+            Ok(local) => local,
+            Err(e) => {
+                eprintln!("could not read Terminal records for the Host import: {e}");
+                return;
+            }
+        };
+        let keys: Vec<&str> = roster.entries().iter().map(|e| e.terminal_id.as_str()).collect();
+        match import::decide(&local, &keys) {
+            Action::Skip => {}
+            Action::Confirm => self.confirm_host_import(),
+            Action::Send(terminals) => {
+                self.host.send_import(terminals);
+            }
+        }
+    }
+
+    fn confirm_host_import(&mut self) {
+        match crate::db::host_import::confirm(&self.db()) {
+            Ok(()) => self.host_import_confirmed = true,
+            Err(e) => eprintln!("could not record the Host import: {e}"),
         }
     }
 
@@ -6105,6 +6184,50 @@ impl App {
                     match cleared {
                         Ok(()) => self.terminals.set_dir(&scope, None),
                         Err(e) => self.push_toast(format!("Could not clear the folder: {e}"), ToastKind::Error, false),
+                    }
+                }
+            }
+            // The first Terminal asks once, before anything is created (JRST-835).
+            Message::Terminal(m) if self.modal == Modal::None && self.asks_background_first(&m) => {
+                self.background_ask_pending = Some(m);
+                self.modal = Modal::BackgroundTerminalsAsk;
+            }
+            Message::BackgroundTerminalsAnswered(allowed) => {
+                self.modal = Modal::None;
+                let mut new_cfg = self.config.clone();
+                new_cfg.terminal_background = Some(allowed);
+                self.save_config_change(new_cfg);
+                let register = if allowed {
+                    Task::perform(
+                        async { tokio::task::spawn_blocking(crate::host_client::login_item::register_now).await },
+                        |r| {
+                            Message::LoginItemRegistered(r.unwrap_or_else(|e| {
+                                crate::host_client::login_item::Registered::Failed(e.to_string())
+                            }))
+                        },
+                    )
+                } else {
+                    Task::none()
+                };
+                // Now do what the user asked for in the first place.
+                let replay = match self.background_ask_pending.take() {
+                    Some(m) => self.update(Message::Terminal(m)),
+                    None => Task::none(),
+                };
+                return Task::batch([register, replay]);
+            }
+            Message::LoginItemRegistered(result) => {
+                use crate::host_client::login_item::Registered;
+                match result {
+                    Registered::Yes => {}
+                    Registered::NeedsApproval => self.push_toast(
+                        "Allow JAIT in System Settings, Login Items, to keep Terminals running in the background",
+                        ToastKind::Info,
+                        false,
+                    ),
+                    Registered::Failed(why) => {
+                        eprintln!("Terminal Host Login Item: {why}");
+                        self.push_toast("Could not set up background Terminals", ToastKind::Error, false);
                     }
                 }
             }
@@ -8755,6 +8878,7 @@ impl App {
                 if self.host.is_enabled() && self.host.roster().is_loaded() {
                     self.terminals.release_held_panel();
                 }
+                self.host_import_step();
             }
             Message::HostRetry => {
                 self.host.retry();
@@ -10402,6 +10526,20 @@ impl App {
                     Message::Tab(TabMessage::CloseConfirmed(*key)),
                 );
                 modal_layer(confirm).into()
+            }
+            Modal::BackgroundTerminalsAsk => {
+                let ask = crate::views::terminal_panel::confirm_modal_with(
+                    "Keep Terminals running in the background?",
+                    "JAIT can start a small helper when you log in, so your Terminals keep running \
+                     after you quit JAIT and are there when you come back. It uses almost nothing \
+                     while idle, and you can turn it off later in System Settings, Login Items."
+                        .to_string(),
+                    "Allow",
+                    Message::BackgroundTerminalsAnswered(true),
+                    "Not now",
+                    Message::BackgroundTerminalsAnswered(false),
+                );
+                modal_layer(ask).into()
             }
             Modal::TerminalCloseConfirm(id) => {
                 let name = self.terminals.name_of(*id).unwrap_or_else(|| "this Terminal".into());

@@ -107,6 +107,28 @@ pub enum Call {
     SetTabs { tabs: Vec<TabInfo> },
     /// Ask for the Tab list (the Host replies with [`TabsResult`]).
     ListTabs,
+    /// Close a Terminal: end its shell, remove the record. A Busy Terminal
+    /// needs `confirm`; without it the Host answers `NeedsConfirm` and changes
+    /// nothing.
+    Close {
+        terminal_id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        confirm: bool,
+    },
+    /// Rename a Terminal. The name is the user's, never the program's title.
+    /// An empty (or blank) name is refused.
+    Rename { terminal_id: String, name: String },
+    /// Folder following (local socket only): every Terminal record whose start
+    /// label is `start` and whose working directory is `old_cwd` gets
+    /// `new_cwd`. The Host never interprets `start`.
+    Retarget {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old_cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_cwd: Option<String>,
+    },
     /// A call from a newer client. Never sent; decodes to "ignore".
     #[serde(other)]
     Unknown,
@@ -128,6 +150,12 @@ pub struct TabInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetTabsResult {
     pub count: usize,
+}
+
+/// Result of [`Call::Retarget`]: how many records changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetargetResult {
+    pub updated: usize,
 }
 
 /// Result of [`Call::ListTabs`].
@@ -170,6 +198,10 @@ pub struct ImportResult {
 pub struct CreateResult {
     pub terminal_id: String,
 }
+
+/// Result of [`Call::Close`] and [`Call::Rename`]: nothing beyond success.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Done {}
 
 /// Result of [`Call::BeginPairing`]: what the QR code holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -487,6 +519,37 @@ mod tests {
         assert_eq!(Response::ok(6, &r).result_as::<TabsResult>(), Some(r));
         let ev = serde_json::to_string(&Event::Tabs { tabs: tabs.clone() }).unwrap();
         assert_eq!(serde_json::from_str::<Event>(&ev).unwrap(), Event::Tabs { tabs });
+    }
+
+    #[test]
+    fn close_and_rename_roundtrip() {
+        let close = Call::Close { terminal_id: "x".into(), confirm: true };
+        let text = Request::new(6, close.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "close");
+        assert_eq!(v["confirm"], true);
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, close)));
+        // confirm defaults to false and is omitted when false.
+        let plain = Call::Close { terminal_id: "x".into(), confirm: false };
+        let text = Request::new(7, plain.clone()).encode();
+        assert!(!text.contains("confirm"));
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(7, plain)));
+        let rename = Call::Rename { terminal_id: "x".into(), name: "n".into() };
+        let text = Request::new(8, rename.clone()).encode();
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(8, rename)));
+        assert_eq!(Response::ok(8, &Done {}).result_as::<Done>(), Some(Done {}));
+    }
+
+    #[test]
+    fn retarget_roundtrips() {
+        let call = Call::Retarget { start: Some("a/p".into()), old_cwd: None, new_cwd: Some("/w".into()) };
+        let text = Request::new(8, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "retarget");
+        assert!(v.get("old_cwd").is_none());
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(8, call)));
+        let r = RetargetResult { updated: 2 };
+        assert_eq!(Response::ok(8, &r).result_as::<RetargetResult>(), Some(r));
     }
 
     #[test]

@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message as Ws;
 use tokio_tungstenite::WebSocketStream;
 
-use super::{spawn, Event, Handle};
+use super::{login_item, spawn, Event, Handle};
 
 /// A fresh Host needs a moment to bind its socket; retry for this long, once,
 /// right after spawning it. (Not a poll: it ends as soon as the socket is up.)
@@ -29,12 +29,19 @@ pub fn stream() -> impl Stream<Item = Event> {
         let mut child = None;
         let ws = match UnixStream::connect(&socket).await {
             Ok(s) => upgrade(s).await,
-            Err(_) => match spawn::start() {
+            // Dev switch: our own child. Otherwise the Login Item is the Host:
+            // make sure it is registered (a no-op when it is) and wait for it.
+            Err(_) if super::enabled() => match spawn::start() {
                 Ok(c) => {
                     child = Some(c);
                     connect_fresh(&socket, child.as_mut()).await
                 }
                 Err(e) => Err(e),
+            },
+            Err(_) => match tokio::task::spawn_blocking(login_item::register_now).await {
+                Ok(login_item::Registered::Failed(why)) => Err(why),
+                Ok(_) => connect_fresh(&socket, None).await,
+                Err(e) => Err(e.to_string()),
             },
         };
         let result = match ws {

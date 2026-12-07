@@ -126,6 +126,10 @@ pub struct Config {
     /// `window_arrangement::Dock`). Device-wide and local-only.
     #[serde(default = "default_terminal_dock")]
     pub terminal_dock: String,
+    /// Whether Terminals may keep running in the background (the Host as a
+    /// Login Item, ADR 0008). `None` until the one-time question is answered.
+    #[serde(default)]
+    pub terminal_background: Option<bool>,
     /// Width of the left- or right-docked Terminal panel; `None` is the default.
     #[serde(default)]
     pub terminal_panel_width: Option<f32>,
@@ -346,6 +350,7 @@ impl Default for Config {
             issue_properties_open: true,
             project_cards_stacked: false,
             terminal_dock: default_terminal_dock(),
+            terminal_background: None,
             terminal_panel_width: None,
             window_opacity: default_window_opacity(),
             window_blur: default_window_blur(),

@@ -16,8 +16,10 @@
 //! identity, so iced starts a fresh task. No timers, no polling.
 
 mod connection;
+pub mod import;
 mod link;
 pub mod roster;
+pub mod login_item;
 mod spawn;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,13 +29,20 @@ use jait_proto::control::{Call, Event as HostEvent, Request, RequestId, Response
 use tokio::sync::mpsc;
 
 pub use connection::stream;
-pub use link::{HostState, Link};
+#[allow(unused_imports)]
+pub use link::{Answer, HostState, Link, Pending};
 #[allow(unused_imports)]
 pub use roster::{Applied, HostRoster};
 
 /// Whether the dev switch is on for this process.
 pub fn enabled() -> bool {
     cfg!(debug_assertions) && is_on(std::env::var("JAIT_DEV_HOST").ok().as_deref())
+}
+
+/// Whether the app runs the connection task: the dev switch, or the user
+/// allowed the Login Item in a bundled build.
+pub fn wanted(answer: login_item::Answer) -> bool {
+    enabled() || login_item::startup_now(answer) == login_item::Startup::Register
 }
 
 fn is_on(value: Option<&str>) -> bool {
