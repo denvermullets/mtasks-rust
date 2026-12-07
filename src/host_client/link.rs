@@ -65,6 +65,8 @@ pub struct HostState {
     /// The roster was replaced in full on this connection (JRST-821: attach
     /// decisions wait for it; the stored roster may be stale).
     synced: bool,
+    /// The git bars the Host last sent (JRST-832); cleared with the connection.
+    git: super::git::HostGit,
 }
 
 // The reads below are the API later Host tickets (818-833) build on.
@@ -81,6 +83,7 @@ impl HostState {
             answers: Vec::new(),
             import_tried: false,
             synced: false,
+            git: Default::default(),
         }
     }
 
@@ -167,7 +170,13 @@ impl HostState {
         }
     }
 
+    /// The git bars the Host last sent, by Host terminal id (JRST-832).
+    pub fn git(&self) -> &super::git::HostGit {
+        &self.git
+    }
+
     fn reset_connection(&mut self) {
+        self.git.clear();
         self.pending.clear();
         self.answers.clear();
         self.import_tried = false;
@@ -221,7 +230,8 @@ impl HostState {
             }
             // Stream frames go to the mirrors, not through here (JRST-820).
             Event::Binary(_) => false,
-            // Notify / Git / Pairing belong to later tickets.
+            Event::Host(Wire::Git { terminal_id, repo }) => self.git.apply(&terminal_id, repo),
+            // Notify / Pairing belong to later tickets.
             Event::Host(_) => false,
         }
     }
@@ -299,6 +309,21 @@ mod tests {
         assert_eq!(*s.link(), Link::Connecting);
         assert_eq!(s.attempt(), before + 1);
         assert!(!s.retry(), "only a down Host retries");
+    }
+
+    #[test]
+    fn git_events_are_kept_and_dropped_with_the_connection() {
+        let (mut s, _rx) = connected();
+        let bar = jait_proto::control::GitBar { root: "/r".into(), branch: Some("main".into()), ..Default::default() };
+        let ev = |repo| Event::Host(Wire::Git { terminal_id: "a".into(), repo });
+        assert!(s.on_event(ev(Some(bar.clone()))));
+        assert!(!s.on_event(ev(Some(bar))), "an identical resend is no redraw");
+        assert!(s.git().get("a").is_some());
+        assert!(s.on_event(ev(None)));
+        assert!(s.git().get("a").is_none());
+        s.on_event(ev(Some(Default::default())));
+        s.on_event(Event::Disconnected);
+        assert!(s.git().all().is_empty());
     }
 
     #[test]

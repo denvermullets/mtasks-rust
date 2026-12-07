@@ -379,6 +379,8 @@ pub struct TerminalState {
     /// JRST-830: the Host roster's facts for hosted Terminals, by Host id.
     /// `None` while the Host is off or down. Set only when the roster changed.
     host_facts: Option<std::collections::HashMap<String, crate::terminal_list::HostFact>>,
+    /// JRST-832: the git bars the Host sent, by Host id. Host Terminals run no git here.
+    host_git: HashMap<String, Arc<jait_proto::control::GitBar>>,
     /// JRST-826: Terminals asked of the Host, to show in a Pane once its
     /// roster delta puts them in the strip: (key, scope, pane).
     expected: Vec<(String, Scope, usize)>,
@@ -485,6 +487,7 @@ impl TerminalState {
             team_labels: HashMap::new(),
             hosted: Default::default(),
             host_facts: None,
+            host_git: HashMap::new(),
             expected: Vec::new(),
             outgoing: Vec::new(),
             host_input: Vec::new(),
@@ -1553,14 +1556,15 @@ impl TerminalState {
                         panel::pane_notice(exited, dead).map(|n| (id, n))
                     }),
                     git: self.bar_folder(slot).filter(|_| !too_small).map(|folder| {
-                        let status = self.git_status(slot).cloned();
+                        let (status, files) = self.git_summary(slot);
                         let issue = match status.as_ref().and_then(|s| s.head.as_ref()) {
                             Some(super::git::Head::Branch(b)) => super::git::branch_issue(b, &self.team_labels),
                             _ => None,
                         };
                         terminal_panel::GitBarView {
-                            folder: folder.clone(),
+                            folder,
                             status,
+                            files,
                             issue,
                             files_open: self.git_files == Some(slot),
                             team: id
@@ -2412,13 +2416,39 @@ impl TerminalState {
     fn grid(&self, cell: (f32, f32), slot: usize) -> (u16, u16) {
         let size = self.panel.pane_size(self.body(), self.dock, slot);
         let (w, h) = panel::pane_content(size);
-        let bar = if self.bar_folder(slot).is_some() { terminal_panel::GIT_BAR_HEIGHT } else { 0.0 };
+        let bar = if self.has_bar(slot) { terminal_panel::GIT_BAR_HEIGHT } else { 0.0 };
         panel::grid_for(w, (h - bar).max(0.0), cell.0, cell.1)
+    }
+
+    /// What the bar under this slot draws, and the file list behind its counts
+    /// (local reads only: the Host sends counts, JRST-832).
+    fn git_summary(&self, slot: usize) -> (Option<terminal_panel::GitSummary>, Option<Arc<super::git::GitStatus>>) {
+        if let Some(bar) = self.host_bar(slot) {
+            return (Some(terminal_panel::GitSummary::from_host(bar)), None);
+        }
+        match self.git_status(slot) {
+            Some(s) => (Some(terminal_panel::GitSummary::from_status(s)), Some(s.clone())),
+            None => (None, None),
+        }
+    }
+
+    /// The Host's git bar for the Terminal in this slot, when it is a Host Terminal.
+    fn host_bar(&self, slot: usize) -> Option<&Arc<jait_proto::control::GitBar>> {
+        let id = self.shown.get(slot).copied().flatten()?;
+        self.host_git.get(&self.host_key(id)?)
+    }
+
+    /// JRST-832: the Host's git bars changed (an event, or the link dropped).
+    pub fn set_host_bars(&mut self, bars: HashMap<String, Arc<jait_proto::control::GitBar>>) {
+        self.host_git = bars;
     }
 
     /// What git said about the folder of the Terminal in this slot, when it is in a work tree.
     fn git_status(&self, slot: usize) -> Option<&Arc<super::git::GitStatus>> {
         let id = self.shown.get(slot).copied().flatten()?;
+        if self.host_key(id).is_some() {
+            return None;
+        }
         let w = self.git.get(&id)?;
         w.root.as_ref()?;
         w.status.as_ref()
@@ -2427,10 +2457,18 @@ impl TerminalState {
     /// The folder the bar under this slot's Terminal names: the work tree
     /// it is in, else the shell's own folder. `None` (no bar) until the
     /// shell's folder has been read once.
-    fn bar_folder(&self, slot: usize) -> Option<&std::path::PathBuf> {
+    fn bar_folder(&self, slot: usize) -> Option<std::path::PathBuf> {
         let id = self.shown.get(slot).copied().flatten()?;
+        if self.host_key(id).is_some() {
+            // A Host Terminal: the Host's repo root, no bar outside a repo.
+            return self.host_bar(slot).map(|b| std::path::PathBuf::from(&b.root));
+        }
         let w = self.git.get(&id)?;
-        w.root.as_ref().or(w.cwd.as_ref())
+        w.root.clone().or_else(|| w.cwd.clone())
+    }
+
+    fn has_bar(&self, slot: usize) -> bool {
+        self.bar_folder(slot).is_some()
     }
 
     /// Follow each shown shell's folder and start the git reads that are
@@ -2444,6 +2482,10 @@ impl TerminalState {
         // Every live Terminal is followed; those in no Pane read slowly.
         for id in live {
             let shown = self.on_screen && self.shown.contains(&Some(id));
+            // A Host Terminal's bar comes from the Host: no git runs here (JRST-832).
+            if self.host_key(id).is_some() {
+                continue;
+            }
             if self.terminals.is_exited(id) {
                 continue;
             }
