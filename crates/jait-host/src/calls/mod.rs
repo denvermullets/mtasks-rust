@@ -14,6 +14,7 @@ use jait_proto::control::{Call, ErrorCode, Request, Response};
 mod begin_pairing;
 mod create;
 mod import;
+mod set_tabs;
 
 use crate::host::Ctx;
 use crate::session::Session;
@@ -26,6 +27,8 @@ pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
             create::handle(ctx, session, req.id, create::Fields { tab_id, name, cwd, team_id, project_id }).await
         }
         Call::Import { terminals } => import::handle(ctx, session, req.id, terminals).await,
+        Call::SetTabs { tabs } => set_tabs::handle(ctx, session, req.id, tabs).await,
+        Call::ListTabs => set_tabs::list(ctx, req.id).await,
         Call::List => Response::ok(req.id, &ctx.roster.snapshot()),
         // `Unknown` never reaches dispatch (decode ignores it).
         _ => Response::err(req.id, ErrorCode::Invalid, "unsupported call"),
