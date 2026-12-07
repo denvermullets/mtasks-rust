@@ -5044,6 +5044,14 @@ impl App {
                     .map(|_| Message::SyncTick),
             );
         }
+        // A drag held past a Host Terminal's edge scrolls its mirror; the
+        // timer exists only while one is (JRST-822).
+        if let Some(wait) = self.terminals.host_autoscroll_wait() {
+            subs.push(
+                iced::time::every(wait.max(std::time::Duration::from_millis(25)))
+                    .map(|_| Message::Terminal(crate::terminal::TerminalMessage::MirrorAutoscroll)),
+            );
+        }
         // Only run the 1s toast-expiry timer while toasts are on screen.
         if !self.toasts.is_empty() {
             subs.push(
