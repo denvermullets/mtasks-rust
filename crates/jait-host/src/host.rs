@@ -33,6 +33,8 @@ pub struct Ctx {
     pub live: crate::live::Live,
     /// Busy / Needs you / Working / Idle memory and the sampler (JRST-804).
     pub status: crate::status::Status,
+    /// The idle-sleep assertion, held while any Terminal is Open (JRST-815).
+    pub sleep: crate::sleep::SleepGuard,
 }
 
 impl Ctx {
@@ -60,6 +62,7 @@ impl Ctx {
             let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
             crate::store::runs::mark_open(&db, ids)?;
         }
+        self.sleep.sync(self.live.open_ids().len());
         self.roster.change(|b| {
             for id in ids {
                 if let Some(mut e) = self.roster.get(id) {
@@ -74,8 +77,13 @@ impl Ctx {
     /// Record these Terminals as Stopped (durable, one transaction). Call on
     /// the Open -> Stopped transition only.
     pub fn terminals_stopped(&self, ids: &[&str]) -> rusqlite::Result<()> {
-        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
-        crate::store::runs::mark_stopped(&db, ids)
+        let result = {
+            let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+            crate::store::runs::mark_stopped(&db, ids)
+        };
+        // The engines are already out of `live` here, so this counts what is left.
+        self.sleep.sync(self.live.open_ids().len());
+        result
     }
 }
 
@@ -122,6 +130,7 @@ impl Host {
             pairing: Default::default(),
             live,
             status: Default::default(),
+            sleep: crate::sleep::SleepGuard::system(),
         });
         crate::live::spawn_reaper(&ctx, exits);
         crate::status::spawn(&ctx);
@@ -145,6 +154,7 @@ impl Host {
             let _ = task.await;
         }
         self.ctx.live.shutdown_all();
+        self.ctx.sleep.sync(0);
         // A clean exit: nothing was ended by a crash (ADR 0008, JRST-844).
         let db = self.ctx.db.lock().unwrap_or_else(|p| p.into_inner());
         let _ = store::runs::clear_open(&db);
