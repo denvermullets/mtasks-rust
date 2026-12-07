@@ -4971,6 +4971,8 @@ impl App {
                 Task::none()
             }
             sw => {
+                // Either way the Host this app talks to goes away on purpose.
+                self.host.expect_stop();
                 self.background_switching = true;
                 Task::perform(
                     async move {
@@ -5583,6 +5585,15 @@ impl App {
         let keys: Vec<&str> = roster.entries().iter().map(|e| e.terminal_id.as_str()).collect();
         match import::decide(&local, &keys) {
             Action::Skip => {}
+            Action::HostHoldsOthers => {
+                self.host.skip_import();
+                eprintln!("Terminal Host import skipped: the Host already holds other Terminals; the app's earlier Terminals were not moved");
+                self.push_toast(
+                    "Your earlier Terminals were not moved: the Terminal Host already has other Terminals",
+                    ToastKind::Info,
+                    false,
+                );
+            }
             Action::Confirm => self.confirm_host_import(),
             Action::Send(terminals) => {
                 self.host.send_import(terminals);
@@ -9355,6 +9366,7 @@ impl App {
                 // Stops the Host this app started (its Terminals close), then
                 // reconnects, which starts the current one. A Host the Login
                 // Item runs is relaunched by launchd only once it exits.
+                self.host.expect_stop();
                 crate::host_client::stop_owned();
                 self.host.retry();
             }

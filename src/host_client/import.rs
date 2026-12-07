@@ -22,8 +22,11 @@ pub fn wanted(up: bool, roster_loaded: bool, confirmed: bool, tried_this_connect
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    /// Nothing to do (no records, or the Host already holds other Terminals).
+    /// Nothing to do (no records).
     Skip,
+    /// The Host already holds other Terminals, so it would refuse; the app's
+    /// own records stay behind. Worth telling the user (JRST-818).
+    HostHoldsOthers,
     /// The Host already holds every record (a confirmation was lost): record
     /// it as confirmed without sending.
     Confirm,
@@ -44,7 +47,7 @@ pub fn decide(local: &[Stored], host_keys: &[&str]) -> Action {
     if local.iter().all(|s| held.contains(s.key.as_str())) {
         Action::Confirm
     } else {
-        Action::Skip
+        Action::HostHoldsOthers
     }
 }
 
@@ -138,7 +141,7 @@ mod tests {
 
     #[test]
     fn a_host_with_other_terminals_is_never_sent_to() {
-        assert_eq!(decide(&[rec("a", "t", None, None)], &["z"]), Action::Skip);
+        assert_eq!(decide(&[rec("a", "t", None, None)], &["z"]), Action::HostHoldsOthers);
     }
 
     #[test]

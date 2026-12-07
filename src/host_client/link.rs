@@ -97,7 +97,14 @@ pub struct HostState {
     git: super::git::HostGit,
     /// A newer Host is waiting to take over (JRST-842); cleared with the connection.
     update_waiting: bool,
+    /// When the app deliberately stopped or restarted the Host (JRST-846): a
+    /// drop soon after is planned, not a crash.
+    planned_stop: Option<Instant>,
 }
+
+/// How long after [`HostState::expect_stop`] a dropped connection still counts
+/// as the planned one.
+const PLANNED_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// One `notify` event: post a Mac banner for the Host Terminal `terminal_id`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,8 +114,6 @@ pub struct Banner {
     pub body: String,
 }
 
-// The reads below are the API later Host tickets (818-833) build on.
-#[allow(dead_code)]
 impl HostState {
     pub fn new() -> HostState {
         HostState {
@@ -127,7 +132,20 @@ impl HostState {
             approvals: Default::default(),
             git: Default::default(),
             update_waiting: false,
+            planned_stop: None,
         }
+    }
+
+    /// The app is about to stop or restart the Host on purpose (restart to
+    /// update, Restart Host, the Login Item switch): the connection dropping
+    /// within [`PLANNED_WINDOW`] does not count toward the crash loop.
+    pub fn expect_stop(&mut self) {
+        self.expect_stop_at(Instant::now());
+    }
+
+    /// [`expect_stop`](Self::expect_stop) with the clock passed in (tests).
+    pub fn expect_stop_at(&mut self, now: Instant) {
+        self.planned_stop = Some(now);
     }
 
     pub fn link(&self) -> &Link {
@@ -139,6 +157,7 @@ impl HostState {
     }
 
     /// The reason to show while the Host is down; `None` in every other state.
+    #[cfg(test)]
     pub fn down_reason(&self) -> Option<&str> {
         match &self.link {
             Link::Down { why } => Some(why),
@@ -147,6 +166,7 @@ impl HostState {
     }
 
     /// The Host's version and how it sits against ours, while it refused us.
+    #[cfg(test)]
     pub fn outdated(&self) -> Option<(ProtocolVersion, Compat)> {
         match self.link {
             Link::Outdated { host, compat } => Some((host, compat)),
@@ -162,6 +182,7 @@ impl HostState {
 
     /// Whether anything may start a new connection on its own. False once the
     /// crash loop tripped; Retry is the only way out.
+    #[cfg(test)]
     pub fn may_reconnect(&self) -> bool {
         !self.failing
     }
@@ -228,6 +249,12 @@ impl HostState {
     /// Whether the import was already sent on this connection.
     pub fn import_tried(&self) -> bool {
         self.import_tried
+    }
+
+    /// Note that the import was looked at and skipped on this connection, so
+    /// it is not reconsidered (or reported) again until the next one.
+    pub fn skip_import(&mut self) {
+        self.import_tried = true;
     }
 
     /// Send the one-time import (at most once per connection, so a refusal
@@ -390,7 +417,8 @@ impl HostState {
         }
     }
 
-    /// The connection ended. One that was up counts as a crash; the third in
+    /// The connection ended. One that was up counts as a crash (unless the app
+    /// planned it, see [`expect_stop`](Self::expect_stop)); the third in
     /// five minutes replaces the reason with the crash-loop error (once: later
     /// events find the link already down with it).
     fn down(&mut self, why: String, now: Instant) -> bool {
@@ -398,10 +426,14 @@ impl HostState {
             return false;
         }
         let was_up = self.link == Link::Up;
+        let planned = self
+            .planned_stop
+            .take()
+            .is_some_and(|at| now.saturating_duration_since(at) <= PLANNED_WINDOW);
         self.handle = None;
         self.reset_connection();
         let mut why = why;
-        if was_up {
+        if was_up && !planned {
             crash_loop::prune(&mut self.crashes, now);
             self.crashes.push(now);
             if crash_loop::is_loop(&self.crashes, now) {
@@ -631,6 +663,40 @@ mod tests {
         // Retry cleared the count: it takes three more.
         crash(&mut s, after(t0, 130));
         assert!(!s.keeps_failing());
+    }
+
+    #[test]
+    fn a_skipped_import_is_not_reconsidered_on_this_connection() {
+        let (mut s, _rx) = connected();
+        s.skip_import();
+        assert!(s.import_tried());
+        assert!(!s.send_import(vec![]));
+    }
+
+    #[test]
+    fn planned_restarts_do_not_trip_the_crash_loop() {
+        let t0 = Instant::now();
+        let mut s = HostState::new();
+        for i in 0..3 {
+            let at = after(t0, i * 10);
+            let (tx, _rx) = mpsc::unbounded_channel();
+            s.on_event_at(Event::Connected(Handle::new(tx)), at);
+            s.expect_stop_at(at);
+            s.on_event_at(Event::Disconnected, at);
+        }
+        assert!(!s.keeps_failing(), "planned restarts are not crashes");
+        crash(&mut s, after(t0, 40));
+        assert!(!s.keeps_failing(), "one real crash after them is still just one");
+    }
+
+    #[test]
+    fn a_stale_planned_stop_does_not_hide_a_crash() {
+        let t0 = Instant::now();
+        let mut s = HostState::new();
+        s.expect_stop_at(t0);
+        crash(&mut s, after(t0, 120));
+        crash(&mut s, after(t0, 121));
+        assert!(crash(&mut s, after(t0, 122)), "three real crashes still trip it");
     }
 
     #[test]

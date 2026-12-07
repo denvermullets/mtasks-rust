@@ -168,8 +168,6 @@ pub struct Mirrors {
     by_id: HashMap<String, Mirror>,
 }
 
-// The reads below are the API later Host tickets (821-826, 832, 845) build on.
-#[allow(dead_code)]
 impl Mirrors {
     /// The calls that make the attachments exactly `wanted` (id, whether the
     /// Host runs it), applied to the mirrors as they are returned: `Attach`
@@ -307,14 +305,9 @@ impl Mirrors {
     }
 
     /// Whether `id` has a snapshot-built Emulator to draw.
+    #[cfg(test)]
     pub fn is_drawn(&self, id: &str) -> bool {
         self.by_id.get(id).is_some_and(|m| m.emu.is_some())
-    }
-
-    /// The program in `id` asked for mouse reports (JRST-823). Pointer events
-    /// go to the Host only then; otherwise they are the app's (selection).
-    pub fn tracks_mouse(&self, id: &str) -> bool {
-        self.by_id.get(id).and_then(|m| m.emu.as_ref()).is_some_and(|e| e.mouse_tracking())
     }
 
     /// The wheel belongs to the program in `id`: it tracks the mouse, or is a
@@ -335,6 +328,7 @@ impl Mirrors {
     }
 
     /// The resume point for `id` (JRST-821).
+    #[cfg(test)]
     pub fn last_seq(&self, id: &str) -> Option<u64> {
         self.by_id.get(id)?.follower.last_seq()
     }
