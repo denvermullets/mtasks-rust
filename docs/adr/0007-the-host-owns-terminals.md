@@ -19,4 +19,12 @@ This supersedes where ADR 0002 runs Terminals (owner threads inside the app). Th
 - The desktop client sends the Host its Tab list (id + name), so the phone can start a Terminal in an existing Tab. Tabs are still created only on the desktop.
 - The Host runs git only for Terminals some client is showing, so that background CPU and disk use stay low.
 - The Claude watcher stays in the app and gets each Terminal's foreground pid from the Host. Claude on the phone is not decided yet.
-- The app's `terminal_records` move into the Host's file once (see JRST-768).
+- Each Host record also carries an opaque **start label** (the team and project the Terminal started on). The Host never interprets it. The desktop sets it, a Terminal the phone starts inherits its Tab's (the Tab list carries each Tab's team and project), and folder following is a Host `retarget(start, old_cwd, new_cwd)` call.
+
+## Moving existing Terminals (JRST-768)
+
+- The app hands its `terminal_records` to the Host in a one-time `import` call on first attach. The Host accepts it only while it holds no records, and it never reads `jait.db`.
+- Record keys become Host Terminal ids unchanged, so `panel_states` Pane trees and the Claude panel need no remapping. `team_id` / `project_id` become the start label.
+- The app leaves its old table untouched until the Host confirms the import, and drops it in a migration one release later. A downgrade in that window sees the records as they were at import. Terminals created later on the Host don't appear, and there is no reverse export.
+- There's no in-app fallback. If the Host is down, the Terminal panel shows a Host-down state with Retry and keeps Pane layouts as they are. Unknown ids are dropped only once the Host has answered.
+- The app's PTY, sampler, attention and notify code is removed in the release that ships the Host. The emulator stays for drawing (ADR 0009). The Claude watcher keeps its `SetTerminals` input, now fed with foreground pids from the Host.

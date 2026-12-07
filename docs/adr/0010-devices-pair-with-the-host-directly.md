@@ -8,7 +8,7 @@ A phone reaches a Host's Terminals only after Pairing, which happens between the
 - **A device keypair with challenge-response.** It protects against replay, but WireGuard already encrypts and authenticates the link. It adds key management for little gain.
 - **Rex-style code matching on both screens.** The same-account check plus Approve on the Mac already cover the QR-shoulder-surfing case the code guards against.
 - **Pairing or auth through Rails.** Rejected: Rails never sees Terminal traffic or names (ADR 0007), and the Host should work when Rails is down.
-- **Handing the phone a Rails token at pairing.** Rejected: the Host would hold Rails credentials it can mint or share. The phone signs in to Rails separately and gets its own revocable token.
+- **Handing the phone a Rails token at pairing.** Rejected: the Host would hold Rails credentials it can mint or share. The phone signs in to Rails separately and gets its own revocable token. (ADR 0012 later puts a one-time Rails code in the same QR. It's minted by the desktop app, not the Host, and the Host never sees it, so this still stands.)
 
 ## Consequences
 
@@ -18,4 +18,4 @@ A phone reaches a Host's Terminals only after Pairing, which happens between the
 - Pairing is started only from the desktop app. No remote control call can start it.
 - The desktop app never pairs: it trusts the owner-only Unix socket (0600) and checks the peer's uid.
 - Pairing works when the user declined background running; the phone just sees the Host offline whenever the app is closed.
-- Rails needs a way for the phone to sign in and get its own narrow ApiToken (Rails work on team 4).
+- The phone gets its own narrow Rails token by trading a one-time code carried in the same QR (ADR 0012).

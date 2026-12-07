@@ -134,7 +134,7 @@ An interactive shell session that runs on a Host. Its contents never reach the s
 _Avoid_: Console, shell, agent session
 
 **Host**:
-The Mac whose Terminals run on it. Once the user allows it, its Terminals keep running in the background while the desktop app is closed; otherwise they stop when the app quits. Other devices reach its Terminals only by connecting to it directly, never through the server.
+The Mac whose Terminals run on it. Once the user allows it, its Terminals keep running in the background while the desktop app is closed; otherwise they stop when the app quits. Other devices reach its Terminals only by connecting to it directly, never through the server. The server knows only whether the Host is there, asleep or offline, and the state of each of its Terminals, so a device that can't reach the Host still sees that much.
 _Avoid_: Server (that's the JAIT Rails app), daemon, machine
 
 **Paired device**:
@@ -142,7 +142,7 @@ A device, such as a phone, that the Host's owner approved to reach that Host's T
 _Avoid_: Client (that includes the desktop app), linked device, trusted device
 
 **Pairing**:
-Approving a device on the Mac so it becomes a Paired device. It is started only from the desktop app, and only devices signed in to the owner's own tailnet account can pair.
+Approving a device on the Mac so it becomes a Paired device. It is started only from the desktop app, and only devices signed in to the owner's own tailnet account can pair. The same scan also signs the device in to the server, with a sign-in of its own that only sees Hosts.
 _Avoid_: Linking, login, sign-in (signing in to the server is separate)
 
 **Input holder**:
