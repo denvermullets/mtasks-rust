@@ -199,6 +199,8 @@ impl HostState {
                     }
                 }
             }
+            // Stream frames go to the mirrors, not through here (JRST-820).
+            Event::Binary(_) => false,
             // Notify / Git / Pairing belong to later tickets.
             Event::Host(_) => false,
         }

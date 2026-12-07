@@ -60,6 +60,9 @@ pub enum Event {
     Response(Response),
     /// A Host-pushed event (roster, notify, ...).
     Host(HostEvent),
+    /// Terminal stream frames (binary WebSocket messages), batched: everything
+    /// that was already waiting on the socket arrives as one event.
+    Binary(Vec<Vec<u8>>),
     /// The Host could not be started, reached, or refused us.
     Failed(String),
     /// The connection closed after it was up.

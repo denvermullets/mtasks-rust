@@ -50,6 +50,9 @@ pub enum Cmd {
 pub trait Tap: Send {
     /// A chunk of PTY output, in order, already fed to the `Emulator`.
     fn output(&mut self, bytes: &[u8]);
+    /// The `Emulator` and PTY were resized (cell size in whole pixels), in order
+    /// with `output`. Default: ignore.
+    fn resized(&mut self, _cols: u16, _rows: u16, _cell_w: u16, _cell_h: u16) {}
     /// The PTY closed (the shell is gone). Called at most once.
     fn exited(&mut self);
 }
@@ -648,6 +651,9 @@ fn owner(
                 Cmd::Paste(s) => emu.paste(s),
                 Cmd::Resize { cols, rows, cell_w, cell_h } => {
                     let (pw, ph) = emu.resize(cols, rows, cell_w, cell_h);
+                    if let Some(t) = tap.as_mut() {
+                        t.resized(cols, rows, pw.min(u16::MAX as u32) as u16, ph.min(u16::MAX as u32) as u16);
+                    }
                     if let Ok(m) = master.lock() {
                         let _ = m.resize(PtySize {
                             rows,
