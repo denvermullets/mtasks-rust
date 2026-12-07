@@ -2097,7 +2097,8 @@ impl TerminalState {
 
     /// One activity tick (see `ActivityProbe::sample`).
     fn sample_activity(&mut self, now: std::time::Instant) {
-        self.activity.sample(&self.terminals, now);
+        let foregrounds = self.terminals.ids().into_iter().filter_map(|id| Some((id, self.terminals.foreground(id)?)));
+        self.activity.sample(foregrounds, now);
     }
 
     /// The Terminals section's rows and counts, ordered, as of the last
