@@ -1,0 +1,284 @@
+//! The Host's per-Terminal runtime: the one place that owns a running shell.
+//!
+//! A Terminal is **Stopped** (a record, no process) or **Open** (a [`Running`]
+//! entry in [`Live`]: a PTY engine with its `Emulator`, a seq counter and the
+//! set of attached sessions). Open is exactly "present in `Live`".
+//!
+//! Threading: the engine's owner thread parses output and calls `StreamTap`,
+//! which numbers it and fans it out to attached sessions' [`Sink`]s. Everything
+//! that must agree with the seq counter (a snapshot, joining the attached set)
+//! runs on that same thread through `Cmd::Inspect`, so a client's snapshot is
+//! current as of exactly the seq it is given and the next frame is `seq + 1`.
+//! Nothing here polls: threads block on the PTY or on a channel.
+//!
+//! Extension points for later tickets:
+//! - [`Live::with_running`]: borrow a Running Terminal by id; `Running::engine`
+//!   for input/resize/foreground, `Running::stream` for seq and sessions.
+//! - [`Stream`]: `seq` (last seq sent), `sessions` ([`Attached`]); take a new
+//!   seq under the stream lock (`Stream::push` fans encoded frames out).
+//! - [`Live::open_ids`], [`Live::is_open`], [`Live::set_program`].
+//! - Stopped -> Open: `Ctx::attach` (via [`Live::start`]).
+//! - Open -> Stopped: `Ctx::stop_terminal(id)` (close, JRST-792, calls this);
+//!   it is also what the reaper runs when the shell exits on its own.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, Weak};
+
+use jait_proto::control::TerminalState;
+use jait_proto::envelope::{split_output, split_snapshot};
+use jait_term::engine::{Cmd, Engine, Tap, Wake};
+use jait_term::{SpawnConfig, TermTheme};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::host::Ctx;
+use crate::session::{Session, Sink};
+use crate::store::terminals;
+
+/// Size of a fresh Terminal until a client resizes it (JRST-796).
+pub const DEFAULT_COLS: u16 = 80;
+pub const DEFAULT_ROWS: u16 = 24;
+
+#[derive(Debug)]
+pub enum AttachError {
+    NotFound,
+    Internal(String),
+}
+
+/// One attached session of a Terminal.
+pub struct Attached {
+    pub session_id: u64,
+    pub sink: Sink,
+}
+
+/// A Terminal's stream state, shared by the owner thread and the Host's tasks.
+/// Lock briefly; never across `.await`.
+pub struct Stream {
+    /// The seq of the last frame sent (0 before any). Counts every Output frame.
+    pub seq: u64,
+    pub sessions: Vec<Attached>,
+}
+
+impl Stream {
+    /// Send already-encoded frames to every attached session, dropping the
+    /// sessions whose connection is gone.
+    pub fn push(&mut self, frames: &[Vec<u8>]) {
+        self.sessions.retain(|s| frames.iter().all(|f| s.sink.send_binary(f.clone())));
+    }
+}
+
+/// A Terminal that is Open.
+pub struct Running {
+    pub engine: Engine,
+    pub stream: Arc<Mutex<Stream>>,
+}
+
+/// All Open Terminals.
+pub struct Live {
+    terminals: Mutex<HashMap<String, Running>>,
+    program: Mutex<Option<(String, Vec<String>)>>,
+    exits: mpsc::UnboundedSender<String>,
+}
+
+impl Live {
+    /// The runtime plus the receiver for "this Terminal's shell ended" (give it
+    /// to [`spawn_reaper`]).
+    pub fn new() -> (Live, mpsc::UnboundedReceiver<String>) {
+        let (exits, rx) = mpsc::unbounded_channel();
+        (Live { terminals: Mutex::new(HashMap::new()), program: Mutex::new(None), exits }, rx)
+    }
+
+    /// The program to run in new Terminals; `None` (default) is the login shell.
+    pub fn set_program(&self, program: Option<(String, Vec<String>)>) {
+        *self.program.lock().unwrap_or_else(|p| p.into_inner()) = program;
+    }
+
+    pub fn is_open(&self, id: &str) -> bool {
+        self.map().contains_key(id)
+    }
+
+    pub fn open_ids(&self) -> Vec<String> {
+        self.map().keys().cloned().collect()
+    }
+
+    /// Borrow a Running Terminal. The registry lock is held inside `f`: keep it
+    /// short and never `.await` in it.
+    pub fn with_running<R>(&self, id: &str, f: impl FnOnce(&Running) -> R) -> Option<R> {
+        self.map().get(id).map(f)
+    }
+
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Running>> {
+        self.terminals.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Spawn the shell for `id` in `cwd` unless it is already Open. Returns true
+    /// if it was started now (Stopped -> Open). Persisting and the roster are the
+    /// caller's job (see `Ctx::attach`).
+    pub fn start(&self, id: &str, cwd: Option<&str>) -> std::io::Result<bool> {
+        let mut map = self.map();
+        if map.contains_key(id) {
+            return Ok(false);
+        }
+        let config = SpawnConfig {
+            team: String::new(),
+            cols: DEFAULT_COLS,
+            rows: DEFAULT_ROWS,
+            theme: default_theme(),
+            cwd: cwd.map(PathBuf::from),
+            program: self.program.lock().unwrap_or_else(|p| p.into_inner()).clone(),
+        };
+        let stream = Arc::new(Mutex::new(Stream { seq: 0, sessions: Vec::new() }));
+        let tap = StreamTap { id: id.to_string(), stream: stream.clone(), exits: self.exits.clone() };
+        // The Host draws nothing: no wake-ups, and `Visible(false)` stops the
+        // owner thread building frames nobody reads.
+        let engine = Engine::spawn_tapped(config, Arc::new(Wake::new(|| {})), Some(Box::new(tap)))?;
+        engine.send(Cmd::Visible(false));
+        map.insert(id.to_string(), Running { engine, stream });
+        Ok(true)
+    }
+
+    /// Remove a Terminal from the runtime, returning it. `engine.shutdown()`
+    /// blocks: run it off the async workers.
+    pub fn take(&self, id: &str) -> Option<Running> {
+        self.map().remove(id)
+    }
+
+    /// Stop every Terminal (Host shutdown). Blocks until each shell is reaped.
+    pub fn shutdown_all(&self) {
+        let all: Vec<Running> = self.map().drain().map(|(_, r)| r).collect();
+        for r in all {
+            r.engine.shutdown();
+        }
+    }
+}
+
+/// The owner thread's observer: numbers output and fans it out.
+struct StreamTap {
+    id: String,
+    stream: Arc<Mutex<Stream>>,
+    exits: mpsc::UnboundedSender<String>,
+}
+
+impl Tap for StreamTap {
+    fn output(&mut self, bytes: &[u8]) {
+        let mut s = self.stream.lock().unwrap_or_else(|p| p.into_inner());
+        let Ok(frames) = split_output(&self.id, s.seq + 1, bytes) else { return };
+        s.seq += frames.len() as u64;
+        if s.sessions.is_empty() {
+            return;
+        }
+        let encoded: Vec<Vec<u8>> = frames.iter().filter_map(|f| f.encode().ok()).collect();
+        s.push(&encoded);
+    }
+
+    fn exited(&mut self) {
+        let _ = self.exits.send(self.id.clone());
+    }
+}
+
+pub fn default_theme() -> TermTheme {
+    let mut ansi = [[0u8; 3]; 16];
+    for (i, c) in ansi.iter_mut().enumerate() {
+        let v = if i < 8 { 0xaa } else { 0xff };
+        *c = [
+            if i & 1 != 0 { v } else { 0 },
+            if i & 2 != 0 { v } else { 0 },
+            if i & 4 != 0 { v } else { 0 },
+        ];
+    }
+    TermTheme {
+        fg: [0xdd, 0xdd, 0xdd],
+        bg: [0x10, 0x10, 0x10],
+        cursor: [0xdd, 0xdd, 0xdd],
+        selection: [0x44, 0x44, 0x66],
+        light: false,
+        ansi,
+    }
+}
+
+impl Ctx {
+    /// Attach `session` to Terminal `id`: start it if Stopped (its record's
+    /// working directory; roster -> Idle, durable Open mark), then send the
+    /// session a snapshot and, from then on, every Output frame. Returns the
+    /// snapshot's seq (the next frame is seq + 1). Attaching twice sends a fresh
+    /// snapshot without a second subscription.
+    pub async fn attach(&self, session: &Session, id: &str) -> Result<u64, AttachError> {
+        let record = {
+            let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+            terminals::get(&db, id).map_err(|e| AttachError::Internal(e.to_string()))?
+        }
+        .ok_or(AttachError::NotFound)?;
+
+        let started = self
+            .live
+            .start(id, record.cwd.as_deref())
+            .map_err(|e| AttachError::Internal(format!("could not start the shell: {e}")))?;
+        if started {
+            if let Err(e) = self.terminals_opened(&[id]) {
+                if let Some(r) = self.live.take(id) {
+                    tokio::task::spawn_blocking(move || r.engine.shutdown());
+                }
+                return Err(AttachError::Internal(e.to_string()));
+            }
+            self.roster.update(id, |e| e.state = TerminalState::Idle);
+        }
+
+        let (tx, rx) = oneshot::channel();
+        let sink = session.sink();
+        let session_id = session.id;
+        let terminal_id = id.to_string();
+        let sent = self.live.with_running(id, |run| {
+            let stream = run.stream.clone();
+            run.engine.send(Cmd::Inspect(Box::new(move |emu| {
+                let result = emu.snapshot().map_err(|e| format!("snapshot failed: {e:?}"));
+                let _ = tx.send(result.map(|snap| {
+                    let mut s = stream.lock().unwrap_or_else(|p| p.into_inner());
+                    let frames = split_snapshot(&terminal_id, s.seq, &snap.bytes, snap.ready_offset)
+                        .unwrap_or_default();
+                    let encoded: Vec<Vec<u8>> =
+                        frames.iter().filter_map(|f| f.encode().ok()).collect();
+                    let ok = encoded.iter().all(|f| sink.send_binary(f.clone()));
+                    if ok && !s.sessions.iter().any(|a| a.session_id == session_id) {
+                        s.sessions.push(Attached { session_id, sink });
+                    }
+                    s.seq
+                }));
+            })));
+        });
+        if sent.is_none() {
+            return Err(AttachError::Internal("the Terminal stopped".into()));
+        }
+        match rx.await {
+            Ok(Ok(seq)) => Ok(seq),
+            Ok(Err(m)) => Err(AttachError::Internal(m)),
+            Err(_) => Err(AttachError::Internal("the Terminal stopped".into())),
+        }
+    }
+
+    /// End an Open Terminal's shell and mark it Stopped (durable + roster).
+    /// Returns false if it was not Open. Used when the shell exits by itself
+    /// and by close (JRST-792; flush last bytes to sessions before calling if
+    /// the roster `removed` delta must follow them).
+    pub async fn stop_terminal(&self, id: &str) -> bool {
+        let Some(run) = self.live.take(id) else { return false };
+        // Reaps the child and joins the threads: off the async workers.
+        let _ = tokio::task::spawn_blocking(move || run.engine.shutdown()).await;
+        let _ = self.terminals_stopped(&[id]);
+        self.roster.update(id, |e| {
+            e.state = TerminalState::Stopped;
+            e.busy = false;
+        });
+        true
+    }
+}
+
+/// Mark Terminals Stopped when their shell ends. Runs until the Host is gone.
+pub fn spawn_reaper(ctx: &Arc<Ctx>, mut exits: mpsc::UnboundedReceiver<String>) {
+    let ctx: Weak<Ctx> = Arc::downgrade(ctx);
+    tokio::spawn(async move {
+        while let Some(id) = exits.recv().await {
+            let Some(ctx) = ctx.upgrade() else { return };
+            ctx.stop_terminal(&id).await;
+        }
+    });
+}
