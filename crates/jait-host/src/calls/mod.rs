@@ -24,6 +24,7 @@ mod focus;
 mod import;
 mod key;
 mod mouse;
+mod wheel;
 mod paste;
 mod retarget;
 mod set_tabs;
@@ -47,6 +48,7 @@ pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
         Call::Key { terminal_id, key } => key::handle(ctx, session, req.id, terminal_id, key).await,
         Call::Paste { terminal_id, text } => paste::handle(ctx, session, req.id, terminal_id, text).await,
         Call::Mouse { terminal_id, mouse } => mouse::handle(ctx, session, req.id, terminal_id, mouse).await,
+        Call::Wheel { terminal_id, wheel } => wheel::handle(ctx, session, req.id, terminal_id, wheel).await,
         Call::ReportSize { terminal_id, cols, rows, cell_w, cell_h } => {
             report_size::handle(ctx, session, req.id, terminal_id, Size { cols, rows, cell_w, cell_h }).await
         }

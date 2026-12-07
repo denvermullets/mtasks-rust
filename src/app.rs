@@ -8936,7 +8936,13 @@ impl App {
                     event,
                     HostEvent::Connected(_) | HostEvent::Failed(_) | HostEvent::Disconnected
                 );
-                self.host.on_event(event);
+                let changed = self.host.on_event(event);
+                if changed || reconnect {
+                    // Only a roster/link change recomputes the list's Host facts.
+                    let facts = (self.host.is_up() && self.host.roster().is_loaded())
+                        .then(|| crate::terminal_list::host_facts(self.host.roster().entries()));
+                    self.terminals.set_host_facts(facts);
+                }
                 if reconnect {
                     self.terminals.host_reset();
                 }

@@ -157,6 +157,14 @@ impl App {
 
     /// Send the strip's own changes (rename, forgotten Tab) to the Host.
     pub(super) fn send_host_ops(&mut self) {
+        // Typing, paste and pointer input for Host Terminals (JRST-823): sent
+        // as-is, in order, with no tracking (a failed call loses one event,
+        // as a dropped key would). Nothing is sent while the link is down.
+        for call in self.terminals.host_input() {
+            if let Some(h) = self.host.handle() {
+                h.call(call);
+            }
+        }
         let ops = self.terminals.take_outgoing();
         if ops.is_empty() {
             return;

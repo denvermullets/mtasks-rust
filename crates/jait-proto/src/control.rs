@@ -147,6 +147,10 @@ pub enum Call {
     /// the mouse (in the encoding it asked for); otherwise dropped. Answers
     /// `Done {}` either way.
     Mouse { terminal_id: String, mouse: MouseEvent },
+    /// Wheel or trackpad movement. The Host's emulator decides what it means
+    /// (mouse report, arrow keys on the alternate screen, or scrollback of
+    /// the Host's own view); answers `Done {}`.
+    Wheel { terminal_id: String, wheel: WheelEvent },
     /// Replace the Tab list (local socket only). The Host stores it and pushes
     /// [`Event::Tabs`] to every client.
     SetTabs { tabs: Vec<TabInfo> },
@@ -632,6 +636,18 @@ pub struct MouseEvent {
     pub mods: Mods,
 }
 
+/// Wheel or trackpad movement (mirrors `jait_term::WheelInput`). `rows` is
+/// positive toward older output and may be fractional; the Host adds up
+/// fractions. `col`/`row` are the cell under the pointer.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WheelEvent {
+    pub rows: f32,
+    pub col: i32,
+    pub row: i32,
+    #[serde(default)]
+    pub mods: Mods,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -778,6 +794,16 @@ mod tests {
         assert_eq!(mv.action, MouseAction::Move);
         let newer: MouseEvent = serde_json::from_str(r#"{"action":"tilt","col":1,"row":2}"#).unwrap();
         assert_eq!(newer.action, MouseAction::Unknown);
+    }
+
+    #[test]
+    fn wheel_roundtrips() {
+        let wheel = WheelEvent { rows: -1.5, col: 3, row: 4, mods: Mods::default() };
+        let call = Call::Wheel { terminal_id: "x".into(), wheel };
+        let text = Request::new(11, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "wheel");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(11, call)));
     }
 
     #[test]
