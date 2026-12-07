@@ -53,6 +53,8 @@ pub enum Pending {
     BeginPairing,
     /// JRST-856: the Paired devices list for Settings.
     Devices,
+    /// JRST-855: Approve / Deny for the Approve dialog.
+    Approval,
     /// JRST-842: Restart Terminals to update; NeedsConfirm turns into the Busy confirm.
     RestartToUpdate,
 }
@@ -91,6 +93,8 @@ pub struct HostState {
     notifies: Vec<Banner>,
     /// The Host said the Paired device list changed (JRST-856).
     devices_changed: bool,
+    /// Devices waiting for the user's Approve / Deny (JRST-855).
+    approvals: super::approve::Approvals,
     /// The git bars the Host last sent (JRST-832); cleared with the connection.
     git: super::git::HostGit,
     /// A newer Host is waiting to take over (JRST-842); cleared with the connection.
@@ -123,6 +127,7 @@ impl HostState {
             failing: false,
             notifies: Vec::new(),
             devices_changed: false,
+            approvals: Default::default(),
             git: Default::default(),
             update_waiting: false,
         }
@@ -254,11 +259,39 @@ impl HostState {
 
     fn reset_connection(&mut self) {
         self.git.clear();
+        self.approvals.link_lost();
         self.update_waiting = false;
         self.pending.clear();
         self.answers.clear();
         self.import_tried = false;
         self.synced = false;
+    }
+
+    /// The Approve dialog's queue (JRST-855).
+    pub fn approvals(&self) -> &super::approve::Approvals {
+        &self.approvals
+    }
+
+    /// The user pressed Approve (`true`) or Deny on the shown request: send it
+    /// to the Host. False when there is nothing to answer.
+    pub fn answer_approval(&mut self, approve: bool) -> bool {
+        let Some(req) = self.approvals.answer() else {
+            return false;
+        };
+        let call = if approve {
+            Call::ApprovePairing { pairing_id: req.pairing_id }
+        } else {
+            Call::DenyPairing { pairing_id: req.pairing_id }
+        };
+        if let Some(id) = self.call_tracked(call, Pending::Approval) {
+            self.approvals.sent(id, req.node_name, approve);
+        }
+        true
+    }
+
+    /// What the Host's answer to Approve / Deny means (JRST-855).
+    pub fn approval_resolved(&mut self, a: &Answer) -> Option<super::approve::Resolved> {
+        self.approvals.resolved(a.response.id, &a.response)
     }
 
     /// True once per `DevicesChanged` event (JRST-856).
@@ -356,7 +389,10 @@ impl HostState {
                 self.update_waiting = waiting;
                 changed
             }
-            // Pairing belongs to later tickets.
+            Event::Host(Wire::Pairing { pairing_id, node_name, login }) => {
+                self.approvals.opened(super::approve::Request { pairing_id, node_name, login })
+            }
+            Event::Host(Wire::PairingEnded { pairing_id }) => self.approvals.ended(&pairing_id),
             Event::Host(_) => false,
         }
     }
@@ -436,6 +472,20 @@ mod tests {
         let (tx, _rx2) = mpsc::unbounded_channel();
         s.on_event(Event::Connected(Handle::new(tx)));
         assert!(!s.update_waiting());
+    }
+
+    #[test]
+    fn pairing_events_open_and_close_the_approve_dialog() {
+        let (mut s, mut rx) = connected();
+        let ev = Wire::Pairing { pairing_id: "p1".into(), node_name: "phone".into(), login: "a@b.c".into() };
+        assert!(s.on_event(Event::Host(ev)));
+        assert_eq!(s.approvals().current().unwrap().node_name, "phone");
+        assert!(s.answer_approval(true));
+        assert!(s.approvals().current().is_none());
+        let sent = rx.try_recv().expect("approve call sent");
+        assert!(format!("{sent:?}").contains("approve_pairing") || format!("{sent:?}").contains("ApprovePairing"), "{sent:?}");
+        // The Host ends it after the answer: nothing left to change.
+        assert!(!s.on_event(Event::Host(Wire::PairingEnded { pairing_id: "p1".into() })));
     }
 
     #[test]
