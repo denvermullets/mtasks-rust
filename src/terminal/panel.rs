@@ -124,6 +124,14 @@ impl PaneTree {
     }
 }
 
+/// Whether Panes whose Terminal id is unknown may be dropped from a restored
+/// layout. With the Host on, only once it has sent a roster: while connecting
+/// or down, "unknown" just means "not heard yet" (JRST-819). With it off, as
+/// ever.
+pub fn may_drop_unknown(host_enabled: bool, roster_loaded: bool) -> bool {
+    !host_enabled || roster_loaded
+}
+
 impl PanelState {
     /// The Terminal in the focused pane.
     pub fn focused_terminal(&self) -> Option<TerminalId> {
@@ -880,6 +888,14 @@ mod tests {
         let (a, b, c) = ids();
         let p = state("columns", [Some(a), None, None, None]);
         assert_eq!(p.unshown(&[a, b, c]), vec![b, c]);
+    }
+
+    #[test]
+    fn unknown_panes_drop_only_with_the_host_off_or_answered() {
+        assert!(may_drop_unknown(false, false));
+        assert!(may_drop_unknown(false, true));
+        assert!(!may_drop_unknown(true, false));
+        assert!(may_drop_unknown(true, true));
     }
 
     fn key_of(id: TerminalId) -> Option<String> {
