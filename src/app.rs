@@ -5585,6 +5585,15 @@ impl App {
         let keys: Vec<&str> = roster.entries().iter().map(|e| e.terminal_id.as_str()).collect();
         match import::decide(&local, &keys) {
             Action::Skip => {}
+            Action::HostHoldsOthers => {
+                self.host.skip_import();
+                eprintln!("Terminal Host import skipped: the Host already holds other Terminals; the app's earlier Terminals were not moved");
+                self.push_toast(
+                    "Your earlier Terminals were not moved: the Terminal Host already has other Terminals",
+                    ToastKind::Info,
+                    false,
+                );
+            }
             Action::Confirm => self.confirm_host_import(),
             Action::Send(terminals) => {
                 self.host.send_import(terminals);

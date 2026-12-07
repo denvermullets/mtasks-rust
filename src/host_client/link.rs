@@ -250,6 +250,12 @@ impl HostState {
         self.import_tried
     }
 
+    /// Note that the import was looked at and skipped on this connection, so
+    /// it is not reconsidered (or reported) again until the next one.
+    pub fn skip_import(&mut self) {
+        self.import_tried = true;
+    }
+
     /// Send the one-time import (at most once per connection, so a refusal
     /// is not repeated until the next connect).
     pub fn send_import(&mut self, terminals: Vec<jait_proto::control::ImportTerminal>) -> bool {
@@ -655,6 +661,14 @@ mod tests {
         // Retry cleared the count: it takes three more.
         crash(&mut s, after(t0, 130));
         assert!(!s.keeps_failing());
+    }
+
+    #[test]
+    fn a_skipped_import_is_not_reconsidered_on_this_connection() {
+        let (mut s, _rx) = connected();
+        s.skip_import();
+        assert!(s.import_tried());
+        assert!(!s.send_import(vec![]));
     }
 
     #[test]
