@@ -3,7 +3,7 @@
 //! `connect_as`, `call`, assert, `shutdown`.
 
 use jait_host::testing::{TestClient, TestHost};
-use jait_proto::control::{Call, ClientKind, ErrorCode, Event, Outcome};
+use jait_proto::control::{Call, ClientKind, Event, Outcome};
 use jait_proto::hello::{Hello, HelloAnswer, ProtocolVersion, SnapshotFormat};
 
 #[tokio::test]
@@ -56,8 +56,7 @@ async fn two_clients_at_once_get_their_own_responses() {
     let ra = desktop.response(a).await;
     assert_eq!(ra.id, a);
     assert_eq!(rb.id, b);
-    // Until JRST-790 lands the roster, List answers with an error, by id.
-    assert!(matches!(ra.outcome, Outcome::Err(ref e) if e.code == ErrorCode::Internal));
+    assert!(matches!(ra.outcome, Outcome::Ok(_)));
     host.shutdown().await;
 }
 
@@ -67,6 +66,9 @@ async fn host_events_reach_every_client() {
     let mut one = TestClient::connect_as(&host, ClientKind::Desktop).await;
     let mut two = TestClient::connect_as(&host, ClientKind::Device).await;
     let event = Event::RosterDelta { revision: 3, upserted: vec![], removed: vec!["t".into()] };
+    // Each client first gets the full roster after hello.
+    assert!(matches!(one.next_event().await, Event::RosterFull { .. }));
+    assert!(matches!(two.next_event().await, Event::RosterFull { .. }));
     host.host().ctx().broadcast(event.clone());
     assert_eq!(one.next_event().await, event);
     assert_eq!(two.next_event().await, event);

@@ -15,10 +15,9 @@ use crate::host::Ctx;
 use crate::session::Session;
 
 /// Answer one request. Every request gets exactly one response with its id.
-pub async fn dispatch(_ctx: &Ctx, _session: &Session, req: Request) -> Response {
+pub async fn dispatch(ctx: &Ctx, _session: &Session, req: Request) -> Response {
     match req.call {
-        // JRST-790 replaces this with the roster.
-        Call::List => Response::err(req.id, ErrorCode::Internal, "not implemented"),
+        Call::List => Response::ok(req.id, &ctx.roster.snapshot()),
         // `Unknown` never reaches dispatch (decode ignores it).
         _ => Response::err(req.id, ErrorCode::Invalid, "unsupported call"),
     }

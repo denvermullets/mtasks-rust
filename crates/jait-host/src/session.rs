@@ -92,7 +92,13 @@ pub async fn serve(ctx: Arc<Ctx>, mut ws: Connection, mut stop: watch::Receiver<
 
     let (out, mut out_rx) = mpsc::unbounded_channel();
     let session = Session { client: admitted.kind, device_name: admitted.device_name, out };
-    // JRST-790+: send the roster / resume state here, after the answer.
+    // The full roster goes right after the answer, whatever revision the client
+    // last saw (a resume with an old revision just gets a fresh full roster).
+    // Subscribed above, so a delta may already be queued: skip those <= `sent`.
+    let mut sent = match send_roster(&ctx, &mut ws).await {
+        Some(rev) => rev,
+        None => return,
+    };
 
     loop {
         tokio::select! {
@@ -113,12 +119,19 @@ pub async fn serve(ctx: Arc<Ctx>, mut ws: Connection, mut stop: watch::Receiver<
                 if ws.send(msg).await.is_err() { break; }
             }
             ev = events.recv() => match ev {
+                Ok(Event::RosterDelta { revision, .. }) if revision <= sent => {}
                 Ok(event) => {
+                    if let Event::RosterDelta { revision, .. } = &event { sent = *revision; }
                     let text = ServerMessage::Event(event).encode();
                     if ws.send(Message::text(text)).await.is_err() { break; }
                 }
-                // Missed some events; the roster revision lets the client resync.
-                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                // Missed some events: resync with a fresh full roster.
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    match send_roster(&ctx, &mut ws).await {
+                        Some(rev) => sent = rev,
+                        None => break,
+                    }
+                }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
             _ = stop.changed() => {
@@ -127,6 +140,16 @@ pub async fn serve(ctx: Arc<Ctx>, mut ws: Connection, mut stop: watch::Receiver<
             }
         }
     }
+}
+
+/// Send `Event::RosterFull` to this client; returns its revision, or `None` if the socket died.
+async fn send_roster(ctx: &Ctx, ws: &mut Connection) -> Option<jait_proto::control::Revision> {
+    let r = ctx.roster.snapshot();
+    let text =
+        ServerMessage::Event(Event::RosterFull { revision: r.revision, terminals: r.terminals })
+            .encode();
+    ws.send(Message::text(text)).await.ok()?;
+    Some(r.revision)
 }
 
 /// Read the first text frame as a `Hello`. Anything else closes the connection.
