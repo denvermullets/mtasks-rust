@@ -3,3 +3,9 @@
 # fixed here until iced moves off it, so keep the build output clean.
 [future-incompat-report]
 frequency = "never"
+
+# libghostty-vt-sys builds the Zig terminal parser in Debug mode under the dev
+# profile, which makes it ~700x slower than release (seq 1 200000 took 178 s).
+# The parser is not something we step through, so always build it optimized.
+[env]
+LIBGHOSTTY_VT_SYS_OPTIMIZE = "ReleaseFast"

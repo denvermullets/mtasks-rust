@@ -116,6 +116,24 @@ impl Roster {
         }
     }
 
+    /// JRST-826: a Terminal the Host has and the strip lacks (another client
+    /// made it, or this one asked the Host to). No shell here, and nothing is
+    /// reported as a change: the Host stores it. Returns its placeholder id.
+    pub fn adopt(&mut self, key: String, tab: TabId, team: String, project: Option<String>, name: String) -> TerminalId {
+        let id = TerminalId(self.next_placeholder);
+        self.next_placeholder -= 1;
+        self.records.push(Record { key, id, tab, team, project, name, cwd: None, shell: false });
+        id
+    }
+
+    /// JRST-826: the team and project a record started on, once known.
+    pub fn set_start(&mut self, key: &str, team: &str, project: Option<&str>) {
+        if let Some(r) = self.records.iter_mut().find(|r| r.key == key) {
+            r.team = team.to_string();
+            r.project = project.map(String::from);
+        }
+    }
+
     /// The record with this id if it has no shell yet (restored and never
     /// shown): the one a pane starting it needs.
     pub fn unstarted(&self, id: TerminalId) -> Option<&Record> {
