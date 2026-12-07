@@ -713,6 +713,7 @@ impl Ctx {
             e.state = TerminalState::Stopped;
             e.busy = false;
             e.need = None;
+            e.sidebar = None;
             e.input_holder = None;
             e.ended = ended;
         });

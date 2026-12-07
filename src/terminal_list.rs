@@ -67,6 +67,8 @@ pub struct HostFact {
     /// What the Terminal waits on the person for (JRST-868): drives the chip
     /// dot, the Tab badge and the red error row, as local attention does.
     pub need: Option<Need>,
+    /// Program and branch for the row (JRST-830); `None` from an older Host.
+    pub sidebar: Option<jait_proto::control::SidebarInfo>,
 }
 
 /// The app's Need for the Host's roster kind. The Host does not send a blocked
@@ -105,6 +107,7 @@ pub fn host_facts(entries: &[jait_proto::control::RosterEntry]) -> HashMap<Strin
                     name: e.name.clone(),
                     position: e.position,
                     need: e.need.map(need_of_kind),
+                    sidebar: e.sidebar.clone(),
                 },
             ))
         })
@@ -640,6 +643,7 @@ mod tests {
             input_holder: None,
             ended: None,
             need: None,
+            sidebar: None,
             position,
         }
     }

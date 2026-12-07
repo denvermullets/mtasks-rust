@@ -16,10 +16,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use jait_proto::control::{Event, NeedKind, TerminalState};
+use jait_proto::control::{Event, NeedKind, SidebarInfo, TerminalState};
 use jait_term::activity::ActivityProbe;
 use jait_term::attention::{self, Need};
 use jait_term::engine::Foreground;
+use jait_term::program::ProgramKind;
 use jait_term::status::{notify, Bucket, ReportedState, StatusEntry, StatusInputs};
 use jait_term::{Signal, TerminalId};
 use tokio::sync::Notify;
@@ -135,7 +136,7 @@ pub fn tick(ctx: &Ctx, now: Instant) {
         })
         .collect();
 
-    let mut updates: Vec<(String, TerminalState, bool, Option<NeedKind>)>= Vec::new();
+    let mut updates: Vec<(String, TerminalState, bool, Option<NeedKind>, SidebarInfo)> = Vec::new();
     let mut banners: Vec<Event> = Vec::new();
     {
         let mut g = ctx.status.lock();
@@ -177,7 +178,13 @@ pub fn tick(ctx: &Ctx, now: Instant) {
             };
             let entry = StatusEntry::commit(term.entry, &inputs, now);
             term.entry = Some(entry);
-            updates.push((id.clone(), state_of(entry.bucket), fg.busy, term.need.map(need_kind)));
+            let program = SidebarInfo {
+                title: fg.report.as_ref().map(|r| r.title.clone()).unwrap_or_default(),
+                program: act.and_then(|a| a.name.clone()).or_else(|| fg.report.as_ref().map(|r| r.app.clone())).unwrap_or_default(),
+                claude: act.is_some_and(|a| a.kind == ProgramKind::Claude),
+                branch: None,
+            };
+            updates.push((id.clone(), state_of(entry.bucket), fg.busy, term.need.map(need_kind), program));
         }
     }
     for b in banners {
@@ -186,18 +193,17 @@ pub fn tick(ctx: &Ctx, now: Instant) {
     if updates.is_empty() {
         return;
     }
-    ctx.roster.change(|b| {
-        for (id, state, busy, need) in &updates {
-            if let Some(mut e) = ctx.roster.get(id) {
-                if e.state == TerminalState::Stopped {
-                    continue;
-                }
-                e.state = *state;
-                e.busy = *busy;
-                e.need = *need;
-                b.upsert(e);
-            }
+    ctx.roster.modify(|e| {
+        let Some((_, state, busy, need, program)) = updates.iter().find(|u| u.0 == e.terminal_id) else { return };
+        if e.state == TerminalState::Stopped {
+            return;
         }
+        e.state = *state;
+        e.busy = *busy;
+        e.need = *need;
+        // The branch is the git watcher's: keep it, replace the rest.
+        let branch = e.sidebar.take().and_then(|s| s.branch);
+        e.sidebar = SidebarInfo { branch, ..program.clone() }.or_none();
     });
 }
 

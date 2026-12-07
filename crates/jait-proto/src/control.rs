@@ -110,6 +110,36 @@ pub struct RosterEntry {
     /// never send it (= None); older clients ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub need: Option<NeedKind>,
+    /// Program and branch for the Terminals section row (JRST-830). Older
+    /// Hosts never send it (= None); older clients ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar: Option<SidebarInfo>,
+}
+
+/// What a Terminals-section row shows besides the Terminal's name: the
+/// foreground program and the git branch (JRST-830). Every part is optional.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SidebarInfo {
+    /// The program's own status title, when it reported one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    /// The foreground program's name (a shell at its prompt gives the shell's).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub program: String,
+    /// The program is Claude Code (gets the Claude mark).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub claude: bool,
+    /// The git branch of the shell's folder. Git is read only while a client
+    /// is attached, so this is the last value read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+}
+
+impl SidebarInfo {
+    /// `None` when there is nothing to show, so an empty value is never sent.
+    pub fn or_none(self) -> Option<SidebarInfo> {
+        (self != SidebarInfo::default()).then_some(self)
+    }
 }
 
 /// A client request body. Serialised with a `type` tag; the id lives in [`Request`].
@@ -821,6 +851,12 @@ mod tests {
             ended: Some(EndedReason::HostCrashed),
             position: 3,
             need: Some(NeedKind::Error),
+            sidebar: Some(SidebarInfo {
+                title: "Fixing the build".into(),
+                program: "claude".into(),
+                claude: true,
+                branch: Some("feat/jrst-830-rows".into()),
+            }),
         }
     }
 
@@ -1267,14 +1303,18 @@ mod tests {
         assert_eq!(v["state"], "needs_you");
         assert_eq!(v["input_holder"]["kind"], "device");
         assert_eq!(v["need"], "error");
+        assert_eq!(v["sidebar"]["claude"], true);
         assert_eq!(serde_json::from_value::<RosterEntry>(v).unwrap(), e);
-        let bare = RosterEntry { tab_id: None, input_holder: None, ended: None, need: None, ..e };
+        let bare = RosterEntry { tab_id: None, input_holder: None, ended: None, need: None, sidebar: None, ..e };
         let text = serde_json::to_string(&bare).unwrap();
         assert!(!text.contains("\"need\""), "no need = no field");
+        assert!(!text.contains("sidebar"), "no sidebar = no field");
         assert_eq!(serde_json::from_str::<RosterEntry>(&text).unwrap(), bare);
         // A Host that predates the field, and one that sends a kind we don't know.
         let old = r#"{"terminal_id":"t","name":"n","state":"idle","busy":false}"#;
         assert_eq!(serde_json::from_str::<RosterEntry>(old).unwrap().need, None);
+        assert_eq!(serde_json::from_str::<RosterEntry>(old).unwrap().sidebar, None);
+        assert_eq!(SidebarInfo::default().or_none(), None);
         let newer = r#"{"terminal_id":"t","name":"n","state":"idle","busy":false,"need":"lava"}"#;
         assert_eq!(serde_json::from_str::<RosterEntry>(newer).unwrap().need, Some(NeedKind::Unknown));
     }

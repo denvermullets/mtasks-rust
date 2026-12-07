@@ -2186,6 +2186,12 @@ impl TerminalState {
                     else {
                         continue;
                     };
+                    let side = fact.sidebar.as_ref();
+                    // The Host sends the branch; the issue label needs the app's teams.
+                    let branch_issue = side
+                        .and_then(|s| s.branch.as_deref())
+                        .and_then(|b| super::git::branch_issue(b, &self.team_labels))
+                        .map(|i| i.label);
                     snaps.push(tl::TerminalSnapshot {
                         id: r.id,
                         tab_id: *tab,
@@ -2198,10 +2204,10 @@ impl TerminalState {
                         report: None,
                         cpu_active: false,
                         cpu_active_at: None,
-                        program_title: String::new(),
-                        branch_issue: None,
-                        program_name: String::new(),
-                        kind: ProgramKind::Generic,
+                        program_title: side.map(|s| s.title.clone()).unwrap_or_default(),
+                        branch_issue,
+                        program_name: side.map(|s| s.program.clone()).unwrap_or_default(),
+                        kind: if side.is_some_and(|s| s.claude) { ProgramKind::Claude } else { ProgramKind::Generic },
                         fixed: Some(fact.bucket),
                     });
                 }
@@ -2839,7 +2845,7 @@ mod tests {
         let facts = |need| {
             Some(std::collections::HashMap::from([(
                 "h1".to_string(),
-                HostFact { bucket: crate::terminal_list::Bucket::NeedsYou, busy: false, name: "Terminal 1".into(), position: 0, need },
+                HostFact { bucket: crate::terminal_list::Bucket::NeedsYou, busy: false, name: "Terminal 1".into(), position: 0, need, sidebar: None },
             )]))
         };
         assert_eq!(t.tab_need(scope.tab), None);
@@ -3831,6 +3837,7 @@ mod tests {
                         name: k.to_string(),
                         position: i as u32,
                         need: need.then_some(Need::Done),
+                        sidebar: None,
                     };
                     (k.to_string(), fact)
                 })
@@ -3851,11 +3858,45 @@ mod tests {
                         name: k.to_string(),
                         position: i as u32,
                         need: None,
+                        sidebar: None,
                     };
                     (k.to_string(), fact)
                 })
                 .collect(),
         )
+    }
+
+    #[test]
+    fn a_host_row_shows_the_programs_title_branch_issue_name_and_claude_mark() {
+        use crate::terminal_list::HostFact;
+        use jait_proto::control::SidebarInfo;
+        let mut t = TerminalState::new();
+        t.host_adopt("h1", "one", Scope::tab_n(1));
+        t.set_team_labels(HashMap::from([("team-1".to_string(), "JRST".to_string())]));
+        let facts = |info: Option<SidebarInfo>| {
+            let mut f = busy_facts(&[("h1", false)]).unwrap();
+            f.get_mut("h1").map(|x: &mut HostFact| x.sidebar = info);
+            Some(f)
+        };
+        let row = |t: &mut TerminalState| {
+            t.refresh_list(&tabs(&[1]), Some(Scope::tab_n(1)), std::time::Instant::now());
+            t.list().rows[0].clone()
+        };
+        // Nothing sent (an older Host): an empty middle and a plain mark.
+        t.set_host_facts(facts(None));
+        let r = row(&mut t);
+        assert_eq!((r.middle.as_str(), r.kind), ("", ProgramKind::Generic));
+        // The program name, then the branch's issue over it, then the title over both.
+        let mut info = SidebarInfo { program: "claude".into(), claude: true, ..SidebarInfo::default() };
+        t.set_host_facts(facts(Some(info.clone())));
+        let r = row(&mut t);
+        assert_eq!((r.middle.as_str(), r.kind), ("claude", ProgramKind::Claude));
+        info.branch = Some("feat/jrst-830-rows".into());
+        t.set_host_facts(facts(Some(info.clone())));
+        assert_eq!(row(&mut t).middle, "JRST-830");
+        info.title = "Fixing the rows".into();
+        t.set_host_facts(facts(Some(info)));
+        assert_eq!(row(&mut t).middle, "Fixing the rows");
     }
 
     #[test]
