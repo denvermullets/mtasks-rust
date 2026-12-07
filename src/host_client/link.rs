@@ -285,6 +285,7 @@ impl HostState {
         self.answers.clear();
         self.import_tried = false;
         self.synced = false;
+        self.roster.mark_stale();
     }
 
     /// The Approve dialog's queue (JRST-855).
@@ -576,6 +577,28 @@ mod tests {
         // A restarted Host's revisions may restart; its full roster wins by content.
         s.on_event(Event::Host(Wire::RosterFull { revision: 4, terminals: vec![entry("z")] }));
         assert_eq!(s.roster().entries()[0].terminal_id, "z");
+    }
+
+    #[test]
+    fn a_new_host_counting_from_a_lower_revision_replaces_the_roster() {
+        // JRST-876: the old Host was at revision 40; the one we reconnect to
+        // (restarted, or the Login Item's after a hand-over) starts again low.
+        let (mut s, _rx) = connected();
+        s.on_event(Event::Host(Wire::RosterFull { revision: 40, terminals: vec![entry("a")] }));
+        s.on_event(Event::Disconnected);
+        s.retry();
+        let (tx, _rx2) = mpsc::unbounded_channel();
+        s.on_event(Event::Connected(Handle::new(tx)));
+        let mut b = entry("b");
+        b.state = TerminalState::Stopped;
+        assert!(s.on_event(Event::Host(Wire::RosterFull { revision: 5, terminals: vec![b] })));
+        assert!(s.roster_synced());
+        assert_eq!(s.roster().revision(), 5);
+        assert_eq!(s.roster().get("b").map(|e| e.state), Some(TerminalState::Stopped));
+        assert!(s.roster().get("a").is_none());
+        // Its deltas apply from there.
+        assert!(s.on_event(Event::Host(Wire::RosterDelta { revision: 6, upserted: vec![entry("c")], removed: vec![] })));
+        assert!(s.roster().get("c").is_some());
     }
 
     #[test]

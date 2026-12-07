@@ -23,6 +23,10 @@ pub struct HostRoster {
     /// 0 until the first full roster arrives.
     revision: Revision,
     loaded: bool,
+    /// Kept from a connection that ended (JRST-876): shown until the next full
+    /// roster, which replaces it whatever its revision (a restarted Host counts
+    /// from the start again).
+    stale: bool,
     entries: Vec<RosterEntry>,
 }
 
@@ -56,9 +60,10 @@ impl HostRoster {
     /// Replace everything with a full roster. A full roster older than what is
     /// held is ignored.
     pub fn apply_full(&mut self, revision: Revision, terminals: Vec<RosterEntry>) -> Applied {
-        if self.loaded && revision < self.revision {
+        if self.loaded && !self.stale && revision < self.revision {
             return Applied::Unchanged;
         }
+        self.stale = false;
         let same = self.loaded && terminals == self.entries;
         self.loaded = true;
         self.revision = revision;
@@ -69,6 +74,12 @@ impl HostRoster {
         Applied::Changed
     }
 
+    /// The connection ended: keep showing these entries, but their revisions
+    /// say nothing about the next connection's.
+    pub fn mark_stale(&mut self) {
+        self.stale = true;
+    }
+
     pub fn apply_result(&mut self, r: RosterResult) -> Applied {
         self.apply_full(r.revision, r.terminals)
     }
@@ -77,7 +88,7 @@ impl HostRoster {
     /// in place, or append). Before the first full roster there is nothing to
     /// apply a delta to, which counts as a gap.
     pub fn apply_delta(&mut self, revision: Revision, upserted: Vec<RosterEntry>, removed: &[String]) -> Applied {
-        if !self.loaded {
+        if !self.loaded || self.stale {
             return Applied::Gap;
         }
         if revision <= self.revision {
