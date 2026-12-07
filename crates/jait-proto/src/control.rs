@@ -284,6 +284,11 @@ pub struct CreateResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachResult {
     pub seq: u64,
+    /// The snapshot was sent as a VT re-emit (preceded by a `Resize` frame at the
+    /// same seq) because the client reads no snapshot format the Host writes:
+    /// show an "update JAIT" notice (ADR 0009).
+    #[serde(default)]
+    pub reemit: bool,
 }
 /// Result of [`Call::Resume`]. `replayed`: the frames after `last_seq` were
 /// sent as-is (keep your Emulator, apply them in order). Otherwise a snapshot
@@ -293,6 +298,10 @@ pub struct AttachResult {
 pub struct ResumeResult {
     pub seq: u64,
     pub replayed: bool,
+    /// As [`AttachResult::reemit`]: when a snapshot was sent (not `replayed`) it
+    /// was a VT re-emit.
+    #[serde(default)]
+    pub reemit: bool,
 }
 /// Result of [`Call::Close`] and [`Call::Rename`]: nothing beyond success.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -736,7 +745,7 @@ mod tests {
         let v: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["type"], "attach");
         assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, call)));
-        let r = AttachResult { seq: 9 };
+        let r = AttachResult { seq: 9, reemit: true };
         assert_eq!(Response::ok(6, &r).result_as::<AttachResult>(), Some(r));
     }
 
@@ -747,7 +756,7 @@ mod tests {
         let v: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["type"], "resume");
         assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, call)));
-        let r = ResumeResult { seq: 9, replayed: true };
+        let r = ResumeResult { seq: 9, replayed: true, reemit: false };
         assert_eq!(Response::ok(6, &r).result_as::<ResumeResult>(), Some(r));
     }
 
