@@ -127,6 +127,11 @@ pub enum Call {
     /// Pasted text. The Host wraps it in bracketed-paste markers only while
     /// the program has bracketed-paste mode on; answers `Done {}`.
     Paste { terminal_id: String, text: String },
+    /// The size this client shows the Terminal at (cells + cell pixels).
+    /// Always stored per client; the PTY follows it only while this client is
+    /// the Input holder (a key, paste or mouse call makes it the holder,
+    /// JRST-800). Answers `Done {}`; unknown Terminal is `NotFound`.
+    ReportSize { terminal_id: String, cols: u16, rows: u16, cell_w: u16, cell_h: u16 },
     /// A pointer event in cells. Reported to the program only while it tracks
     /// the mouse (in the encoding it asked for); otherwise dropped. Answers
     /// `Done {}` either way.
@@ -358,6 +363,35 @@ struct ResponseWire {
     error: Option<ErrorBody>,
 }
 
+/// What the git bar shows for one work tree (JRST-807). Counts, not file lists.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitBar {
+    /// The work tree's folder.
+    pub root: String,
+    /// Branch name; `None` when detached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Short commit when detached (or `None` before the first commit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// Commits ahead of / behind the upstream; `None` without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ahead: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind: Option<u32>,
+    #[serde(default)]
+    pub staged: u32,
+    #[serde(default)]
+    pub modified: u32,
+    #[serde(default)]
+    pub untracked: u32,
+    #[serde(default)]
+    pub conflicted: u32,
+    /// "Rebasing", "Merging", ... while git is mid-operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+}
+
 /// A pushed event (no request id).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -376,13 +410,12 @@ pub enum Event {
     Tabs { tabs: Vec<TabInfo> },
     /// A Terminal needs attention; each client shows its own banner.
     Notify { terminal_id: String, title: String, body: String },
-    /// Git bar data for a Terminal some client is showing.
+    /// Git bar data for a Terminal some client is attached to, sent when it
+    /// changes. `repo: None` = the Terminal is not in a git repo (not an error).
     Git {
         terminal_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        branch: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        summary: Option<String>,
+        #[serde(default)]
+        repo: Option<GitBar>,
     },
     /// A device is asking to pair (local socket only); the desktop shows Approve.
     Pairing { pairing_id: String, node_name: String, login: String },
@@ -744,6 +777,16 @@ mod tests {
     }
 
     #[test]
+    fn report_size_roundtrips() {
+        let call = Call::ReportSize { terminal_id: "x".into(), cols: 80, rows: 24, cell_w: 8, cell_h: 16 };
+        let text = Request::new(5, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "report_size");
+        assert_eq!(v["cols"], 80);
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(5, call)));
+    }
+
+    #[test]
     fn detach_roundtrips() {
         let call = Call::Detach { terminal_id: "x".into() };
         let text = Request::new(6, call.clone()).encode();
@@ -866,9 +909,9 @@ mod tests {
         });
         roundtrip_event(Event::Git {
             terminal_id: "t-1".into(),
-            branch: Some("main".into()),
-            summary: None,
+            repo: Some(GitBar { root: "/r".into(), branch: Some("main".into()), ahead: Some(1), staged: 2, ..GitBar::default() }),
         });
+        roundtrip_event(Event::Git { terminal_id: "t-2".into(), repo: None });
         roundtrip_event(Event::Pairing {
             pairing_id: "p".into(),
             node_name: "phone".into(),
