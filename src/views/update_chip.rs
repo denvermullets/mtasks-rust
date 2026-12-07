@@ -50,6 +50,21 @@ pub fn chip<'a>(view: &UpdaterView) -> Option<Element<'a, Message>> {
     })
 }
 
+/// "Restart Terminals to update": shown while the Host says a newer Host waits (JRST-842).
+pub fn host_chip<'a>() -> Element<'a, Message> {
+    let pill = container(text(crate::host_client::update::LABEL).size(12).color(t::on_fill(t::accent())))
+        .padding([1, 8])
+        .style(|_theme: &Theme| container::Style {
+            background: Some(iced::Background::Color(t::accent())),
+            border: Border { radius: 8.0.into(), ..Default::default() },
+            ..Default::default()
+        });
+    mouse_area(pill)
+        .on_press(Message::HostRestartToUpdate)
+        .interaction(iced::mouse::Interaction::Pointer)
+        .into()
+}
+
 /// The entries worth showing: those with notes. A heading with nothing under
 /// it is skipped; an empty result means "Release notes unavailable".
 fn shown_entries(notes: &ReleaseNotes) -> Vec<&ReleaseEntry> {

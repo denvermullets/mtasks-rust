@@ -103,8 +103,8 @@ impl Upgrader {
         Upgrader { kick, task, _watch: watch }
     }
 
-    /// Re-evaluate now. Hook for JRST-842 ("Restart Terminals to update"): stop the Terminals,
-    /// then call this (the roster change also triggers a check by itself).
+    /// Re-evaluate now. ("Restart Terminals to update", JRST-842, just stops the Terminals:
+    /// the roster change triggers the check by itself.)
     pub fn check_now(&self) {
         self.kick.notify_one();
     }
@@ -138,7 +138,10 @@ async fn run(
             settle(&config).await;
         }
         let on_disk = fingerprint(&config.exe);
-        if decide(running.as_ref(), on_disk.as_ref(), open_terminals(&ctx.roster)) == Decision::Upgrade {
+        let decision = decide(running.as_ref(), on_disk.as_ref(), open_terminals(&ctx.roster));
+        // Clients show "Restart Terminals to update" while a newer Host waits (JRST-842).
+        ctx.set_update_waiting(decision != Decision::Stay);
+        if decision == Decision::Upgrade {
             if let Err(e) = (config.exec)(&config.exe) {
                 eprintln!("jait-host: upgrade exec failed: {e}");
             }

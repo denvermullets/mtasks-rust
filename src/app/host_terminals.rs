@@ -9,7 +9,7 @@ use jait_proto::control::Call;
 
 use super::{App, Modal, ToastKind};
 use crate::host_client::terminals::{self, Arrange, CloseAnswer, LocalRecord, Route};
-use crate::host_client::{Answer, Pending};
+use crate::host_client::{update, Answer, Pending};
 use crate::terminal::{HostOp, Scope, TerminalId, TerminalMessage};
 
 /// What a tracked Terminal call was for, kept until its answer arrives.
@@ -73,6 +73,7 @@ impl App {
                 Pending::Create => self.host_created(answer),
                 Pending::Close => self.host_close_answered(answer),
                 Pending::Arrange => self.host_arranged(answer),
+                Pending::RestartToUpdate => self.host_restart_answered(answer),
                 _ => {}
             }
         }
@@ -82,6 +83,27 @@ impl App {
         }
         if self.host.is_up() && self.host.roster().is_loaded() {
             self.host_reconcile();
+        }
+    }
+
+    /// The status-bar action: ask the Host to stop every Terminal and upgrade.
+    /// Without `confirm` the Host answers NeedsConfirm when a program runs.
+    pub(super) fn host_restart_to_update(&mut self, confirm: bool) {
+        self.modal = Modal::None;
+        if !self.host.update_waiting() {
+            return;
+        }
+        self.host.call_tracked(Call::RestartToUpdate { confirm }, Pending::RestartToUpdate);
+    }
+
+    fn host_restart_answered(&mut self, answer: &Answer) {
+        match update::answer(&answer.response) {
+            // The Host execs the new binary; the link drops and reconnects by itself.
+            update::Answer::Started => {}
+            update::Answer::NeedsConfirm => self.modal = Modal::HostRestartConfirm,
+            update::Answer::Failed(why) => {
+                self.push_toast(format!("Could not restart the Terminals: {why}"), ToastKind::Error, false)
+            }
         }
     }
 

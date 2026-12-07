@@ -42,6 +42,8 @@ pub enum Pending {
     Arrange,
     /// JRST-833: foreground pids for the Claude watcher.
     Foreground,
+    /// JRST-842: Restart Terminals to update; NeedsConfirm turns into the Busy confirm.
+    RestartToUpdate,
 }
 
 /// A response to a tracked call, left for the app in [`HostState::take_answers`].
@@ -78,6 +80,8 @@ pub struct HostState {
     notifies: Vec<Banner>,
     /// The git bars the Host last sent (JRST-832); cleared with the connection.
     git: super::git::HostGit,
+    /// A newer Host is waiting to take over (JRST-842); cleared with the connection.
+    update_waiting: bool,
 }
 
 /// One `notify` event: post a Mac banner for the Host Terminal `terminal_id`.
@@ -106,6 +110,7 @@ impl HostState {
             failing: false,
             notifies: Vec::new(),
             git: Default::default(),
+            update_waiting: false,
         }
     }
 
@@ -227,6 +232,7 @@ impl HostState {
 
     fn reset_connection(&mut self) {
         self.git.clear();
+        self.update_waiting = false;
         self.pending.clear();
         self.answers.clear();
         self.import_tried = false;
@@ -236,6 +242,11 @@ impl HostState {
     /// Banners the Host sent since the last call, oldest first.
     pub fn take_notifies(&mut self) -> Vec<Banner> {
         std::mem::take(&mut self.notifies)
+    }
+
+    /// Whether the Host says a newer Host is waiting (JRST-842).
+    pub fn update_waiting(&self) -> bool {
+        self.is_up() && self.update_waiting
     }
 
     /// Whether this connection has delivered the full roster.
@@ -296,6 +307,11 @@ impl HostState {
                 false
             }
             Event::Host(Wire::Git { terminal_id, repo }) => self.git.apply(&terminal_id, repo),
+            Event::Host(Wire::UpdateWaiting { waiting }) => {
+                let changed = self.update_waiting != waiting;
+                self.update_waiting = waiting;
+                changed
+            }
             // Pairing belongs to later tickets.
             Event::Host(_) => false,
         }
@@ -359,6 +375,22 @@ mod tests {
         let mut s = HostState::new(true);
         assert!(s.on_event(Event::Connected(Handle::new(tx))));
         (s, rx)
+    }
+
+    #[test]
+    fn the_update_action_shows_only_while_the_host_says_one_waits() {
+        let (mut s, _rx) = connected();
+        assert!(!s.update_waiting());
+        assert!(s.on_event(Event::Host(Wire::UpdateWaiting { waiting: true })));
+        assert!(s.update_waiting());
+        assert!(!s.on_event(Event::Host(Wire::UpdateWaiting { waiting: true })), "no change, no redraw");
+        assert!(s.on_event(Event::Host(Wire::UpdateWaiting { waiting: false })));
+        assert!(!s.update_waiting());
+        // A new connection starts without one (the Host re-announces it).
+        s.on_event(Event::Host(Wire::UpdateWaiting { waiting: true }));
+        let (tx, _rx2) = mpsc::unbounded_channel();
+        s.on_event(Event::Connected(Handle::new(tx)));
+        assert!(!s.update_waiting());
     }
 
     #[test]

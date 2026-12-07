@@ -617,6 +617,9 @@ pub enum Message {
     HostClient(crate::host_client::Event),
     /// Retry from the Terminal panel's Host-down state.
     HostRetry,
+    /// JRST-842: the status-bar "Restart Terminals to update" chip.
+    HostRestartToUpdate,
+    HostRestartToUpdateConfirmed,
     /// A pinned Claude panel's session row from the Session archive.
     ClaudeArchived(String, Option<Box<crate::db::claude_archive::ClaudeSession>>),
     /// Whether Claude Code still keeps an ended session's transcript file
@@ -840,6 +843,8 @@ pub enum Modal {
     /// The one-time question before the first Terminal (JRST-835); the
     /// Terminal action that raised it waits in `App::background_ask_pending`.
     BackgroundTerminalsAsk,
+    /// Busy Terminals will stop for the Host update (JRST-842).
+    HostRestartConfirm,
     /// Ask before quitting with a busy Terminal.
     QuitConfirm,
     /// "Restart to update?": Restart now with a busy Terminal. The Quit
@@ -4907,6 +4912,16 @@ impl App {
         crate::window_effects::set_blur(radius)
     }
 
+    /// The status bar's chips: the app update, and the Host update (JRST-842).
+    fn update_chips(&self) -> Option<Element<'_, Message>> {
+        let app = crate::views::update_chip::chip(&self.updater.view());
+        let host = self.host.update_waiting().then(crate::views::update_chip::host_chip);
+        match (app, host) {
+            (Some(a), Some(h)) => Some(row![a, h].spacing(8).align_y(iced::Alignment::Center).into()),
+            (a, h) => a.or(h),
+        }
+    }
+
     /// What the confirm button of the open running-program dialog sends.
     fn confirm_accept_message(&self) -> Option<Message> {
         match &self.modal {
@@ -4914,6 +4929,7 @@ impl App {
             Modal::RestartConfirm(_) => Some(Message::RestartConfirmed),
             Modal::TabCloseConfirm(key) => Some(Message::Tab(TabMessage::CloseConfirmed(*key))),
             Modal::BackgroundTerminalsAsk => Some(Message::BackgroundTerminalsAnswered(true)),
+            Modal::HostRestartConfirm => Some(Message::HostRestartToUpdateConfirmed),
             Modal::TerminalCloseConfirm(id) => Some(Message::Terminal(
                 crate::terminal::TerminalMessage::CloseConfirmed(*id),
             )),
@@ -9048,6 +9064,8 @@ impl App {
                     return self.claude_sync();
                 }
             }
+            Message::HostRestartToUpdate => self.host_restart_to_update(false),
+            Message::HostRestartToUpdateConfirmed => self.host_restart_to_update(true),
             Message::HostRetry => {
                 self.host.retry();
             }
@@ -10493,7 +10511,7 @@ impl App {
             &self.inaccessible_teams,
             self.sync_read_only,
             &self.claude_usage,
-            crate::views::update_chip::chip(&self.updater.view()),
+            self.update_chips(),
         );
 
         // An open create/edit form takes the page, as on the web (JRST-454).
@@ -10701,6 +10719,16 @@ impl App {
                     body,
                     "Close",
                     Message::Tab(TabMessage::CloseConfirmed(*key)),
+                );
+                modal_layer(confirm).into()
+            }
+            Modal::HostRestartConfirm => {
+                let busy = crate::host_client::update::busy_names(self.host.roster().entries());
+                let confirm = crate::views::terminal_panel::confirm_modal(
+                    "Restart Terminals to update?",
+                    crate::host_client::update::confirm_body(&busy),
+                    "Restart Terminals",
+                    Message::HostRestartToUpdateConfirmed,
                 );
                 modal_layer(confirm).into()
             }

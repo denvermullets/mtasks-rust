@@ -39,12 +39,28 @@ pub struct Ctx {
     pub git: crate::git_watch::GitWatch,
     /// Input holders and per-client reported sizes (JRST-800).
     pub input: Mutex<crate::input::Holders>,
+    /// A newer Host binary is installed and waiting for the Terminals to end
+    /// (set by the upgrade watcher, JRST-842).
+    pub update_waiting: std::sync::atomic::AtomicBool,
 }
 
 impl Ctx {
     /// Push an event to every connected client. No clients is fine.
     pub fn broadcast(&self, event: Event) {
         let _ = self.events.send(event);
+    }
+
+    /// Whether a newer Host is waiting to take over (JRST-842).
+    pub fn is_update_waiting(&self) -> bool {
+        self.update_waiting.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Record whether an upgrade is waiting; broadcasts only on a change.
+    pub fn set_update_waiting(&self, waiting: bool) {
+        let before = self.update_waiting.swap(waiting, std::sync::atomic::Ordering::SeqCst);
+        if before != waiting {
+            self.broadcast(Event::UpdateWaiting { waiting });
+        }
     }
 
     /// Is this Terminal Busy (a program other than the shell is running in
@@ -137,6 +153,7 @@ impl Host {
             sleep: crate::sleep::SleepGuard::system(),
             git: Default::default(),
             input: Default::default(),
+            update_waiting: Default::default(),
         });
         crate::live::spawn_reaper(&ctx, exits);
         crate::live::spawn_catch_up(&ctx, catch_ups);
