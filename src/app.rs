@@ -8998,6 +8998,12 @@ impl App {
                     let facts = (self.host.is_up() && self.host.roster().is_loaded())
                         .then(|| crate::terminal_list::host_facts(self.host.roster().entries()));
                     self.terminals.set_host_facts(facts);
+                    let held = if self.host.is_up() {
+                        crate::host_client::holder::badges(self.host.roster().entries())
+                    } else {
+                        Default::default()
+                    };
+                    self.terminals.set_held_away(held);
                 }
                 if lost {
                     self.host_resumes.clear();

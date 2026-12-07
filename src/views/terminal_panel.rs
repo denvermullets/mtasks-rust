@@ -101,6 +101,10 @@ pub struct Pane {
     caches: Vec<Cache>,
     last: Vec<Arc<RowData>>,
     bg: Cache,
+    /// JRST-825: another device holds input, so the Terminal is drawn at its
+    /// size and the rest of the Pane is a margin.
+    letterbox: bool,
+    margin: Cache,
     cursor: Cache,
     /// The link under a Cmd+hover, underlined over the rows.
     hover: Option<Link>,
@@ -124,6 +128,8 @@ impl Pane {
             caches: Vec::new(),
             last: Vec::new(),
             bg: Cache::new(),
+            letterbox: false,
+            margin: Cache::new(),
             cursor: Cache::new(),
             hover: None,
             hover_cache: Cache::new(),
@@ -145,6 +151,9 @@ impl Pane {
         if frame.bg != self.frame.bg {
             self.bg.clear();
         }
+        if frame.cols != self.frame.cols || frame.rows.len() != self.frame.rows.len() {
+            self.margin.clear();
+        }
         self.cursor.clear();
         // The text under an underline may have moved; the next pointer event finds it again.
         if self.hover.is_some() && !changed_rows(&self.last, &frame.rows).is_empty() {
@@ -153,6 +162,15 @@ impl Pane {
         }
         self.last = frame.rows.clone();
         self.frame = frame;
+    }
+
+    /// Draw the Terminal at its own size with a margin around it (another
+    /// device holds its input), or fill the Pane again.
+    pub fn set_letterbox(&mut self, on: bool) {
+        if self.letterbox != on {
+            self.letterbox = on;
+            self.margin.clear();
+        }
     }
 
     /// Forget everything (another Terminal, a theme change, a new cell size).
@@ -396,6 +414,20 @@ impl canvas::Program<Message> for Pane {
                 }
             }));
         }
+        if self.letterbox {
+            let grid = (f.cols as f32 * cw, f.rows.len() as f32 * ch);
+            out.push(self.margin.draw(renderer, size, |fr| {
+                for (x, y, w, h) in crate::host_client::holder::margins(grid, (size.width, size.height)) {
+                    fr.fill_rectangle(Point::new(x, y), Size::new(w, h), Color::from_rgba(0.0, 0.0, 0.0, 0.45));
+                }
+                if grid.0 < size.width || grid.1 < size.height {
+                    fr.stroke(
+                        &canvas::Path::rectangle(Point::ORIGIN, Size::new(grid.0.min(size.width), grid.1.min(size.height))),
+                        canvas::Stroke::default().with_color(t::border()).with_width(1.0),
+                    );
+                }
+            }));
+        }
         out.push(self.hover_cache.draw(renderer, size, |fr| {
             let Some(link) = &self.hover else {
                 return;
@@ -589,6 +621,8 @@ pub struct PaneView<'a> {
     pub offer: Vec<(TerminalId, String)>,
     /// The Terminal whose shell exited, to say so over its last screen.
     pub notice: Option<(TerminalId, PaneNotice)>,
+    /// Badge text when another device holds the Terminal's input ("On iPhone").
+    pub held: Option<String>,
     /// The git bar under the Terminal, when its shell is in a work tree.
     pub git: Option<GitBarView>,
 }
@@ -925,6 +959,18 @@ pub fn attention_dot<'a>(need: crate::terminal::Need) -> Element<'a, Message> {
         .into()
 }
 
+/// "On iPhone": top right of a Pane whose Terminal another device holds.
+fn held_badge<'a>(label: String) -> Element<'a, Message> {
+    let chip = container(text(label).size(11).color(t::text_primary()))
+        .padding([2, 8])
+        .style(|_theme: &Theme| container::Style {
+            background: Some(iced::Background::Color(t::bg_menu())),
+            border: iced::Border { color: t::accent(), width: 1.0, radius: 4.0.into() },
+            ..Default::default()
+        });
+    container(chip).padding(6).align_right(Length::Fill).width(Length::Fill).height(Length::Fill).into()
+}
+
 /// "Shell exited" over the bottom of the last screen, with Restart and Close.
 fn exited_bar<'a>(id: TerminalId, kind: PaneNotice) -> Element<'a, Message> {
     let (message, restart) = match kind {
@@ -1175,10 +1221,13 @@ fn pane_body<'a>(pv: PaneView<'a>) -> Element<'a, Message> {
             .into(),
         Some(pane) => {
             let canvas = Canvas::new(pane).width(Length::Fill).height(Length::Fill);
-            let term: Element<'a, Message> = match pv.notice {
+            let mut term: Element<'a, Message> = match pv.notice {
                 Some((id, kind)) => iced::widget::stack![canvas, exited_bar(id, kind)].into(),
                 None => canvas.into(),
             };
+            if let Some(label) = pv.held {
+                term = iced::widget::stack![term, held_badge(label)].into();
+            }
             match pv.git {
                 Some(git) => column![term, git_bar(slot, git)].into(),
                 None => term,
