@@ -16,4 +16,5 @@ pub mod host;
 pub mod live;
 pub mod pairing;
 pub mod session;
+pub mod status;
 pub mod testing;
