@@ -31,6 +31,7 @@ use jait_term::engine::{Cmd, Engine, Tap, Wake};
 use jait_term::{SpawnConfig, TermTheme};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::backlog::{self, Charge, Backlog};
 use crate::host::Ctx;
 use crate::ring::Ring;
 use crate::session::{Session, Sink};
@@ -50,6 +51,16 @@ pub enum AttachError {
 pub struct Attached {
     pub session_id: u64,
     pub sink: Sink,
+    /// Unsent live bytes queued for this session (JRST-803).
+    pub backlog: Arc<Mutex<Backlog>>,
+    /// Over the cap: live frames are held back until a catch-up snapshot goes out.
+    pub catching_up: bool,
+}
+
+impl Attached {
+    pub fn new(session_id: u64, sink: Sink) -> Attached {
+        Attached { session_id, sink, backlog: Arc::default(), catching_up: false }
+    }
 }
 
 /// A Terminal's stream state, shared by the owner thread and the Host's tasks.
@@ -65,8 +76,36 @@ pub struct Stream {
 impl Stream {
     /// Send already-encoded frames to every attached session, dropping the
     /// sessions whose connection is gone.
-    pub fn push(&mut self, frames: &[Vec<u8>]) {
-        self.sessions.retain(|s| frames.iter().all(|f| s.sink.send_binary(f.clone())));
+    ///
+    /// A session whose unsent backlog would pass [`backlog::CAP`] stops getting
+    /// frames: its queued frames are dropped and it is marked `catching_up`
+    /// until [`Ctx::catch_up`] sends a fresh snapshot (JRST-803). Returns true
+    /// if some session newly needs that.
+    pub fn push(&mut self, frames: &[Vec<u8>]) -> bool {
+        let mut overflowed = false;
+        self.sessions.retain_mut(|s| {
+            if s.catching_up {
+                return !s.sink.is_closed();
+            }
+            for f in frames {
+                let charge = s.backlog.lock().unwrap_or_else(|p| p.into_inner()).charge(f.len(), backlog::CAP);
+                match charge {
+                    Charge::Queue(generation) => {
+                        if !s.sink.send_charged(f.clone(), &s.backlog, generation) {
+                            return false;
+                        }
+                    }
+                    Charge::Overflow => {
+                        s.backlog.lock().unwrap_or_else(|p| p.into_inner()).reset();
+                        s.catching_up = true;
+                        overflowed = true;
+                        break;
+                    }
+                }
+            }
+            true
+        });
+        overflowed
     }
 }
 
@@ -82,14 +121,17 @@ pub struct Live {
     program: Mutex<Option<(String, Vec<String>)>>,
     ring_bytes: std::sync::atomic::AtomicUsize,
     exits: mpsc::UnboundedSender<String>,
+    catch_ups: mpsc::UnboundedSender<String>,
 }
 
 impl Live {
     /// The runtime plus the receiver for "this Terminal's shell ended" (give it
-    /// to [`spawn_reaper`]).
-    pub fn new() -> (Live, mpsc::UnboundedReceiver<String>) {
+    /// to [`spawn_reaper`]) and the one for "a client of this Terminal fell too
+    /// far behind" (give it to [`spawn_catch_up`]).
+    pub fn new() -> (Live, mpsc::UnboundedReceiver<String>, mpsc::UnboundedReceiver<String>) {
         let (exits, rx) = mpsc::unbounded_channel();
-        (Live { terminals: Mutex::new(HashMap::new()), program: Mutex::new(None), ring_bytes: crate::ring::RING_BYTES.into(), exits }, rx)
+        let (catch_ups, catch_rx) = mpsc::unbounded_channel();
+        (Live { terminals: Mutex::new(HashMap::new()), program: Mutex::new(None), ring_bytes: crate::ring::RING_BYTES.into(), exits, catch_ups }, rx, catch_rx)
     }
 
     /// The program to run in new Terminals; `None` (default) is the login shell.
@@ -158,7 +200,7 @@ impl Live {
             program: self.program.lock().unwrap_or_else(|p| p.into_inner()).clone(),
         };
         let stream = Arc::new(Mutex::new(Stream { seq: 0, sessions: Vec::new(), ring: Ring::with_capacity(self.ring_bytes.load(std::sync::atomic::Ordering::Relaxed)) }));
-        let tap = StreamTap { id: id.to_string(), stream: stream.clone(), exits: self.exits.clone() };
+        let tap = StreamTap { id: id.to_string(), stream: stream.clone(), exits: self.exits.clone(), catch_ups: self.catch_ups.clone() };
         // The Host draws nothing: no wake-ups, and `Visible(false)` stops the
         // owner thread building frames nobody reads.
         let engine = Engine::spawn_tapped(config, Arc::new(Wake::new(|| {})), Some(Box::new(tap)))?;
@@ -187,6 +229,7 @@ struct StreamTap {
     id: String,
     stream: Arc<Mutex<Stream>>,
     exits: mpsc::UnboundedSender<String>,
+    catch_ups: mpsc::UnboundedSender<String>,
 }
 
 impl Tap for StreamTap {
@@ -202,7 +245,9 @@ impl Tap for StreamTap {
                 encoded.push(bytes);
             }
         }
-        s.push(&encoded);
+        if s.push(&encoded) {
+            let _ = self.catch_ups.send(self.id.clone());
+        }
     }
 
     fn resized(&mut self, cols: u16, rows: u16, cell_w: u16, cell_h: u16) {
@@ -212,7 +257,9 @@ impl Tap for StreamTap {
         if let Ok(f) = frame.encode() {
             let seq = s.seq;
             s.ring.push(seq, f.clone());
-            s.push(&[f]);
+            if s.push(&[f]) {
+                let _ = self.catch_ups.send(self.id.clone());
+            }
         }
     }
 
@@ -285,7 +332,7 @@ impl Ctx {
                         frames.iter().filter_map(|f| f.encode().ok()).collect();
                     let ok = encoded.iter().all(|f| sink.send_binary(f.clone()));
                     if ok && !s.sessions.iter().any(|a| a.session_id == session_id) {
-                        s.sessions.push(Attached { session_id, sink });
+                        s.sessions.push(Attached::new(session_id, sink));
                     }
                     s.seq
                 }));
@@ -302,6 +349,45 @@ impl Ctx {
             Ok(Err(m)) => Err(AttachError::Internal(m)),
             Err(_) => Err(AttachError::Internal("the Terminal stopped".into())),
         }
+    }
+
+    /// Send a fresh snapshot to every session of `id` that fell past the
+    /// backlog cap, then let live frames flow to it again (JRST-803). The
+    /// snapshot is current as of the stream's seq (taken on the owner thread
+    /// under the stream lock); the client follows from seq + 1.
+    pub fn catch_up(&self, id: &str) {
+        let terminal_id = id.to_string();
+        self.live.with_running(id, |run| {
+            let stream = run.stream.clone();
+            run.engine.send(Cmd::Inspect(Box::new(move |emu| {
+                if !stream.lock().unwrap_or_else(|p| p.into_inner()).sessions.iter().any(|a| a.catching_up) {
+                    return;
+                }
+                let snap = emu.snapshot();
+                let mut s = stream.lock().unwrap_or_else(|p| p.into_inner());
+                let encoded: Option<Vec<Vec<u8>>> = snap.ok().and_then(|snap| {
+                    let frames = split_snapshot(&terminal_id, s.seq, &snap.bytes, snap.ready_offset).ok()?;
+                    frames.iter().map(|f| f.encode().ok()).collect()
+                });
+                                s.sessions.retain_mut(|a| {
+                    if !a.catching_up {
+                        return true;
+                    }
+                    let Some(frames) = &encoded else { return false };
+                    // Charged (past the cap) so the next catch-up drops an unread one.
+                    let sent = frames.iter().all(|f| {
+                        let generation =
+                            a.backlog.lock().unwrap_or_else(|p| p.into_inner()).force(f.len());
+                        a.sink.send_charged(f.clone(), &a.backlog, generation)
+                    });
+                    if !sent {
+                        return false;
+                    }
+                    a.catching_up = false;
+                    true
+                });
+            })));
+        });
     }
 
     /// Resume streaming an Open Terminal to `session` from `last_seq` (JRST-802).
@@ -326,7 +412,7 @@ impl Ctx {
                 let ok = frames.iter().all(|f| sink.send_binary(f.to_vec()));
                 let seq = s.seq;
                 if ok && !s.sessions.iter().any(|a| a.session_id == session_id) {
-                    s.sessions.push(Attached { session_id, sink: sink.clone() });
+                    s.sessions.push(Attached::new(session_id, sink.clone()));
                 }
                 Some(seq)
             })
@@ -446,6 +532,17 @@ impl Ctx {
         });
         true
     }
+}
+
+/// Send catch-up snapshots to clients that fell behind. Runs until the Host is gone.
+pub fn spawn_catch_up(ctx: &Arc<Ctx>, mut requests: mpsc::UnboundedReceiver<String>) {
+    let ctx: Weak<Ctx> = Arc::downgrade(ctx);
+    tokio::spawn(async move {
+        while let Some(id) = requests.recv().await {
+            let Some(ctx) = ctx.upgrade() else { return };
+            ctx.catch_up(&id);
+        }
+    });
 }
 
 /// Mark Terminals Stopped when their shell ends. Runs until the Host is gone.

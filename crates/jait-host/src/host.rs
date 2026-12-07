@@ -125,7 +125,7 @@ impl Host {
         let (events, _) = broadcast::channel(256);
         store::runs::recover_after_crash(&conn).map_err(|e| StartError::Store(e.into()))?;
         let roster = Roster::load(&conn, events.clone()).map_err(|e| StartError::Store(e.into()))?;
-        let (live, exits) = crate::live::Live::new();
+        let (live, exits, catch_ups) = crate::live::Live::new();
         let ctx = Arc::new(Ctx {
             data_dir,
             db: Mutex::new(conn),
@@ -139,6 +139,7 @@ impl Host {
             input: Default::default(),
         });
         crate::live::spawn_reaper(&ctx, exits);
+        crate::live::spawn_catch_up(&ctx, catch_ups);
         crate::status::spawn(&ctx);
         crate::git_watch::spawn(&ctx);
         let (stop, stop_rx) = watch::channel(false);
