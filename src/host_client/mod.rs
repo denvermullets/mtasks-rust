@@ -18,6 +18,7 @@
 pub mod attach;
 mod connection;
 pub mod crash_loop;
+pub mod git;
 pub mod import;
 mod link;
 pub mod report;
@@ -37,7 +38,7 @@ use tokio::sync::mpsc;
 pub use connection::stream;
 pub use spawn::stop_owned;
 #[allow(unused_imports)]
-pub use link::{Answer, HostState, Link, Pending};
+pub use link::{Answer, Banner, HostState, Link, Pending};
 #[allow(unused_imports)]
 pub use roster::{Applied, HostRoster};
 

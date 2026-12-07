@@ -603,7 +603,10 @@ pub struct GitBarView {
     /// says which project it is in.
     pub folder: std::path::PathBuf,
     /// What git said; `None` outside a work tree or before the first read.
-    pub status: Option<Arc<GitStatus>>,
+    pub status: Option<GitSummary>,
+    /// The changed files, for the list the counts open. `None` for a Host
+    /// Terminal (JRST-832): the Host sends counts only, so no list.
+    pub files: Option<Arc<GitStatus>>,
     /// The issue the branch name points at.
     pub issue: Option<BranchIssue>,
     /// Its file list is open.
@@ -611,6 +614,57 @@ pub struct GitBarView {
     /// The Terminal's team as (id, identifier): a chip at the bar's start
     /// takes the Tab back to that team's board. `None` for a teamless Terminal.
     pub team: Option<(String, String)>,
+}
+
+/// What the git bar draws: the same for a local read and a Host event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitSummary {
+    pub head: Option<Head>,
+    pub ahead_behind: Option<(u32, u32)>,
+    pub conflicted: usize,
+    pub staged: usize,
+    pub modified: usize,
+    pub untracked: usize,
+    /// "Rebasing", "Merging", ... while git is mid-operation.
+    pub operation: Option<String>,
+}
+
+impl GitSummary {
+    pub fn from_status(s: &GitStatus) -> Self {
+        Self {
+            head: s.head.clone(),
+            ahead_behind: s.ahead_behind,
+            conflicted: s.conflicted.len(),
+            staged: s.staged.len(),
+            modified: s.modified.len(),
+            untracked: s.untracked.len(),
+            operation: s.operation.map(|o| o.label().to_string()),
+        }
+    }
+
+    /// From the Host's `Event::Git` (JRST-832): no git runs in the app.
+    pub fn from_host(b: &jait_proto::control::GitBar) -> Self {
+        let head = match (&b.branch, &b.commit) {
+            (Some(branch), _) => Some(Head::Branch(branch.clone())),
+            (None, commit) => Some(Head::Detached(commit.clone())),
+        };
+        Self {
+            head,
+            ahead_behind: match (b.ahead, b.behind) {
+                (None, None) => None,
+                (a, b) => Some((a.unwrap_or(0), b.unwrap_or(0))),
+            },
+            conflicted: b.conflicted as usize,
+            staged: b.staged as usize,
+            modified: b.modified as usize,
+            untracked: b.untracked as usize,
+            operation: b.operation.clone(),
+        }
+    }
+
+    pub fn is_clean(&self) -> bool {
+        self.staged + self.modified + self.untracked + self.conflicted == 0
+    }
 }
 
 /// One other Tab's Terminals, in the "Move in" list.
@@ -1049,8 +1103,8 @@ fn git_bar<'a>(slot: usize, g: GitBarView) -> Element<'a, Message> {
             left = left.push(text(ab.join(" ")).size(11).color(t::text_muted()));
         }
     }
-    if let Some(op) = s.operation {
-        left = left.push(text(op.label()).size(11).color(t::warning()));
+    if let Some(op) = s.operation.clone() {
+        left = left.push(text(op).size(11).color(t::warning()));
     }
     if let Some(issue) = g.issue.clone() {
         let label = issue.label.clone();
@@ -1071,10 +1125,10 @@ fn git_bar<'a>(slot: usize, g: GitBarView) -> Element<'a, Message> {
 
     let mut counts = row![].spacing(8).align_y(iced::Alignment::Center);
     let parts = [
-        (s.conflicted.len(), "conflicted", t::danger()),
-        (s.staged.len(), "staged", t::priority_low()),
-        (s.modified.len(), "modified", t::warning()),
-        (s.untracked.len(), "untracked", t::text_muted()),
+        (s.conflicted, "conflicted", t::danger()),
+        (s.staged, "staged", t::priority_low()),
+        (s.modified, "modified", t::warning()),
+        (s.untracked, "untracked", t::text_muted()),
     ];
     for (n, label, color) in parts {
         if n > 0 {
@@ -1087,9 +1141,11 @@ fn git_bar<'a>(slot: usize, g: GitBarView) -> Element<'a, Message> {
     let open = g.files_open;
     let anchor = button(counts)
         .padding([1, 6])
-        .on_press_maybe((!s.is_clean()).then_some(Message::Terminal(TerminalMessage::ToggleGitFiles(slot))))
+        .on_press_maybe(
+            (!s.is_clean() && g.files.is_some()).then_some(Message::Terminal(TerminalMessage::ToggleGitFiles(slot))),
+        )
         .style(icon_button_style(open));
-    let files = (open && !s.is_clean()).then(|| git_files(s));
+    let files = g.files.as_deref().filter(|_| open && !s.is_clean()).map(git_files);
     let counts = dropdown(anchor, files, GIT_FILES_W, Message::Terminal(TerminalMessage::CloseGitFiles));
 
     let left = crate::views::scrollbar::with_direction(
@@ -1649,6 +1705,34 @@ fn divider<'a>(path: &[usize], after: usize, horizontal: bool) -> Element<'a, Me
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_host_bar_summarises_like_a_local_read() {
+        use jait_proto::control::GitBar;
+        let b = GitBar {
+            root: "/r".into(),
+            branch: Some("main".into()),
+            ahead: Some(2),
+            behind: Some(0),
+            staged: 1,
+            modified: 3,
+            operation: Some("Rebasing".into()),
+            ..GitBar::default()
+        };
+        let s = GitSummary::from_host(&b);
+        assert_eq!(s.head, Some(Head::Branch("main".into())));
+        assert_eq!(s.ahead_behind, Some((2, 0)));
+        assert_eq!((s.staged, s.modified, s.untracked, s.conflicted), (1, 3, 0, 0));
+        assert_eq!(s.operation.as_deref(), Some("Rebasing"));
+        assert!(!s.is_clean());
+
+        let detached = GitBar { root: "/r".into(), commit: Some("abc1234".into()), ..GitBar::default() };
+        let s = GitSummary::from_host(&detached);
+        assert_eq!(s.head, Some(Head::Detached(Some("abc1234".into()))));
+        assert_eq!(s.ahead_behind, None);
+        assert!(s.is_clean());
+        assert_eq!(GitSummary::from_status(&GitStatus::default()).is_clean(), true);
+    }
 
     #[test]
     fn portions_follow_the_weights() {

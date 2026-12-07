@@ -72,6 +72,18 @@ pub struct HostState {
     crashes: Vec<Instant>,
     /// The crash-loop rule tripped: no reconnecting until Retry.
     failing: bool,
+    /// Banners the Host asked for (`notify` events), waiting for the app.
+    notifies: Vec<Banner>,
+    /// The git bars the Host last sent (JRST-832); cleared with the connection.
+    git: super::git::HostGit,
+}
+
+/// One `notify` event: post a Mac banner for the Host Terminal `terminal_id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Banner {
+    pub terminal_id: String,
+    pub title: String,
+    pub body: String,
 }
 
 // The reads below are the API later Host tickets (818-833) build on.
@@ -90,6 +102,8 @@ impl HostState {
             synced: false,
             crashes: Vec::new(),
             failing: false,
+            notifies: Vec::new(),
+            git: Default::default(),
         }
     }
 
@@ -204,11 +218,22 @@ impl HostState {
         }
     }
 
+    /// The git bars the Host last sent, by Host terminal id (JRST-832).
+    pub fn git(&self) -> &super::git::HostGit {
+        &self.git
+    }
+
     fn reset_connection(&mut self) {
+        self.git.clear();
         self.pending.clear();
         self.answers.clear();
         self.import_tried = false;
         self.synced = false;
+    }
+
+    /// Banners the Host sent since the last call, oldest first.
+    pub fn take_notifies(&mut self) -> Vec<Banner> {
+        std::mem::take(&mut self.notifies)
     }
 
     /// Whether this connection has delivered the full roster.
@@ -263,7 +288,13 @@ impl HostState {
             }
             // Stream frames go to the mirrors, not through here (JRST-820).
             Event::Binary(_) => false,
-            // Notify / Git / Pairing belong to later tickets.
+            // The Host decided this one (JRST-806); the app only posts it.
+            Event::Host(Wire::Notify { terminal_id, title, body }) => {
+                self.notifies.push(Banner { terminal_id, title, body });
+                false
+            }
+            Event::Host(Wire::Git { terminal_id, repo }) => self.git.apply(&terminal_id, repo),
+            // Pairing belongs to later tickets.
             Event::Host(_) => false,
         }
     }
@@ -329,6 +360,16 @@ mod tests {
     }
 
     #[test]
+    fn notify_events_queue_banners_without_a_redraw() {
+        let (mut s, _rx) = connected();
+        let ev = Wire::Notify { terminal_id: "a".into(), title: "t".into(), body: "b".into() };
+        assert!(!s.on_event(Event::Host(ev)));
+        let got = s.take_notifies();
+        assert_eq!(got, vec![Banner { terminal_id: "a".into(), title: "t".into(), body: "b".into() }]);
+        assert!(s.take_notifies().is_empty());
+    }
+
+    #[test]
     fn off_stays_off_and_cannot_retry() {
         let mut s = HostState::new(false);
         assert_eq!(*s.link(), Link::Off);
@@ -357,6 +398,21 @@ mod tests {
         assert_eq!(*s.link(), Link::Connecting);
         assert_eq!(s.attempt(), before + 1);
         assert!(!s.retry(), "only a down Host retries");
+    }
+
+    #[test]
+    fn git_events_are_kept_and_dropped_with_the_connection() {
+        let (mut s, _rx) = connected();
+        let bar = jait_proto::control::GitBar { root: "/r".into(), branch: Some("main".into()), ..Default::default() };
+        let ev = |repo| Event::Host(Wire::Git { terminal_id: "a".into(), repo });
+        assert!(s.on_event(ev(Some(bar.clone()))));
+        assert!(!s.on_event(ev(Some(bar))), "an identical resend is no redraw");
+        assert!(s.git().get("a").is_some());
+        assert!(s.on_event(ev(None)));
+        assert!(s.git().get("a").is_none());
+        s.on_event(ev(Some(Default::default())));
+        s.on_event(Event::Disconnected);
+        assert!(s.git().all().is_empty());
     }
 
     #[test]

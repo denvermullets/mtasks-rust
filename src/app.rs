@@ -9004,6 +9004,8 @@ impl App {
                     let facts = (self.host.is_up() && self.host.roster().is_loaded())
                         .then(|| crate::terminal_list::host_facts(self.host.roster().entries()));
                     self.terminals.set_host_facts(facts);
+                    // The Host's git bars come with the same events (JRST-832).
+                    self.terminals.set_host_bars(self.host.git().all().clone());
                 }
                 if lost {
                     self.host_resumes.clear();
@@ -9018,6 +9020,11 @@ impl App {
                 self.host_import_step(&answers);
                 self.host_terminals_step(&answers);
                 self.host_attach_step(&answers);
+                // The Host decided these banners (JRST-806/831); post them.
+                for b in self.host.take_notifies() {
+                    self.terminals.host_notify(&b.terminal_id, b.title, b.body);
+                }
+                self.post_terminal_alerts();
             }
             Message::HostRetry => {
                 self.host.retry();
