@@ -125,6 +125,7 @@ async fn a_busy_terminal_needs_confirm_and_nothing_changes_without_it() {
         busy: true,
         input_holder: None,
         ended: None,
+        need: None,
         position: 0,
     });
     let mut cfg = Config::new(exe.clone(), Arc::new(|_| Ok(())));

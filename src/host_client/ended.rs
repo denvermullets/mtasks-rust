@@ -48,6 +48,7 @@ mod tests {
             busy: false,
             input_holder: None,
             ended,
+            need: None,
             position: 0,
         }
     }

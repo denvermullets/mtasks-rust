@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use jait_host::status;
 use jait_host::store::tabs::{self, Tab};
 use jait_host::testing::{TestClient, TestHost};
-use jait_proto::control::{Call, ClientKind, CreateResult, TerminalState};
+use jait_proto::control::{Call, ClientKind, CreateResult, NeedKind, TerminalState};
 use jait_term::engine::Cmd;
 
 async fn open(host: &TestHost, program: Vec<&str>) -> (TestClient, String) {
@@ -104,4 +104,41 @@ async fn nothing_is_sampled_with_no_open_terminal() {
     assert_eq!(ctx.status.tracked(), 0);
     assert_eq!(ctx.roster.get(&id).unwrap().state, TerminalState::Stopped);
     host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notification_puts_its_need_kind_on_the_roster() {
+    let host = TestHost::start();
+    let (mut c, id) = open(&host, vec!["/bin/sh", "-c", "printf '\\033]9;hello\\007'; sleep 30"]).await;
+    c.call(Call::Detach { terminal_id: id.clone() }).await;
+    until(&host, &id, "needs you", |s, _| s == TerminalState::NeedsYou).await;
+    assert_eq!(host.host().ctx().roster.get(&id).unwrap().need, Some(NeedKind::Notified));
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bell_is_a_need_kind_but_stays_idle() {
+    let host = TestHost::start();
+    let (mut c, id) = open(&host, vec!["/bin/sh", "-c", "printf '\\007'; sleep 30"]).await;
+    c.call(Call::Detach { terminal_id: id.clone() }).await;
+    let ctx = host.host().ctx();
+    let end = Instant::now() + Duration::from_secs(20);
+    while ctx.roster.get(&id).unwrap().need != Some(NeedKind::Bell) {
+        status::tick(ctx, Instant::now());
+        assert!(Instant::now() < end, "timed out waiting for the bell need");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(ctx.roster.get(&id).unwrap().state, TerminalState::Idle);
+    host.shutdown().await;
+}
+
+#[test]
+fn every_need_maps_to_its_roster_kind() {
+    use jait_term::attention::Need;
+    use jait_term::BlockKind;
+    assert_eq!(status::need_kind(Need::Blocked(BlockKind::Auth)), NeedKind::Blocked);
+    assert_eq!(status::need_kind(Need::Error), NeedKind::Error);
+    assert_eq!(status::need_kind(Need::Done), NeedKind::Done);
+    assert_eq!(status::need_kind(Need::Notified), NeedKind::Notified);
+    assert_eq!(status::need_kind(Need::Bell), NeedKind::Bell);
 }

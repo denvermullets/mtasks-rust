@@ -712,6 +712,7 @@ impl Ctx {
         self.roster.update(id, |e| {
             e.state = TerminalState::Stopped;
             e.busy = false;
+            e.need = None;
             e.input_holder = None;
             e.ended = ended;
         });

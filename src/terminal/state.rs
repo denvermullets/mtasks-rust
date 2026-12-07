@@ -1643,7 +1643,7 @@ impl TerminalState {
                     exited: g.members.iter().all(|id| {
                         self.roster.get(*id).is_some_and(|r| r.shell) && self.terminals.is_exited(*id)
                     }),
-                    need: g.members.iter().find_map(|id| self.attention.get(id).copied()),
+                    need: g.members.iter().find_map(|id| self.need_of(*id)),
                     dragging: self.dragged_chip() == Some(first),
                     editing: self
                         .renaming
@@ -2388,7 +2388,7 @@ impl TerminalState {
                         tab_title: title.clone(),
                         name: fact.name.clone(),
                         current: Some(*tab) == active && focused == Some(r.id),
-                        need: None,
+                        need: fact.need,
                         busy: fact.busy,
                         fg_pgid: None,
                         report: None,
@@ -2477,7 +2477,20 @@ impl TerminalState {
 
     /// The most pressing need among one Tab's Terminals.
     pub fn tab_need(&self, tab: TabId) -> Option<Need> {
-        attention::strongest(self.roster.of_tab(tab).filter_map(|r| self.attention.get(&r.id).copied()))
+        attention::strongest(self.roster.of_tab(tab).filter_map(|r| self.need_of(r.id)))
+    }
+
+    /// What `id` waits on the person for: local attention for a local
+    /// Terminal, the Host roster's need for a hosted one (JRST-868).
+    fn need_of(&self, id: TerminalId) -> Option<Need> {
+        if let Some(need) = self.attention.get(&id) {
+            return Some(*need);
+        }
+        let key = &self.roster.get(id)?.key;
+        if !self.hosted.contains(key) {
+            return None;
+        }
+        self.host_facts.as_ref()?.get(key)?.need
     }
 
     /// The Tab `id` belongs to, for the app to focus it.
@@ -3260,6 +3273,31 @@ mod tests {
         t.host_closed("h1");
         assert!(t.id_of_key("h1").is_none());
         assert_eq!(t.shown[slot], None);
+    }
+
+    #[test]
+    fn a_host_terminals_need_drives_the_tab_badge_and_chip_until_it_clears() {
+        use crate::terminal_list::HostFact;
+        let mut t = TerminalState::new();
+        let scope = a();
+        t.host_adopt("h1", "Terminal 1", scope.tab);
+        let id = t.id_of_key("h1").expect("in the strip");
+        let facts = |need| {
+            Some(std::collections::HashMap::from([(
+                "h1".to_string(),
+                HostFact { bucket: crate::terminal_list::Bucket::NeedsYou, busy: false, name: "Terminal 1".into(), position: 0, need },
+            )]))
+        };
+        assert_eq!(t.tab_need(scope.tab), None);
+        assert!(t.set_host_facts(facts(Some(Need::Error))));
+        assert_eq!(t.tab_need(scope.tab), Some(Need::Error));
+        assert_eq!(t.need_of(id), Some(Need::Error));
+        // Clearing the need on the Host clears the badge; losing the link does too.
+        assert!(t.set_host_facts(facts(None)));
+        assert_eq!(t.tab_need(scope.tab), None);
+        assert!(t.set_host_facts(facts(Some(Need::Done))));
+        assert!(t.set_host_facts(None));
+        assert_eq!(t.tab_need(scope.tab), None);
     }
 
     #[test]

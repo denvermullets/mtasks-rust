@@ -67,6 +67,26 @@ pub enum EndedReason {
     Unknown,
 }
 
+/// What a Terminal is waiting on the person for (JRST-868). Mirrors the
+/// attention kinds the Host folds from a program's signals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NeedKind {
+    /// The program can't go on without the person (a permission prompt, say).
+    Blocked,
+    /// The program failed and stopped.
+    Error,
+    /// The program finished and the result is ready to read.
+    Done,
+    /// The program asked for a desktop notification.
+    Notified,
+    /// The program rang the bell (badge only; the Terminal stays Idle).
+    Bell,
+    /// A kind a newer Host sent that this client doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
 /// One Terminal in the roster.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RosterEntry {
@@ -86,6 +106,10 @@ pub struct RosterEntry {
     /// ordinary upserts). Absent from an older Host = 0.
     #[serde(default)]
     pub position: u32,
+    /// What the Terminal waits on the person for, if anything. Older Hosts
+    /// never send it (= None); older clients ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub need: Option<NeedKind>,
 }
 
 /// A client request body. Serialised with a `type` tag; the id lives in [`Request`].
@@ -751,6 +775,7 @@ mod tests {
             }),
             ended: Some(EndedReason::HostCrashed),
             position: 3,
+            need: Some(NeedKind::Error),
         }
     }
 
@@ -1157,10 +1182,17 @@ mod tests {
         let v = serde_json::to_value(&e).unwrap();
         assert_eq!(v["state"], "needs_you");
         assert_eq!(v["input_holder"]["kind"], "device");
+        assert_eq!(v["need"], "error");
         assert_eq!(serde_json::from_value::<RosterEntry>(v).unwrap(), e);
-        let bare = RosterEntry { tab_id: None, input_holder: None, ended: None, ..e };
+        let bare = RosterEntry { tab_id: None, input_holder: None, ended: None, need: None, ..e };
         let text = serde_json::to_string(&bare).unwrap();
+        assert!(!text.contains("\"need\""), "no need = no field");
         assert_eq!(serde_json::from_str::<RosterEntry>(&text).unwrap(), bare);
+        // A Host that predates the field, and one that sends a kind we don't know.
+        let old = r#"{"terminal_id":"t","name":"n","state":"idle","busy":false}"#;
+        assert_eq!(serde_json::from_str::<RosterEntry>(old).unwrap().need, None);
+        let newer = r#"{"terminal_id":"t","name":"n","state":"idle","busy":false,"need":"lava"}"#;
+        assert_eq!(serde_json::from_str::<RosterEntry>(newer).unwrap().need, Some(NeedKind::Unknown));
     }
 
     #[test]

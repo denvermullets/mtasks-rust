@@ -57,6 +57,7 @@ pub fn stopped_entry(r: &terminals::TerminalRecord) -> RosterEntry {
         busy: false,
         input_holder: None,
         ended: None,
+        need: None,
         position: r.position.max(0) as u32,
     }
 }
@@ -216,6 +217,7 @@ mod tests {
             busy: false,
             input_holder: None,
             ended: None,
+            need: None,
             position: 0,
         }
     }
