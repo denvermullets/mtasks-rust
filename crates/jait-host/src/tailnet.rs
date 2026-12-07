@@ -160,7 +160,19 @@ pub fn parse_whois(json: &str) -> Result<WhoIs, WhoIsError> {
         .and_then(|l| l.as_str())
         .unwrap_or("")
         .to_string();
-    Ok(WhoIs { login, stable_id: stable_id.to_string(), tagged, shared_in })
+    let node_name = node
+        .get("ComputedName")
+        .and_then(|n| n.as_str())
+        .filter(|n| !n.is_empty())
+        .or_else(|| node.get("Hostinfo").and_then(|h| h.get("Hostname")).and_then(|n| n.as_str()))
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            let dns = node.get("Name")?.as_str()?.trim_end_matches('.');
+            dns.split('.').next().map(str::to_string)
+        })
+        .unwrap_or_default();
+    Ok(WhoIs { login, stable_id: stable_id.to_string(), tagged, shared_in, node_name })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -400,7 +412,8 @@ mod tests {
                 login: "me@example.com".into(),
                 stable_id: "nABC123CNTRL".into(),
                 tagged: false,
-                shared_in: false
+                shared_in: false,
+                node_name: "phone".into()
             }
         );
     }

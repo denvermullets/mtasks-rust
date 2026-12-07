@@ -123,8 +123,22 @@ pub enum Call {
     /// Close the "Pair a phone" window: void the live pairing token (local
     /// socket only). Harmless when there is none.
     EndPairing,
+    /// Approve the device waiting under `pairing_id` (from [`Event::Pairing`]);
+    /// the Host issues it a device secret and admits it (local socket only).
+    /// `NotFound` if that pairing is gone (denied, timed out, device left).
+    ApprovePairing { pairing_id: String },
+    /// Deny the device waiting under `pairing_id`: it is closed and its token
+    /// stays spent (local socket only).
+    DenyPairing { pairing_id: String },
     /// List the Paired devices (local socket only). The Host replies with [`DevicesResult`].
     ListDevices,
+    /// Remove a Paired device and end its live connections at once (local
+    /// socket only, JRST-857). Answers `Done {}`; unknown device is `NotFound`.
+    RemoveDevice { device_id: String },
+    /// A Paired device unpairs itself (JRST-858): its own row is removed and
+    /// its connection closed right after the `Done {}` answer. From a client
+    /// that is not a Paired device this is `Invalid`.
+    Unpair {},
     /// Ask whether the Host is reachable from the tailnet (local socket only).
     /// Replies with [`TailnetResult`]; when it is unavailable this also asks
     /// the Host to try again (Tailscale may have started since).
@@ -587,6 +601,9 @@ pub enum Event {
     UpdateWaiting { waiting: bool },
     /// A device is asking to pair (local socket only); the desktop shows Approve.
     Pairing { pairing_id: String, node_name: String, login: String },
+    /// A pending pairing is over (approved, denied, timed out or the device
+    /// left): the desktop closes its Approve dialog for `pairing_id`.
+    PairingEnded { pairing_id: String },
     /// An event from a newer Host. Never sent; decodes to "ignore".
     #[serde(other)]
     Unknown,
@@ -813,6 +830,20 @@ mod tests {
             ServerMessage::decode(&text).unwrap(),
             Decoded::Message(ServerMessage::Event(e))
         );
+    }
+
+    #[test]
+    fn unpair_and_remove_device_roundtrip() {
+        let text = Request::new(5, Call::Unpair {}).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "unpair");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(5, Call::Unpair {})));
+        let call = Call::RemoveDevice { device_id: "d1".into() };
+        let text = Request::new(6, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "remove_device");
+        assert_eq!(v["device_id"], "d1");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, call)));
     }
 
     #[test]
@@ -1203,6 +1234,14 @@ mod tests {
         roundtrip_event(Event::Tailnet {
             state: TailnetState::Ready { address: "mac.tail1.ts.net".into(), port: 47821 },
         });
+        roundtrip_event(Event::PairingEnded { pairing_id: "p".into() });
+        for call in [
+            Call::ApprovePairing { pairing_id: "p".into() },
+            Call::DenyPairing { pairing_id: "p".into() },
+        ] {
+            let text = Request::new(5, call.clone()).encode();
+            assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(5, call)));
+        }
         roundtrip_event(Event::Pairing {
             pairing_id: "p".into(),
             node_name: "phone".into(),

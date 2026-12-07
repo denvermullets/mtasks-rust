@@ -29,6 +29,7 @@ fn local_only_calls() -> Vec<Call> {
         Call::RestartToUpdate { confirm: false },
         Call::BeginPairing,
         Call::ListDevices,
+        Call::RemoveDevice { device_id: "d".into() },
         Call::Tailnet,
         Call::SetTheme {
             theme: jait_proto::control::ThemeInfo {

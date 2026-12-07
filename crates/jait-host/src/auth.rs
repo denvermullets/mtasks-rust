@@ -18,6 +18,24 @@ pub struct Admitted {
     pub kind: ClientKind,
     /// The paired device's name; `None` for the desktop.
     pub device_name: Option<String>,
+    /// The paired device's id; `None` for the desktop.
+    pub device_id: Option<String>,
+}
+
+/// A device holding a valid pairing token: it waits for the owner's Approve
+/// (JRST-853). `session` runs the wait; [`approve`] finishes the pairing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NeedsApproval {
+    pub token: String,
+    pub who: WhoIs,
+}
+
+/// What admission decided.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    Admitted(Admitted),
+    /// Hold the connection pending; ask the desktop.
+    Approval(NeedsApproval),
 }
 
 /// Admit or refuse a client. `Err` is the reason sent back in `HelloAnswer::Refused`.
@@ -26,14 +44,16 @@ pub struct Admitted {
 /// owner-only socket; `Tailnet(who)` came through `tailscale serve`. A tailnet
 /// peer is admitted only as a Device: a known secret from the StableID it was
 /// paired from, on the Mac's own login.
-pub fn admit(ctx: &Ctx, hello: &Hello, origin: &Origin) -> Result<Admitted, String> {
+pub fn admit(ctx: &Ctx, hello: &Hello, origin: &Origin) -> Result<Verdict, String> {
     match origin {
-        Origin::Local => Ok(Admitted { kind: hello.client, device_name: None }),
+        Origin::Local => {
+            Ok(Verdict::Admitted(Admitted { kind: hello.client, device_name: None, device_id: None }))
+        }
         Origin::Tailnet(who) => admit_tailnet(ctx, hello, who),
     }
 }
 
-fn admit_tailnet(ctx: &Ctx, hello: &Hello, who: &WhoIs) -> Result<Admitted, String> {
+fn admit_tailnet(ctx: &Ctx, hello: &Hello, who: &WhoIs) -> Result<Verdict, String> {
     // The desktop is the local socket only.
     if hello.client != ClientKind::Device {
         return Err("only a paired device may connect over the tailnet".to_string());
@@ -44,9 +64,15 @@ fn admit_tailnet(ctx: &Ctx, hello: &Hello, who: &WhoIs) -> Result<Admitted, Stri
     })
     .ok_or_else(|| "the Mac's Tailscale login is unknown".to_string())?;
 
-    let presented = match &hello.device_secret {
-        Some(secret) => Presented::DeviceSecretHash(devices::hash_secret(secret)),
-        None => Presented::Nothing,
+    // A login change since pairing voids every device (JRST-859).
+    if ctx.void_pairings_if_login_changed(&mac_login) > 0 {
+        return Err(refusal(RefuseReason::PairingVoid).to_string());
+    }
+
+    let presented = match (&hello.device_secret, &hello.pairing_token) {
+        (Some(secret), _) => Presented::DeviceSecretHash(devices::hash_secret(secret)),
+        (None, Some(token)) => Presented::PairingToken(token.clone()),
+        (None, None) => Presented::Nothing,
     };
     let now = ctx.pairing.now();
     let live = ctx.pairing.live();
@@ -73,11 +99,47 @@ fn admit_tailnet(ctx: &Ctx, hello: &Hello, who: &WhoIs) -> Result<Admitted, Stri
         Decision::Admit { device_id } => {
             let name = rows.iter().find(|d| d.id == device_id).map(|d| d.name.clone());
             let _ = devices::touch_last_seen(&db, &device_id, now as i64);
-            Ok(Admitted { kind: ClientKind::Device, device_name: name })
+            Ok(Verdict::Admitted(Admitted {
+                kind: ClientKind::Device,
+                device_name: name,
+                device_id: Some(device_id),
+            }))
         }
-        Decision::NeedsApprove => Err("pairing approval is not available yet".to_string()),
+        Decision::NeedsApprove => match presented {
+            Presented::PairingToken(token) => {
+                Ok(Verdict::Approval(NeedsApproval { token, who: who.clone() }))
+            }
+            _ => Err(refusal(RefuseReason::NothingPresented).to_string()),
+        },
         Decision::Refuse(reason) => Err(refusal(reason).to_string()),
     }
+}
+
+/// The device was approved: issue its secret, store only the hash under its
+/// StableID (replacing an older pairing from the same node) and admit it.
+/// Returns the admitted device and the secret, which is shown to the device
+/// once and never kept.
+pub fn approve(ctx: &Ctx, who: &WhoIs) -> Result<(Admitted, String), String> {
+    let secret = crate::pairing::random_token();
+    let name = if who.node_name.is_empty() { "Phone".to_string() } else { who.node_name.clone() };
+    let now = ctx.pairing.now() as i64;
+    let device = devices::PairedDevice {
+        id: crate::pairing::random_token()[..16].to_string(),
+        name: name.clone(),
+        stable_id: who.stable_id.clone(),
+        login: who.login.clone(),
+        secret_hash: devices::hash_secret(&secret),
+        paired_at: now,
+        last_seen: Some(now),
+    };
+    {
+        let db = ctx.db.lock().unwrap_or_else(|p| p.into_inner());
+        devices::pair(&db, &device).map_err(|_| "the device could not be saved".to_string())?;
+    }
+    ctx.devices_changed();
+    let admitted =
+        Admitted { kind: ClientKind::Device, device_name: Some(name), device_id: Some(device.id) };
+    Ok((admitted, secret))
 }
 
 /// The words a refused device sees.
@@ -93,3 +155,7 @@ fn refusal(reason: RefuseReason) -> &'static str {
         UnknownToken | TokenExpired | TokenUsed => "the pairing code is not valid",
     }
 }
+
+/// What a device sees when the owner says no, or does not answer.
+pub const DENIED: &str = "pairing was denied on the Mac";
+pub const APPROVAL_TIMED_OUT: &str = "pairing timed out waiting for approval on the Mac";

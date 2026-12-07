@@ -59,6 +59,10 @@ pub struct Hello {
     /// Device secret; devices only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_secret: Option<String>,
+    /// The one-time pairing token from the QR code; a device pairing for the
+    /// first time sends this instead of a secret (JRST-853).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing_token: Option<String>,
     /// On resume: `terminal_id -> last seq` the client has seen.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub resume: BTreeMap<String, u64>,
@@ -75,6 +79,7 @@ impl Hello {
             snapshot_formats: SNAPSHOT_FORMATS.to_vec(),
             client,
             device_secret: None,
+            pairing_token: None,
             resume: BTreeMap::new(),
             roster_revision: None,
         }
@@ -93,6 +98,21 @@ pub enum HelloAnswer {
     Refused {
         host_version: ProtocolVersion,
         reason: String,
+    },
+    /// A device with a valid pairing token is waiting for the owner to Approve
+    /// on the Mac (JRST-853). Sent first; the final answer follows on the same
+    /// connection: [`HelloAnswer::Paired`] on Approve, `Refused` on Deny or timeout.
+    Pending {
+        host_version: ProtocolVersion,
+        message: String,
+    },
+    /// Approved: accepted as a new Paired device. `device_secret` is sent this
+    /// once and never again (only its hash is kept); the device stores it and
+    /// presents it as `Hello::device_secret` from then on.
+    Paired {
+        host_version: ProtocolVersion,
+        snapshot_format: SnapshotFormat,
+        device_secret: String,
     },
     #[serde(other)]
     Unknown,
@@ -185,6 +205,12 @@ mod tests {
             },
             HelloAnswer::Accepted { host_version: v(2, 1), snapshot_format: SnapshotFormat::VtReemit },
             HelloAnswer::Refused { host_version: v(2, 1), reason: "no".into() },
+            HelloAnswer::Pending { host_version: v(2, 1), message: "wait".into() },
+            HelloAnswer::Paired {
+                host_version: v(2, 1),
+                snapshot_format: SnapshotFormat::VtReemit,
+                device_secret: "sec".into(),
+            },
         ] {
             let text = serde_json::to_string(&a).unwrap();
             assert_eq!(serde_json::from_str::<HelloAnswer>(&text).unwrap(), a);
