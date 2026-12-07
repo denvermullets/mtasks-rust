@@ -1422,6 +1422,16 @@ impl TerminalState {
         if self.panel_showing(scope) { self.panel.pane_count() } else { 0 }
     }
 
+    /// The Host-down panel in place of `panel_view`, same visibility and size;
+    /// nothing in the panel state changes. `connecting` greys out Retry.
+    pub fn host_down_view(&self, scope: Option<&Scope>, why: &str, connecting: bool) -> Option<Element<'_, Message>> {
+        scope?;
+        if !self.panel.visible {
+            return None;
+        }
+        Some(terminal_panel::host_down(self.dock, self.height(), self.panel_width(), why, connecting))
+    }
+
     /// The panel for the current strip, if it is showing.
     /// `other_tabs` is every open Tab's title in bar order, for the "Move in" list.
     pub fn panel_view(

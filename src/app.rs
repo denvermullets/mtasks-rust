@@ -609,6 +609,8 @@ pub enum Message {
     Claude(crate::claude::watcher::Output),
     /// Dev-switch Terminal Host connection (JAIT_DEV_HOST=1).
     HostClient(crate::host_client::Event),
+    /// Retry from the Terminal panel's Host-down state.
+    HostRetry,
     /// A pinned Claude panel's session row from the Session archive.
     ClaudeArchived(String, Option<Box<crate::db::claude_archive::ClaudeSession>>),
     /// Whether Claude Code still keeps an ended session's transcript file
@@ -1424,8 +1426,8 @@ pub struct App {
     updater: crate::updater::machine::UpdaterState,
     /// The Claude watcher's command channel, once it has started (project 348).
     claude_watcher: Option<crate::claude::watcher::CommandSender>,
-    /// Dev-switch Host connection: the call handle once `hello` is accepted.
-    host_handle: Option<crate::host_client::Handle>,
+    /// Dev-switch Host connection: link state, call handle and the roster.
+    host: crate::host_client::HostState,
     /// Claude sessions running on this device now, as the watcher last said.
     claude_live: Vec<crate::claude::watcher::LiveSession>,
     /// The account's Usage as the watcher last read it.
@@ -4624,7 +4626,7 @@ impl App {
             sync_paused_auth: false,
             updater,
             claude_watcher: None,
-            host_handle: None,
+            host: crate::host_client::HostState::new(crate::host_client::enabled()),
             claude_live: Vec::new(),
             claude_usage: crate::claude::watcher::UsageState::NotSetUp,
             claude_gauges: Default::default(),
@@ -4935,7 +4937,12 @@ impl App {
         ];
         // Dev switch: off means no Host and no subscription at all.
         if crate::host_client::enabled() {
-            subs.push(Subscription::run(crate::host_client::stream).map(Message::HostClient));
+            // The attempt number is the identity: Retry changes it, iced drops
+            // the dead task and starts a new one.
+            subs.push(
+                Subscription::run_with(self.host.attempt(), |_| crate::host_client::stream())
+                    .map(Message::HostClient),
+            );
         }
         // A form chip holds the keyboard until the mouse is used.
         if self.form_chip_focused() {
@@ -8740,16 +8747,15 @@ impl App {
             Message::UpdateAutoCheckToggled(on) => return self.update_auto_check_toggled(on),
             Message::UpdaterTick => return self.updater_background(updater_wiring::Trigger::Tick),
             Message::Claude(output) => return self.claude_output(output),
-            Message::HostClient(event) => match event {
-                crate::host_client::Event::Connected(handle) => self.host_handle = Some(handle),
-                crate::host_client::Event::Failed(why) => {
-                    self.host_handle = None;
+            Message::HostClient(event) => {
+                if let crate::host_client::Event::Failed(why) = &event {
                     eprintln!("Terminal Host (dev switch): {why}");
                 }
-                crate::host_client::Event::Disconnected => self.host_handle = None,
-                // Roster and calls arrive with JRST-817.
-                crate::host_client::Event::Response(_) | crate::host_client::Event::Host(_) => {}
-            },
+                self.host.on_event(event);
+            }
+            Message::HostRetry => {
+                self.host.retry();
+            }
             Message::ClaudeArchived(id, row) => return self.claude_archived(id, row),
             Message::ClaudeTranscript(msg) => return self.claude_transcript_msg(msg),
             Message::ClaudeFileGone(id, gone) => self.claude_transcripts.set_gone(&id, gone),
@@ -9874,7 +9880,17 @@ impl App {
         let panel_scope = self.panel_scope();
         let dock = self.terminals.dock();
         let claude_feed = self.claude_feed();
-        let mut terminal_panel = self.terminals.panel_view(panel_scope.as_ref(), &self.tab_titles(), claude_feed);
+        // Host down (dev switch): the panel is a Host-down card with Retry; the
+        // Terminal state and its Pane layouts are left exactly as they are.
+        let mut terminal_panel = match self.host.link() {
+            crate::host_client::Link::Down { why } => {
+                self.terminals.host_down_view(panel_scope.as_ref(), why, false)
+            }
+            crate::host_client::Link::Connecting => {
+                self.terminals.host_down_view(panel_scope.as_ref(), "Connecting to the Host.", true)
+            }
+            _ => self.terminals.panel_view(panel_scope.as_ref(), &self.tab_titles(), claude_feed),
+        };
         let terminal_width = self.terminals.side_panel_width(panel_scope.as_ref());
         let side_panel = if dock.is_side() { terminal_panel.take() } else { None };
 

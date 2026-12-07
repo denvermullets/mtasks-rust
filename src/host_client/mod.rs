@@ -10,9 +10,14 @@
 //!
 //! The app gets `Event::Connected(Handle)` once; `Handle::call` sends a
 //! request, and its `Response` (and every Host event) come back as `Event`s.
-//! Reconnect / Host-down state is JRST-817.
+//!
+//! `HostState` (link + roster) is what the app keeps. A dead connection ends
+//! the task (Host-down); Retry bumps `HostState::attempt`, the subscription's
+//! identity, so iced starts a fresh task. No timers, no polling.
 
 mod connection;
+mod link;
+pub mod roster;
 mod spawn;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,6 +27,9 @@ use jait_proto::control::{Call, Event as HostEvent, Request, RequestId, Response
 use tokio::sync::mpsc;
 
 pub use connection::stream;
+pub use link::{HostState, Link};
+#[allow(unused_imports)]
+pub use roster::{Applied, HostRoster};
 
 /// Whether the dev switch is on for this process.
 pub fn enabled() -> bool {
