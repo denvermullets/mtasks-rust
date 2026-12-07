@@ -664,18 +664,6 @@ pub struct GitSummary {
 }
 
 impl GitSummary {
-    pub fn from_status(s: &GitStatus) -> Self {
-        Self {
-            head: s.head.clone(),
-            ahead_behind: s.ahead_behind,
-            conflicted: s.conflicted.len(),
-            staged: s.staged.len(),
-            modified: s.modified.len(),
-            untracked: s.untracked.len(),
-            operation: s.operation.map(|o| o.label().to_string()),
-        }
-    }
-
     /// From the Host's `Event::Git` (JRST-832): no git runs in the app.
     pub fn from_host(b: &jait_proto::control::GitBar) -> Self {
         let head = match (&b.branch, &b.commit) {
@@ -1781,7 +1769,6 @@ mod tests {
         assert_eq!(s.head, Some(Head::Detached(Some("abc1234".into()))));
         assert_eq!(s.ahead_behind, None);
         assert!(s.is_clean());
-        assert_eq!(GitSummary::from_status(&GitStatus::default()).is_clean(), true);
     }
 
     #[test]
