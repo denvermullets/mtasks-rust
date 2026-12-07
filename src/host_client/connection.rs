@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use iced::futures::channel::mpsc as iced_mpsc;
 use iced::futures::Stream;
 use jait_host::store::DataDir;
@@ -21,6 +21,8 @@ use super::{login_item, spawn, Event, Handle};
 /// right after spawning it. (Not a poll: it ends as soon as the socket is up.)
 const START_WAIT: Duration = Duration::from_secs(5);
 const START_STEP: Duration = Duration::from_millis(50);
+/// Stop adding to one binary batch past this many bytes (keeps the UI fed during a flood).
+const BATCH_BYTES: usize = 512 * 1024;
 
 /// The subscription stream. Emits events until the connection ends, then parks.
 pub fn stream() -> impl Stream<Item = Event> {
@@ -127,8 +129,57 @@ pub(super) async fn serve(
                         return Ok(());
                     }
                 }
-                // Binary frames (terminal streams) are for later tickets.
-                Some(Ok(Ws::Binary(_) | Ws::Ping(_) | Ws::Pong(_) | Ws::Frame(_))) => {}
+                // Terminal stream frames: take everything already waiting on
+                // the socket as one batch, so a flood is one UI wake, not one
+                // per 64 KB frame.
+                Some(Ok(Ws::Binary(first))) => {
+                    let mut batch = vec![first.to_vec()];
+                    let mut bytes = batch[0].len();
+                    let mut closed = false;
+                    while bytes < BATCH_BYTES {
+                        match ws.next().now_or_never() {
+                            Some(Some(Ok(Ws::Binary(b)))) => {
+                                bytes += b.len();
+                                batch.push(b.to_vec());
+                            }
+                            Some(Some(Ok(Ws::Ping(_) | Ws::Pong(_) | Ws::Frame(_)))) => {}
+                            // A text message in the middle: flush the batch first
+                            // (order matters), forward it, and end the batch.
+                            Some(Some(Ok(Ws::Text(t)))) => {
+                                if out.send(Event::Binary(std::mem::take(&mut batch))).await.is_err() {
+                                    return Ok(());
+                                }
+                                match ServerMessage::decode(t.as_str()) {
+                                    Ok(Decoded::Message(ServerMessage::Response(r))) => {
+                                        if out.send(Event::Response(r)).await.is_err() {
+                                            return Ok(());
+                                        }
+                                    }
+                                    Ok(Decoded::Message(ServerMessage::Event(e))) => {
+                                        if out.send(Event::Host(e)).await.is_err() {
+                                            return Ok(());
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                                break;
+                            }
+                            Some(Some(Ok(Ws::Close(_)))) | Some(None) => {
+                                closed = true;
+                                break;
+                            }
+                            Some(Some(Err(e))) => return Err(format!("socket error: {e}")),
+                            None => break,
+                        }
+                    }
+                    if !batch.is_empty() && out.send(Event::Binary(batch)).await.is_err() {
+                        return Ok(());
+                    }
+                    if closed {
+                        return Ok(());
+                    }
+                }
+                Some(Ok(Ws::Ping(_) | Ws::Pong(_) | Ws::Frame(_))) => {}
                 Some(Ok(Ws::Close(_))) | None => return Ok(()),
                 Some(Err(e)) => return Err(format!("socket error: {e}")),
             },
