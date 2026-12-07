@@ -17,7 +17,7 @@ pub mod age;
 pub mod attention;
 mod chip_drag;
 pub mod claude_panel;
-pub mod git;
+pub use jait_term::git;
 mod input;
 mod palette;
 pub mod pane_tree;
