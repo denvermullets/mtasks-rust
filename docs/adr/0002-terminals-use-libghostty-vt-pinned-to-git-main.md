@@ -15,7 +15,7 @@ A git-main pin with an exact compiler version is surprising and hard to reverse,
 ## Consequences
 
 - The build needs Zig 0.17.1 through mise, and the first build fetches Ghostty from GitHub, so it needs network access unless `GHOSTTY_SOURCE_DIR` is set. Worktrees need Zig too.
-- The `libghostty-vt` API is documented as unstable. Exactly one engine file, `src/terminal/engine.rs`, touches `libghostty-vt` and `portable-pty`, so a break stays in one place and no type from either crate appears in the Terminal API.
+- The `libghostty-vt` API is documented as unstable. Only the engine area, `src/terminal/engine.rs` and its `src/terminal/engine/` submodules (`emulator.rs` holds all the `libghostty-vt` work), touches `libghostty-vt` and `portable-pty`, so a break stays in one place and no type from either crate appears in the Terminal API.
 - Its types are `!Send` and `!Sync`, so each Terminal needs an owner thread plus a PTY reader and writer thread, and the UI sees only plain-data frames. Dropping a Terminal isn't enough to stop it, because the threads hold each other's channels. It must be closed explicitly (the spike leaked 150 threads, 50 shells and 150 file descriptors over 50 spawns).
 - A crash in the Zig code takes down the app and every shell. A Rust panic on an owner thread marks only that Terminal as dead. We accept this risk.
 - Drawing, fonts, selection and links are ours to build.

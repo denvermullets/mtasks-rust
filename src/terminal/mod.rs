@@ -3,8 +3,8 @@
 //! `Terminals` is the set the app holds, keyed by a local `TerminalId`. Each
 //! Terminal runs three plain OS threads (owner, PTY reader, PTY writer) and
 //! publishes its latest `Frame` to a shared slot; nothing runs on tokio. Only
-//! `engine.rs` touches `libghostty-vt` and `portable-pty`, and no type from
-//! either crate appears here.
+//! the engine area (`engine.rs` and `engine/`) touches `libghostty-vt` and
+//! `portable-pty`, and no type from either crate appears here.
 //!
 //! The UI learns about new frames through one shared "wake pending" flag: the
 //! notify callback fires once, and fires again only after `ack_wake`, so a slow
