@@ -21,7 +21,9 @@ use crate::auth;
 use crate::backlog::Backlog;
 use crate::calls;
 use crate::host::Ctx;
-use crate::socket::Connection;
+use crate::tailnet::Origin;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_tungstenite::WebSocketStream;
 
 /// How long a client has to send `hello` before it is dropped.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -32,6 +34,8 @@ pub struct Session {
     pub id: u64,
     pub client: ClientKind,
     pub device_name: Option<String>,
+    /// How the connection arrived; `Tailnet` carries the WhoIs identity (JRST-850).
+    pub origin: Origin,
     /// What the hello negotiated for catch-up snapshots (JRST-784/814): sent on
     /// attach, resume and catch-up. `VtReemit` when the client reads no format
     /// the Host writes.
@@ -120,7 +124,14 @@ fn close(code: CloseCode, reason: &str) -> Message {
 }
 
 /// Serve one upgraded connection until it closes or the Host stops.
-pub async fn serve(ctx: Arc<Ctx>, mut ws: Connection, mut stop: watch::Receiver<bool>) {
+pub async fn serve<S>(
+    ctx: Arc<Ctx>,
+    mut ws: WebSocketStream<S>,
+    mut stop: watch::Receiver<bool>,
+    origin: Origin,
+) where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let hello = tokio::select! {
         r = tokio::time::timeout(HELLO_TIMEOUT, read_hello(&mut ws)) => match r {
             Ok(Some(h)) => h,
@@ -141,7 +152,7 @@ pub async fn serve(ctx: Arc<Ctx>, mut ws: Connection, mut stop: watch::Receiver<
     let mut answer = hello::answer(&hello);
     let mut admitted = None;
     if matches!(answer, HelloAnswer::Accepted { .. }) {
-        match auth::admit(&ctx, &hello) {
+        match auth::admit(&ctx, &hello, &origin) {
             Ok(a) => admitted = Some(a),
             Err(reason) => {
                 answer = HelloAnswer::Refused { host_version: ProtocolVersion::CURRENT, reason }
@@ -165,7 +176,7 @@ pub async fn serve(ctx: Arc<Ctx>, mut ws: Connection, mut stop: watch::Receiver<
         _ => SnapshotFormat::VtReemit,
     };
     let session =
-        Session { id, client: admitted.kind, device_name: admitted.device_name, snapshot_format, out };
+        Session { id, client: admitted.kind, device_name: admitted.device_name, origin, snapshot_format, out };
     // The full roster goes right after the answer, whatever revision the client
     // last saw (a resume with an old revision just gets a fresh full roster).
     // Subscribed above, so a delta may already be queued: skip those <= `sent`.
@@ -241,7 +252,10 @@ pub async fn serve(ctx: Arc<Ctx>, mut ws: Connection, mut stop: watch::Receiver<
 }
 
 /// Send `Event::RosterFull` to this client; returns its revision, or `None` if the socket died.
-async fn send_roster(ctx: &Ctx, ws: &mut Connection) -> Option<jait_proto::control::Revision> {
+async fn send_roster<S: AsyncRead + AsyncWrite + Unpin>(
+    ctx: &Ctx,
+    ws: &mut WebSocketStream<S>,
+) -> Option<jait_proto::control::Revision> {
     let r = ctx.roster.snapshot();
     let text =
         ServerMessage::Event(Event::RosterFull { revision: r.revision, terminals: r.terminals })
@@ -251,7 +265,7 @@ async fn send_roster(ctx: &Ctx, ws: &mut Connection) -> Option<jait_proto::contr
 }
 
 /// Read the first text frame as a `Hello`. Anything else closes the connection.
-async fn read_hello(ws: &mut Connection) -> Option<Hello> {
+async fn read_hello<S: AsyncRead + AsyncWrite + Unpin>(ws: &mut WebSocketStream<S>) -> Option<Hello> {
     loop {
         match ws.next().await? {
             Ok(Message::Text(text)) => match serde_json::from_str::<Hello>(text.as_str()) {

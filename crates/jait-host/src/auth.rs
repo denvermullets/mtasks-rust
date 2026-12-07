@@ -10,6 +10,7 @@ use jait_proto::control::ClientKind;
 use jait_proto::hello::Hello;
 
 use crate::host::Ctx;
+use crate::tailnet::Origin;
 
 /// A client that passed admission.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,7 +21,17 @@ pub struct Admitted {
 }
 
 /// Admit or refuse a client. `Err` is the reason sent back in `HelloAnswer::Refused`.
-pub fn admit(_ctx: &Ctx, hello: &Hello) -> Result<Admitted, String> {
-    // JRST-851: verify `hello.device_secret` for `ClientKind::Device`.
-    Ok(Admitted { kind: hello.client, device_name: None })
+///
+/// `origin` says how the connection arrived (JRST-850): `Local` is the
+/// owner-only socket; `Tailnet(who)` came through `tailscale serve` and `who`
+/// is its WhoIs result (login, StableID, tagged, shared-in), the input
+/// `admission::decide` needs.
+pub fn admit(_ctx: &Ctx, hello: &Hello, origin: &Origin) -> Result<Admitted, String> {
+    match origin {
+        Origin::Local => Ok(Admitted { kind: hello.client, device_name: None }),
+        // JRST-851 replaces this arm: admission::decide with `who`, the device
+        // secret hash and the live pairing token. Until then a tailnet peer is
+        // never admitted (and never as the desktop).
+        Origin::Tailnet(_who) => Err("device pairing is not available yet".to_string()),
+    }
 }

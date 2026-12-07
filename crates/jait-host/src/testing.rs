@@ -40,12 +40,18 @@ pub struct TestHost {
 impl TestHost {
     /// Start a Host. Call inside a tokio runtime (`#[tokio::test]`).
     pub fn start() -> TestHost {
+        Self::start_with(None)
+    }
+
+    /// Start a Host whose tailnet uses `backend` on a free localhost port
+    /// (`None`: tailnet unconfigured). Never runs the real Tailscale CLI.
+    pub fn start_with(tailnet: Option<std::sync::Arc<dyn crate::tailnet::Tailscale>>) -> TestHost {
         static N: AtomicU32 = AtomicU32::new(0);
         // Short path: unix socket paths are limited to ~100 bytes.
         let dir = std::env::temp_dir()
             .join(format!("jh-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
-        let host = Host::start(DataDir::at(&dir)).expect("start test host");
+        let host = Host::start_with(DataDir::at(&dir), tailnet.map(|b| (b, 0))).expect("start test host");
         // Tests never start the person's login shell.
         host.ctx().live.set_program(Some(("/bin/sh".into(), vec![])));
         TestHost { host: Some(host), dir }

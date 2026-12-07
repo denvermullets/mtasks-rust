@@ -125,6 +125,10 @@ pub enum Call {
     EndPairing,
     /// List the Paired devices (local socket only). The Host replies with [`DevicesResult`].
     ListDevices,
+    /// Ask whether the Host is reachable from the tailnet (local socket only).
+    /// Replies with [`TailnetResult`]; when it is unavailable this also asks
+    /// the Host to try again (Tailscale may have started since).
+    Tailnet,
     /// One-time import of the app's existing Terminal records (local socket
     /// only; refused once the Host holds any record).
     Import { terminals: Vec<ImportTerminal> },
@@ -402,6 +406,28 @@ pub struct BeginPairingResult {
     pub ttl_secs: u64,
 }
 
+/// Whether the Host's tailnet listener is up (behind `tailscale serve`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum TailnetState {
+    /// Still checking (just started).
+    Starting,
+    /// Tailscale is not running, signed out or the port is taken. The local
+    /// socket works regardless.
+    Unavailable { reason: String },
+    /// Devices can reach the Host at `address` (tailnet DNS name) over HTTPS on `port`.
+    Ready { address: String, port: u16 },
+    /// A state from a newer Host.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Result of [`Call::Tailnet`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TailnetResult {
+    pub state: TailnetState,
+}
+
 /// One Paired device as the desktop's Settings shows it (never the secret).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceInfo {
@@ -553,6 +579,8 @@ pub enum Event {
     /// again with [`Call::ListDevices`]. Carries no list: it goes to every
     /// client and the list is local-only.
     DevicesChanged {},
+    /// The tailnet listener changed state (see [`TailnetState`]).
+    Tailnet { state: TailnetState },
     /// A newer Host binary is installed (`waiting: true`) and will take over once
     /// no Terminal is Open, or no longer is. Also sent right after the roster
     /// when a client connects while one is waiting.
@@ -1169,11 +1197,28 @@ mod tests {
             repo: Some(GitBar { root: "/r".into(), branch: Some("main".into()), ahead: Some(1), staged: 2, ..GitBar::default() }),
         });
         roundtrip_event(Event::Git { terminal_id: "t-2".into(), repo: None });
+        roundtrip_event(Event::Tailnet {
+            state: TailnetState::Unavailable { reason: "Tailscale is not running".into() },
+        });
+        roundtrip_event(Event::Tailnet {
+            state: TailnetState::Ready { address: "mac.tail1.ts.net".into(), port: 47821 },
+        });
         roundtrip_event(Event::Pairing {
             pairing_id: "p".into(),
             node_name: "phone".into(),
             login: "me@example.com".into(),
         });
+    }
+
+    #[test]
+    fn tailnet_call_roundtrips() {
+        let text = Request::new(9, Call::Tailnet).encode();
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(9, Call::Tailnet)));
+        let r = TailnetResult { state: TailnetState::Starting };
+        let resp = Response::ok(9, &r);
+        assert_eq!(resp.result_as::<TailnetResult>(), Some(r));
+        let v: serde_json::Value = serde_json::from_str(r#"{"state":"from_the_future"}"#).unwrap();
+        assert_eq!(serde_json::from_value::<TailnetState>(v).unwrap(), TailnetState::Unknown);
     }
 
     #[test]
