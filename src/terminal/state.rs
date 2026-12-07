@@ -721,8 +721,9 @@ impl TerminalState {
                         self.claude_focused = false;
                         self.panel.visible = true;
                         self.focused = true;
-                        if let (true, Some(scope)) = (create, scope) {
-                            self.create(scope, self.panel.focused_pane);
+                        // JRST-839: no local shell; the App asks the Host.
+                        if create && scope.is_some() {
+                            return Task::done(Message::Terminal(TerminalMessage::NewIn(self.panel.focused_pane)));
                         }
                     }
                     Toggle::SetFocus(f) => {
@@ -3557,6 +3558,16 @@ mod tests {
         let _ = t.update(TerminalMessage::RenameInput("changed".into()), Some(&a()));
         let _ = t.update(TerminalMessage::RenameSubmit, Some(&a()));
         assert_eq!(t.roster.get(id).unwrap().name, "changed");
+    }
+
+    #[test]
+    fn toggling_the_panel_with_no_terminal_asks_the_host_not_a_local_shell() {
+        let mut t = TerminalState::new();
+        // The returned task carries `NewIn` for the App to send to the Host.
+        let _ask = t.update(TerminalMessage::ToggleFocus, Some(&a()));
+        assert!(t.stored_panel().visible, "the panel opens");
+        assert!(t.owned_by(&a()).is_empty(), "no local Terminal was created");
+        assert!(!t.any_open(), "no shell was started");
     }
 
     #[test]

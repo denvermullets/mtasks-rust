@@ -1468,6 +1468,9 @@ pub struct App {
     host: crate::host_client::HostState,
     /// The Terminal action held back while the background question is open.
     background_ask_pending: Option<crate::terminal::TerminalMessage>,
+    /// JRST-839: the New Terminal asked for while the Host was not ready; at
+    /// most one. Replayed when the roster loads.
+    pending_new: Option<crate::terminal::TerminalMessage>,
     /// What the Pair a phone sheet shows (JRST-854).
     pair_sheet: crate::host_client::pair::Sheet,
     /// A Login Item change is running; the toggle ignores clicks until it ends.
@@ -4696,6 +4699,7 @@ impl App {
             host_seen: Default::default(),
             host_report: Default::default(),
             background_ask_pending: None,
+            pending_new: None,
             pair_sheet: Default::default(),
             background_switching: false,
             host_import_confirmed: connection::open()
@@ -6411,18 +6415,13 @@ impl App {
                     return self.update(Message::Terminal(m));
                 }
             }
-            // JRST-826: with the Host up, it closes (and says when a program runs).
-            Message::Terminal(crate::terminal::TerminalMessage::Close(id)) if self.host_routes(id) => {
+            // The Host closes (and says when a program runs).
+            Message::Terminal(crate::terminal::TerminalMessage::Close(id)) => {
                 self.host_close(id, false);
             }
-            Message::Terminal(crate::terminal::TerminalMessage::CloseConfirmed(id)) if self.host_routes(id) => {
+            Message::Terminal(crate::terminal::TerminalMessage::CloseConfirmed(id)) => {
                 self.modal = Modal::None;
                 self.host_close(id, true);
-            }
-            Message::Terminal(crate::terminal::TerminalMessage::Close(id))
-                if self.terminals.close_needs_confirm(id) =>
-            {
-                self.modal = Modal::TerminalCloseConfirm(id);
             }
             Message::Terminal(crate::terminal::TerminalMessage::DirPicked(Some(dir))) => {
                 if let Some(scope) = self.panel_scope().filter(|s| s.team != crate::terminal::Scope::NO_TEAM) {
@@ -6468,7 +6467,7 @@ impl App {
             }
             Message::Terminal(
                 m @ (crate::terminal::TerminalMessage::New | crate::terminal::TerminalMessage::NewIn(_)),
-            ) if self.host_routes_new() && self.panel_scope().is_some() => {
+            ) if self.panel_scope().is_some() => {
                 self.host_new_terminal(m);
             }
             Message::BackgroundTerminalsAnswered(allowed) => {
@@ -6476,13 +6475,15 @@ impl App {
                 // Unasked builds start with the app's own child Host. Allowing
                 // hands over to the Login Item the way the Settings toggle does
                 // (stop the child, register); with Terminals open it confirms
-                // first. The pending New is dropped: the Host restarts under it.
+                // first. The New that raised the ask waits as `pending_new` and
+                // replays once the restarted Host's roster loads.
                 if allowed && crate::host_client::owns_host() {
-                    self.background_ask_pending = None;
+                    let asked = self.background_ask_pending.take();
                     if self.host_open().count > 0 {
                         self.modal = Modal::BackgroundSwitchConfirm(true);
                         return Task::none();
                     }
+                    self.pending_new = asked;
                     return self.apply_background_switch(true);
                 }
                 let mut new_cfg = self.config.clone();
@@ -9321,9 +9322,14 @@ impl App {
                 // The watcher hears of a roster change or a new pid; a no-op
                 // when neither moved the list it was last sent.
                 let pids_changed = self.host_foreground_step(&answers);
+                let replay = match self.take_pending_new() {
+                    Some(m) => self.update(Message::Terminal(m)),
+                    None => Task::none(),
+                };
                 if changed || reconnect || pids_changed {
-                    return self.claude_sync();
+                    return Task::batch([replay, self.claude_sync()]);
                 }
+                return replay;
             }
             Message::HostRestartToUpdate => self.host_restart_to_update(false),
             Message::HostRestartToUpdateConfirmed => self.host_restart_to_update(true),

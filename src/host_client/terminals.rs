@@ -7,34 +7,6 @@ use std::collections::HashSet;
 
 use jait_proto::control::{Call, CreateResult, ErrorCode, Outcome, Response, RosterEntry, TerminalState};
 
-/// Where a Terminal call goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Route {
-    /// The app's own engine, as before (Host off, or not up).
-    Local,
-    /// A call to the Host.
-    Host,
-}
-
-/// A new Terminal: the Host's when the link is up.
-pub fn route_create(host_up: bool) -> Route {
-    if host_up {
-        Route::Host
-    } else {
-        Route::Local
-    }
-}
-
-/// Close or rename of an existing Terminal: the Host's when the link is up and
-/// the Host knows it (a record not imported yet is still the app's).
-pub fn route_existing(host_up: bool, in_host_roster: bool) -> Route {
-    if host_up && in_host_roster {
-        Route::Host
-    } else {
-        Route::Local
-    }
-}
-
 /// The Host's answer to `Call::Create`: the new Terminal's id.
 pub fn created(response: &Response) -> Result<String, String> {
     match &response.outcome {
@@ -299,19 +271,6 @@ mod tests {
 
     fn placed(id: &str, tab: &str, position: u32) -> RosterEntry {
         RosterEntry { position, ..entry(id, id, Some(tab)) }
-    }
-
-    #[test]
-    fn create_goes_to_the_host_only_when_up() {
-        assert_eq!(route_create(true), Route::Host);
-        assert_eq!(route_create(false), Route::Local);
-    }
-
-    #[test]
-    fn existing_terminals_need_the_host_to_know_them() {
-        assert_eq!(route_existing(true, true), Route::Host);
-        assert_eq!(route_existing(true, false), Route::Local);
-        assert_eq!(route_existing(false, true), Route::Local);
     }
 
     #[test]

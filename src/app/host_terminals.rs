@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use jait_proto::control::Call;
 
 use super::{App, Modal, ToastKind};
-use crate::host_client::terminals::{self, Arrange, CloseAnswer, LocalRecord, Route};
+use crate::host_client::terminals::{self, Arrange, CloseAnswer, LocalRecord};
 use crate::host_client::{background, update, Answer, Pending};
 use crate::terminal::{HostOp, Scope, TerminalId, TerminalMessage};
 
@@ -24,30 +24,31 @@ pub(super) enum HostCall {
 }
 
 impl App {
-    /// Whether a Close/Rename of this Terminal goes to the Host.
-    pub(super) fn host_routes(&self, id: TerminalId) -> bool {
-        let Some(key) = self.terminals.key_of(id) else { return false };
-        terminals::route_existing(self.host.is_up(), self.host.roster().get(&key).is_some()) == Route::Host
-    }
-
-    /// Whether a New Terminal goes to the Host.
-    pub(super) fn host_routes_new(&self) -> bool {
-        terminals::route_create(self.host.is_up()) == Route::Host
-    }
-
-    /// New / NewIn through the Host. Falls back to the local path if the
-    /// call could not be sent.
+    /// New / NewIn through the Host (JRST-839: the only path). While the link
+    /// is not up with its roster loaded, the ask waits as `pending_new` (at
+    /// most one; the newest wins) and is replayed when the roster loads.
     pub(super) fn host_new_terminal(&mut self, m: TerminalMessage) {
         let Some(scope) = self.panel_scope() else { return };
+        if !(self.host.is_up() && self.host.roster().is_loaded()) {
+            self.pending_new = Some(m);
+            return;
+        }
         self.terminals.set_team_labels(self.teams.iter().map(|t| (t.id.clone(), t.identifier.clone())).collect());
         let Some((call, slot)) = self.terminals.host_create(&m, &scope) else { return };
         match self.host.call_tracked(call, Pending::Create) {
             Some(id) => {
                 self.host_calls.insert(id, HostCall::Create { scope, slot });
             }
-            None => {
-                let _ = self.terminals.update(m, Some(&scope));
-            }
+            None => self.pending_new = Some(m),
+        }
+    }
+
+    /// Replays the New that waited for the Host, once it is ready.
+    pub(super) fn take_pending_new(&mut self) -> Option<TerminalMessage> {
+        if self.host.is_up() && self.host.roster().is_loaded() {
+            self.pending_new.take()
+        } else {
+            None
         }
     }
 
@@ -84,8 +85,11 @@ impl App {
     pub(super) fn host_close(&mut self, id: TerminalId, confirm: bool) {
         let Some(key) = self.terminals.key_of(id) else { return };
         let call = Call::Close { terminal_id: key.clone(), confirm };
-        if let Some(req) = self.host.call_tracked(call, Pending::Close) {
-            self.host_calls.insert(req, HostCall::Close { key });
+        match self.host.call_tracked(call, Pending::Close) {
+            Some(req) => {
+                self.host_calls.insert(req, HostCall::Close { key });
+            }
+            None => self.push_toast("Could not close the Terminal: the Host is not connected", ToastKind::Error, false),
         }
     }
 
@@ -309,7 +313,7 @@ impl App {
                 HostOp::Retarget { .. } | HostOp::Restart { .. } => continue,
             };
             let known = self.host.roster().get(&key).is_some();
-            if terminals::route_existing(up, known) != Route::Host {
+            if !(up && known) {
                 continue;
             }
             if tracked {
