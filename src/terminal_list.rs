@@ -12,26 +12,12 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::tabs::TabId;
+use crate::terminal::status::{rule, StatusEntry, StatusInputs};
 use crate::terminal::{Need, ProgramState, TerminalId};
 
 pub use crate::terminal::program::ProgramKind;
 
-/// What a Terminal is doing. Declared in the header counts' order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Bucket {
-    NeedsYou,
-    Working,
-    Idle,
-}
-
-/// What a program last said about itself (OSC 7501), with the foreground
-/// process group it came from. Only trusted while that group is still the
-/// foreground one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReportedState {
-    pub state: ProgramState,
-    pub pgid: i32,
-}
+pub use crate::terminal::status::{Bucket, ReportedState};
 
 /// Everything the list needs to know about one Open Terminal in an open Tab.
 #[derive(Debug, Clone)]
@@ -74,42 +60,19 @@ pub enum Dot {
     Idle,
 }
 
-/// Why a Terminal is in the bucket the rules give it right now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Basis {
-    /// Needs you, or Idle for want of anything better.
-    Plain,
-    /// Decided by the program's own report.
-    Report,
-    /// Decided by the CPU rule.
-    Cpu,
-}
-
-/// The bucket the stateless rules give a snapshot, and what decided it.
-pub(crate) fn rule(snap: &TerminalSnapshot) -> (Bucket, Basis) {
-    if matches!(snap.need, Some(need) if need != Need::Bell) {
-        return (Bucket::NeedsYou, Basis::Plain);
-    }
-    if let (Some(report), Some(fg)) = (snap.report, snap.fg_pgid) {
-        if report.pgid == fg {
-            let bucket = if report.state == ProgramState::Working {
-                Bucket::Working
-            } else {
-                Bucket::Idle
-            };
-            return (bucket, Basis::Report);
+impl TerminalSnapshot {
+    /// The facts the state rules read.
+    fn status_inputs(&self) -> StatusInputs {
+        StatusInputs {
+            need: self.need,
+            busy: self.busy,
+            fg_pgid: self.fg_pgid,
+            report: self.report,
+            cpu_active: self.cpu_active,
+            cpu_active_at: self.cpu_active_at,
         }
     }
-    if snap.busy && snap.cpu_active {
-        (Bucket::Working, Basis::Cpu)
-    } else {
-        (Bucket::Idle, Basis::Cpu)
-    }
 }
-
-/// How long a Terminal stays Working under the CPU rule after its last
-/// active sample.
-pub const WORKING_LINGER: Duration = Duration::from_secs(10);
 
 /// What the list remembers about one Terminal between snapshots. Plain data,
 /// in memory only; drop it when the Terminal stops, closes or its Tab closes
@@ -166,28 +129,15 @@ impl TerminalListState {
     /// `WORKING_LINGER` without an active sample. The clock resets only when
     /// a move takes effect.
     fn commit(&mut self, snap: &TerminalSnapshot, now: Instant) -> TerminalListEntry {
-        let (raw, basis) = rule(snap);
-        let active = snap.busy && snap.cpu_active;
-        let entry = self.entries.entry(snap.id).or_insert(TerminalListEntry {
-            bucket: raw,
-            entered: now,
-            last_active: None,
+        let prev = self.entries.get(&snap.id).map(|e| StatusEntry {
+            bucket: e.bucket,
+            entered: e.entered,
+            last_active: e.last_active,
         });
-        if active {
-            // The sample's own instant, never later than now and never
-            // earlier than one already seen.
-            let at = snap.cpu_active_at.map_or(now, |at| at.min(now));
-            entry.last_active = entry.last_active.max(Some(at));
-        }
-        let lingering = raw == Bucket::Idle
-            && basis == Basis::Cpu
-            && entry.bucket == Bucket::Working
-            && entry.last_active.is_some_and(|t| now.saturating_duration_since(t) < WORKING_LINGER);
-        if raw != entry.bucket && !lingering {
-            entry.bucket = raw;
-            entry.entered = now;
-        }
-        *entry
+        let next = StatusEntry::commit(prev, &snap.status_inputs(), now);
+        let entry = TerminalListEntry { bucket: next.bucket, entered: next.entered, last_active: next.last_active };
+        self.entries.insert(snap.id, entry);
+        entry
     }
 }
 
@@ -286,7 +236,7 @@ impl TerminalList {
 /// hysteresis.
 #[cfg(test)]
 fn bucket_for(snap: &TerminalSnapshot) -> Bucket {
-    rule(snap).0
+    rule(&snap.status_inputs()).0
 }
 
 #[cfg(test)]
