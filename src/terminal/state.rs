@@ -432,8 +432,6 @@ pub struct TerminalState {
     panes: [Pane; MAX_PANES],
     /// What each pane shows now, in tree order: the panel's panes reconciled with the team.
     shown: panel::Panes,
-    sent_visible: HashMap<TerminalId, bool>,
-    sent_size: HashMap<TerminalId, (u16, u16)>,
     /// Mirrors of attached Host Terminals (JRST-820). Empty with the Host switch off.
     mirrors: super::mirror::Mirrors,
     theme_key: &'static str,
@@ -528,8 +526,6 @@ impl TerminalState {
             font: TermFont::default(),
             panes: std::array::from_fn(Pane::for_slot),
             shown: [None; MAX_PANES],
-            sent_visible: HashMap::new(),
-            sent_size: HashMap::new(),
             mirrors: super::mirror::Mirrors::default(),
             dragging: false,
             theme_key: t::tok().key,
@@ -748,8 +744,6 @@ impl TerminalState {
                 if let Some(id) = self.shown.get(slot).copied().flatten() {
                     if let Some(key) = self.host_key(id) {
                         self.host_wheel(id, key, w);
-                    } else {
-                        self.terminals.wheel(id, w);
                     }
                 }
             }
@@ -762,8 +756,6 @@ impl TerminalState {
                 if let Some(id) = self.shown.get(slot).copied().flatten() {
                     if let Some(key) = self.host_key(id) {
                         self.host_mouse(id, key, m);
-                    } else {
-                        self.terminals.mouse(id, m);
                     }
                 }
             }
@@ -803,7 +795,6 @@ impl TerminalState {
             }
             TerminalMessage::ResetClaudeWidth => {
                 self.panel.claude.reset_width();
-                self.sent_size.clear();
             }
             TerminalMessage::SplitDragStart { path, after, horizontal } => {
                 let start = self.panel.tree.clone();
@@ -811,7 +802,6 @@ impl TerminalState {
             }
             TerminalMessage::ResetSplit(path) => {
                 self.panel.tree = self.panel.tree.reset_split(&path);
-                self.sent_size.clear();
             }
             TerminalMessage::DragMove(x, y) => {
                 let body = self.body();
@@ -951,7 +941,6 @@ impl TerminalState {
             TerminalMessage::Hide => {
                 self.cancel_grip(scope);
                 self.cancel_chip(scope);
-                // `sync` tells the engine they're hidden (`set_visible`).
                 self.panel.visible = false;
                 self.focused = false;
             }
@@ -998,7 +987,6 @@ impl TerminalState {
                     return Task::none();
                 };
                 self.reshow_panes();
-                self.sent_size.clear();
                 self.panel.visible = true;
                 self.focused = true;
                 // The new Pane starts empty; the Host makes the Terminal for it.
@@ -1149,14 +1137,7 @@ impl TerminalState {
                         if let Some(text) = self.focused_terminal().and_then(|id| self.host_selection_text(id)) {
                             return Task::done(Message::Terminal(TerminalMessage::Copied(Some(text))));
                         }
-                        let Some(req) = self.focused_terminal().and_then(|id| self.terminals.selection_request(id))
-                        else {
-                            return Task::none();
-                        };
-                        return Task::perform(
-                            req.wait_off_thread(),
-                            |text| Message::Terminal(TerminalMessage::Copied(text)),
-                        );
+                        return Task::none();
                     }
                     // The app's own Tab switch. Focus follows `sync`: it stays
                     // with the Terminal while the new Tab shows a panel, and
@@ -1184,8 +1165,6 @@ impl TerminalState {
                         if let Some(id) = self.focused_terminal() {
                             if let Some(terminal_id) = self.host_key(id) {
                                 self.host_input.push(Call::Key { terminal_id, key: input::host_key(key) });
-                            } else {
-                                self.terminals.send_key(id, key);
                             }
                         }
                     }
@@ -1260,9 +1239,11 @@ impl TerminalState {
             self.panel.reconcile(&owned);
         }
         let shown = if scope.is_some() { self.panel.slots() } else { [None; MAX_PANES] };
+        let mut newly_shown = Vec::new();
         for (slot, ((new, old), pane)) in shown.iter().zip(self.shown.iter()).zip(self.panes.iter_mut()).enumerate() {
             if new != old {
                 pane.reset();
+                newly_shown.extend(*new);
                 if self.git_files == Some(slot) {
                     self.git_files = None;
                 }
@@ -1272,15 +1253,11 @@ impl TerminalState {
             self.git_files = None;
         }
         self.shown = shown;
-        // Visibility, for every Terminal: only those in a pane build frames.
         let visible_ids = &shown;
-        for id in self.terminals.ids() {
-            let visible = on_screen && visible_ids.contains(&Some(id));
-            if self.sent_visible.insert(id, visible) != Some(visible) {
-                self.terminals.set_visible(id, visible);
-                if visible {
-                    self.refresh_frame_of(id);
-                }
+        // A Terminal that just took a Pane draws its mirror's frame at once.
+        if on_screen {
+            for id in newly_shown {
+                self.refresh_frame_of(id);
             }
         }
         // Seen is handled: a Terminal on screen in a focused window loses its badge.
@@ -1289,26 +1266,10 @@ impl TerminalState {
                 self.attention.remove(id);
             }
         }
-        // A pane takes its Terminal's size; a hidden Terminal keeps its last.
-        if let (true, Some(cell)) = (on_screen, self.cell) {
-            // A too-small pane leaves its PTY at the last size; enlarging
-            // the pane sends the new one.
-            for (slot, id) in visible_ids.iter().enumerate() {
-                let Some(id) = id else { continue };
-                let grid = self.grid(cell, slot);
-                if !panel::too_small(grid.0, grid.1) && self.sent_size.get(id) != Some(&grid) {
-                    self.sent_size.insert(*id, grid);
-                    self.terminals.resize(*id, grid.0, grid.1, cell.0, cell.1);
-                }
-            }
-        }
         let key = t::tok().key;
         if key != self.theme_key {
             self.theme_key = key;
             let theme = active_term_theme();
-            for id in self.terminals.ids() {
-                self.terminals.set_theme(id, theme.clone());
-            }
             // Host Terminals draw from mirrors, which keep the colours of
             // their snapshot unless told (JRST-871).
             self.mirrors.set_theme(&theme);
@@ -1360,7 +1321,6 @@ impl TerminalState {
                 pane.set_cell(cell);
             }
         }
-        self.sent_size.clear();
     }
 
     /// Keyboard focus is in the Claude panel (the last click was inside it and
@@ -1888,7 +1848,6 @@ impl TerminalState {
             self.dock = dock;
             self.body = None;
             self.drag = None;
-            self.sent_size.clear();
         }
     }
 
@@ -2091,9 +2050,7 @@ impl TerminalState {
             }
             let Some(new) = self.roster.stop(id) else { continue };
             self.attention.remove(&id);
-            self.sent_visible.remove(&id);
-            self.sent_size.remove(&id);
-            if self.renaming.as_ref().is_some_and(|(r, _)| *r == id) {
+                    if self.renaming.as_ref().is_some_and(|(r, _)| *r == id) {
                 self.renaming = None;
             }
             self.panel.replace_id(id, new);
@@ -2121,8 +2078,6 @@ impl TerminalState {
     fn close(&mut self, id: TerminalId) {
         self.roster.remove(id);
         self.attention.remove(&id);
-        self.sent_visible.remove(&id);
-        self.sent_size.remove(&id);
         if self.renaming.as_ref().is_some_and(|(r, _)| *r == id) {
             self.renaming = None;
         }
@@ -2827,20 +2782,13 @@ impl TerminalState {
         let Some(slot) = self.shown.iter().position(|p| *p == Some(id)) else {
             return;
         };
-        // A Host Terminal with a snapshot draws from its mirror (JRST-820).
-        if !self.mirrors.is_empty() {
-            let mirrored = self.roster.key_of(id).and_then(|key| self.mirrors.frame(&key));
-            if let Some(frame) = mirrored {
-                // JRST-825: held by another device, the mirror is at that
-                // device's size: draw it letterboxed.
-                let held = self.held_badge(id).is_some();
-                self.panes[slot].set_letterbox(held);
-                self.panes[slot].show(frame);
-                return;
-            }
-        }
-        if let Some(frame) = self.terminals.frame(id) {
-            self.panes[slot].set_letterbox(false);
+        // Panes draw only from the Host mirrors (JRST-820).
+        let mirrored = self.roster.key_of(id).and_then(|key| self.mirrors.frame(&key));
+        if let Some(frame) = mirrored {
+            // JRST-825: held by another device, the mirror is at that
+            // device's size: draw it letterboxed.
+            let held = self.held_badge(id).is_some();
+            self.panes[slot].set_letterbox(held);
             self.panes[slot].show(frame);
         }
     }
@@ -2933,21 +2881,15 @@ impl TerminalState {
         want
     }
 
-    /// The Host's key for `id` when its input goes to the Host (JRST-823): it
-    /// is a Host Terminal with no shell here, or its mirror is drawn. `None`
-    /// for a local Terminal, with no allocation on that path.
+    /// The Host's key for `id`: every Terminal is a Host Terminal. `None`
+    /// only for an id with no record.
     fn host_key(&self, id: TerminalId) -> Option<String> {
-        if self.hosted.is_empty() && self.mirrors.is_empty() {
-            return None;
-        }
-        let key = self.roster.key_of(id)?;
-        (self.hosted.contains(&key) || self.mirrors.is_drawn(&key)).then_some(key)
+        self.roster.key_of(id)
     }
 
     fn paste_into(&mut self, id: TerminalId, text: String) {
-        match self.host_key(id) {
-            Some(terminal_id) => self.host_input.push(Call::Paste { terminal_id, text }),
-            None => self.terminals.paste(id, text),
+        if let Some(terminal_id) = self.host_key(id) {
+            self.host_input.push(Call::Paste { terminal_id, text });
         }
     }
 
@@ -3276,6 +3218,20 @@ mod tests {
         let calls: Vec<Call> = t.host_input().collect();
         assert_eq!(calls, vec![Call::Paste { terminal_id: "h1".into(), text: "hello".into() }]);
         assert_eq!(t.host_input().count(), 0);
+    }
+
+    #[test]
+    fn input_for_any_terminal_goes_to_the_host_even_before_it_is_adopted() {
+        use jait_proto::control::Call;
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a")]);
+        let id = t.id_of_key("k1").unwrap();
+        t.focus_slot(0);
+        t.shown[0] = Some(id);
+        assert_eq!(t.focused_terminal(), Some(id));
+        let _ = t.update(TerminalMessage::Pasted(Some("hi".into())), Some(&a()));
+        let calls: Vec<Call> = t.host_input().collect();
+        assert_eq!(calls, vec![Call::Paste { terminal_id: "k1".into(), text: "hi".into() }]);
     }
 
     #[test]
