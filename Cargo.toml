@@ -1,3 +1,11 @@
+# The repo root is both the desktop app package and the workspace root. Later
+# crates (Terminal Host protocol/core, jait-host) go under crates/ and are added
+# to `members`. Dependency pins stay in the app package until a second crate
+# needs to share them. Shared build output stays in the root target/.
+[workspace]
+members = ["."]
+resolver = "2"
+
 [package]
 name = "mtasks-rusty"
 version = "0.24.0"
