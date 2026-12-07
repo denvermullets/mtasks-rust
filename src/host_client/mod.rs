@@ -15,9 +15,11 @@
 //! the task (Host-down); Retry bumps `HostState::attempt`, the subscription's
 //! identity, so iced starts a fresh task. No timers, no polling.
 
+pub mod attach;
 mod connection;
 pub mod import;
 mod link;
+pub mod resume;
 pub mod roster;
 pub mod login_item;
 mod spawn;

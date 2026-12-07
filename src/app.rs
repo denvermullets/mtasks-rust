@@ -1444,6 +1444,8 @@ pub struct App {
     host_import_confirmed: bool,
     /// JRST-828: what the Host was last told about the open Tabs.
     host_tabs: crate::host_client::tabs::TabSync,
+    /// JRST-821: in-flight Resume calls, by request id -> Host Terminal id.
+    host_resumes: std::collections::HashMap<u64, String>,
     /// JRST-826: what each tracked New/Close call was for.
     host_calls: std::collections::HashMap<jait_proto::control::RequestId, host_terminals::HostCall>,
     /// JRST-826: every Terminal key the Host roster has shown this run.
@@ -4651,6 +4653,7 @@ impl App {
             claude_watcher: None,
             host: crate::host_client::HostState::new(host_wanted),
             host_tabs: Default::default(),
+            host_resumes: Default::default(),
             host_calls: Default::default(),
             host_seen: Default::default(),
             background_ask_pending: None,
@@ -5388,18 +5391,53 @@ impl App {
         }
     }
 
-    /// Attach the shown Panes' Host Terminals that have no mirror yet
-    /// (JRST-820). The snapshot and stream come back as binary frames; the
-    /// response itself carries nothing the app needs.
-    fn host_attach_step(&mut self) {
+    /// Stream only the shown Panes' Host Terminals (the active Tab's, ADR
+    /// 0011): `Attach` new ones, `Resume` ones seen before from their mirror's
+    /// last seq, `Detach` the hidden. The stream comes back as binary frames
+    /// (possibly before the response); a Resume answered NotFound falls back
+    /// to `Attach`. `answers` are the tracked responses just taken.
+    fn host_attach_step(&mut self, answers: &[crate::host_client::Answer]) {
+        use crate::host_client::attach::Op;
+        use jait_proto::control::{Call, ErrorCode, Outcome};
         if !self.host.is_up() {
             return;
         }
+        for a in answers.iter().filter(|a| a.pending == crate::host_client::Pending::Resume) {
+            let Some(id) = self.host_resumes.remove(&a.response.id) else { continue };
+            if matches!(&a.response.outcome, Outcome::Err(e) if e.code == ErrorCode::NotFound)
+                && self.terminals.host_restart(&id)
+            {
+                if let Some(h) = self.host.handle() {
+                    h.call(Call::Attach { terminal_id: id });
+                }
+            }
+        }
+        // The stored roster may be stale until this connection's full one lands.
+        if !self.host.roster_synced() {
+            return;
+        }
         let roster = self.host.roster();
-        let ids = self.terminals.host_to_attach(|key| roster.get(key).is_some());
-        if let Some(handle) = self.host.handle() {
-            for terminal_id in ids {
-                handle.call(jait_proto::control::Call::Attach { terminal_id });
+        let open = |key: &str| roster.get(key).map(|e| e.state != jait_proto::control::TerminalState::Stopped);
+        self.terminals.host_settle(|key| open(key).unwrap_or(false));
+        let ops = self.terminals.host_attach_plan(open);
+        for op in ops {
+            match op {
+                Op::Attach(terminal_id) => {
+                    if let Some(h) = self.host.handle() {
+                        h.call(Call::Attach { terminal_id });
+                    }
+                }
+                Op::Detach(terminal_id) => {
+                    if let Some(h) = self.host.handle() {
+                        h.call(Call::Detach { terminal_id });
+                    }
+                }
+                Op::Resume { id, last_seq } => {
+                    let call = Call::Resume { terminal_id: id.clone(), last_seq };
+                    if let Some(req) = self.host.call_tracked(call, crate::host_client::Pending::Resume) {
+                        self.host_resumes.insert(req, id);
+                    }
+                }
             }
         }
     }
@@ -6321,7 +6359,7 @@ impl App {
                 );
                 let task = self.terminals.update(m, scope.as_ref());
                 if can_change_claude {
-                    self.host_attach_step();
+                    self.host_attach_step(&[]);
                 }
                 let archived = if can_change_claude { self.claude_sync() } else { Task::none() };
                 // A finished move of the panel stores its Dock, and only that.
@@ -8926,10 +8964,12 @@ impl App {
                     self.terminals.host_binary(messages);
                     return Task::none();
                 }
-                let reconnect = matches!(
-                    event,
-                    HostEvent::Connected(_) | HostEvent::Failed(_) | HostEvent::Disconnected
-                );
+                let connected = matches!(event, HostEvent::Connected(_));
+                let lost = matches!(event, HostEvent::Failed(_) | HostEvent::Disconnected);
+                let reconnect = connected || lost;
+                if connected {
+                    self.host_resumes.clear();
+                }
                 let changed = self.host.on_event(event);
                 if changed || reconnect {
                     // Only a roster/link change recomputes the list's Host facts.
@@ -8937,8 +8977,11 @@ impl App {
                         .then(|| crate::terminal_list::host_facts(self.host.roster().entries()));
                     self.terminals.set_host_facts(facts);
                 }
-                if reconnect {
-                    self.terminals.host_reset();
+                if lost {
+                    self.host_resumes.clear();
+                    self.terminals.host_link_lost();
+                } else if connected {
+                    self.terminals.host_link_up();
                 }
                 if self.host.is_enabled() && self.host.roster().is_loaded() {
                     self.terminals.release_held_panel();
@@ -8946,7 +8989,7 @@ impl App {
                 let answers = self.host.take_answers();
                 self.host_import_step(&answers);
                 self.host_terminals_step(&answers);
-                self.host_attach_step();
+                self.host_attach_step(&answers);
             }
             Message::HostRetry => {
                 self.host.retry();

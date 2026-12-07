@@ -11,12 +11,14 @@
 //! The mirror never answers the program: the reply closure is a no-op (input
 //! goes to the Host, JRST-823).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use jait_proto::envelope::{Assembler, Body, Frame as Envelope, Progress, Size};
 use jait_term::engine::emulator::{Emulator, SCROLLBACK_ROWS};
 use jait_term::{Frame, TermTheme};
+
+use crate::host_client::attach::{plan, Have, Op, Want};
 
 /// What one envelope frame asks of the Emulator.
 #[derive(Debug, PartialEq, Eq)]
@@ -31,8 +33,6 @@ pub enum Step {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Broken {
-    /// A seq was skipped: the picture can no longer be trusted. Re-attach.
-    Gap { expected: u64, got: u64 },
     /// A snapshot part did not fit the one being assembled.
     Snapshot,
 }
@@ -68,7 +68,12 @@ impl Follower {
                     return Ok(Step::Skip);
                 }
                 if frame.seq > next {
-                    return Err(Broken::Gap { expected: next, got: frame.seq });
+                    // A seq was skipped (the Host dropped frames this client
+                    // could not keep up with, JRST-803). Its catch-up snapshot
+                    // follows: ignore the stream until it lands.
+                    self.next = None;
+                    self.asm = Assembler::new();
+                    return Ok(Step::Skip);
                 }
                 self.next = Some(next + 1);
                 Ok(match &frame.body {
@@ -94,11 +99,17 @@ struct Mirror {
     dirty: bool,
     frame: Option<Arc<Frame>>,
     broken: bool,
+    /// The Host is sending this stream to us. A detached mirror keeps its
+    /// picture and `last_seq` for a later resume (JRST-821).
+    attached: bool,
+    /// Attached by `Hello.resume`; settled once the full roster says whether
+    /// the Host could resume it.
+    via_hello: bool,
 }
 
 impl Mirror {
     fn new() -> Mirror {
-        Mirror { follower: Follower::default(), emu: None, dirty: false, frame: None, broken: false }
+        Mirror { follower: Follower::default(), emu: None, dirty: false, frame: None, broken: false, attached: true, via_hello: false }
     }
 
     /// Fold in one envelope frame. True when the picture changed.
@@ -159,29 +170,105 @@ pub struct Mirrors {
 // The reads below are the API later Host tickets (821-826, 832, 845) build on.
 #[allow(dead_code)]
 impl Mirrors {
-    /// Which of `wanted` need an `Attach` call now: no mirror yet, or a broken
-    /// one (dropped and started over). Each returned id gets a fresh mirror,
-    /// so it is returned once until it breaks again.
-    pub fn to_attach(&mut self, wanted: &[String]) -> Vec<String> {
-        let mut out = Vec::new();
-        for id in wanted {
-            let stale = self.by_id.get(id).is_none_or(|m| m.broken);
-            if stale {
-                self.by_id.insert(id.clone(), Mirror::new());
-                out.push(id.clone());
+    /// The calls that make the attachments exactly `wanted` (id, whether the
+    /// Host runs it), applied to the mirrors as they are returned: `Attach`
+    /// gets a fresh mirror, `Resume` keeps its picture, `Detach` keeps the
+    /// mirror but ignores the stream. Returns nothing once settled.
+    pub fn plan(&mut self, wanted: &[(String, bool)]) -> Vec<Op> {
+        let want: Vec<Want> = wanted
+            .iter()
+            .map(|(id, open)| Want {
+                id,
+                open: *open,
+                have: self.by_id.get(id).map(|m| Have {
+                    attached: m.attached,
+                    broken: m.broken,
+                    last_seq: m.follower.last_seq(),
+                }),
+            })
+            .collect();
+        let attached: Vec<&str> = self.by_id.iter().filter(|(_, m)| m.attached).map(|(k, _)| k.as_str()).collect();
+        let ops = plan(&want, &attached);
+        for op in &ops {
+            match op {
+                Op::Attach(id) => {
+                    self.by_id.insert(id.clone(), Mirror::new());
+                }
+                Op::Resume { id, .. } => {
+                    if let Some(m) = self.by_id.get_mut(id) {
+                        m.attached = true;
+                    }
+                }
+                Op::Detach(id) => {
+                    if let Some(m) = self.by_id.get_mut(id) {
+                        m.attached = false;
+                    }
+                }
             }
         }
-        out
+        ops
     }
 
-    /// Forget one mirror (JRST-821: the Terminal left the visible Panes).
-    pub fn forget(&mut self, id: &str) {
-        self.by_id.remove(id);
+    /// A Resume came back NotFound (not Open): start over with a snapshot.
+    /// True when the id has a mirror to replace.
+    pub fn restart(&mut self, id: &str) -> bool {
+        if !self.by_id.contains_key(id) {
+            return false;
+        }
+        self.by_id.insert(id.to_string(), Mirror::new());
+        true
     }
 
-    /// Forget every mirror (the connection is gone; attach again on reconnect).
-    pub fn reset(&mut self) {
-        self.by_id.clear();
+    /// The connection dropped: every mirror is detached and keeps its
+    /// picture. Returns the resume points of `wanted` ones for the next hello.
+    pub fn link_lost(&mut self, wanted: &[String]) -> BTreeMap<String, u64> {
+        let mut points = BTreeMap::new();
+        for (id, m) in &mut self.by_id {
+            m.attached = false;
+            m.via_hello = false;
+            if let Some(seq) = m.follower.last_seq() {
+                if !m.broken && wanted.contains(id) {
+                    points.insert(id.clone(), seq);
+                }
+            }
+        }
+        points
+    }
+
+    /// The hello that carried `points` was accepted: those mirrors are
+    /// attached again (until the roster shows the Host skipped one).
+    pub fn link_up(&mut self, points: &BTreeMap<String, u64>) {
+        for (id, seq) in points {
+            if let Some(m) = self.by_id.get_mut(id) {
+                if m.follower.last_seq() == Some(*seq) && !m.broken {
+                    m.attached = true;
+                    m.via_hello = true;
+                }
+            }
+        }
+    }
+
+    /// With the full roster in: a hello-resumed mirror whose Terminal is not
+    /// Open was skipped by the Host, so it is detached and plans again.
+    pub fn settle_hello(&mut self, is_open: impl Fn(&str) -> bool) {
+        for (id, m) in &mut self.by_id {
+            if m.via_hello {
+                m.via_hello = false;
+                if !is_open(id) {
+                    m.attached = false;
+                }
+            }
+        }
+    }
+
+    /// Drop mirrors of Terminals the Host no longer lists.
+    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.by_id.retain(|id, _| keep(id));
+    }
+
+    /// Whether any mirror still awaits `settle_hello`.
+    pub fn has_hello_pending(&self) -> bool {
+        self.by_id.values().any(|m| m.via_hello)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -194,7 +281,7 @@ impl Mirrors {
         let mut changed = false;
         for bytes in messages {
             let Ok(frame) = Envelope::decode(bytes) else { continue };
-            if let Some(m) = self.by_id.get_mut(&frame.terminal_id) {
+            if let Some(m) = self.by_id.get_mut(&frame.terminal_id).filter(|m| m.attached) {
                 changed |= m.push(&frame, theme);
             }
         }
@@ -251,6 +338,10 @@ mod tests {
         crate::terminal::active_term_theme()
     }
 
+    fn want() -> Vec<(String, bool)> {
+        vec![(ID.to_string(), true)]
+    }
+
     fn host() -> Emulator {
         Emulator::new(40, 5, SCROLLBACK_ROWS, &theme(), |_| {}, |_| {})
     }
@@ -277,8 +368,8 @@ mod tests {
         let mut h = host();
         h.feed(b"hello\r\n");
         let mut m = Mirrors::default();
-        assert_eq!(m.to_attach(&[ID.to_string()]), vec![ID.to_string()]);
-        assert!(m.to_attach(&[ID.to_string()]).is_empty(), "attached once");
+        assert_eq!(m.plan(&want()), vec![Op::Attach(ID.to_string())]);
+        assert!(m.plan(&want()).is_empty(), "attached once");
         assert!(m.on_binary(&snapshot_msgs(&mut h, 3), &theme()));
         assert!(m.is_drawn(ID));
         assert!(text(&m.frame(ID).unwrap()).contains("hello"));
@@ -291,7 +382,7 @@ mod tests {
     fn stale_and_duplicate_frames_change_nothing() {
         let mut h = host();
         let mut m = Mirrors::default();
-        m.to_attach(&[ID.to_string()]);
+        m.plan(&want());
         m.on_binary(&snapshot_msgs(&mut h, 10), &theme());
         let old = encode(split_output(ID, 10, b"old").unwrap());
         assert!(!m.on_binary(&old, &theme()), "seq <= snapshot seq is stale");
@@ -305,27 +396,65 @@ mod tests {
     #[test]
     fn output_before_the_snapshot_is_ignored() {
         let mut m = Mirrors::default();
-        m.to_attach(&[ID.to_string()]);
+        m.plan(&want());
         assert!(!m.on_binary(&encode(split_output(ID, 1, b"x").unwrap()), &theme()));
         assert!(!m.is_drawn(ID));
     }
 
     #[test]
-    fn a_gap_breaks_the_mirror_and_it_is_attached_again() {
+    fn a_gap_waits_for_the_catch_up_snapshot() {
         let mut h = host();
+        h.feed(b"one\r\n");
         let mut m = Mirrors::default();
-        m.to_attach(&[ID.to_string()]);
+        m.plan(&want());
         m.on_binary(&snapshot_msgs(&mut h, 1), &theme());
         assert!(!m.on_binary(&encode(split_output(ID, 5, b"x").unwrap()), &theme()));
-        assert_eq!(m.to_attach(&[ID.to_string()]), vec![ID.to_string()]);
-        assert!(!m.is_drawn(ID), "fresh mirror waits for its snapshot");
+        assert!(m.plan(&want()).is_empty(), "no re-attach on a gap");
+        assert!(m.is_drawn(ID), "the old picture stays while waiting");
+        assert_eq!(m.last_seq(ID), None);
+        assert!(!m.on_binary(&encode(split_output(ID, 6, b"y").unwrap()), &theme()), "stream ignored until the snapshot");
+        h.feed(b"two\r\n");
+        assert!(m.on_binary(&snapshot_msgs(&mut h, 9), &theme()));
+        assert!(text(&m.frame(ID).unwrap()).contains("two"));
+        assert!(m.on_binary(&encode(split_output(ID, 10, b"z").unwrap()), &theme()));
+        assert_eq!(m.last_seq(ID), Some(10));
+    }
+
+    #[test]
+    fn detached_mirrors_ignore_the_stream_and_resume_from_their_seq() {
+        let mut h = host();
+        let mut m = Mirrors::default();
+        m.plan(&want());
+        m.on_binary(&snapshot_msgs(&mut h, 3), &theme());
+        assert_eq!(m.plan(&[]), vec![Op::Detach(ID.to_string())]);
+        assert!(m.plan(&[]).is_empty());
+        let straggler = encode(split_output(ID, 4, b"late").unwrap());
+        assert!(!m.on_binary(&straggler, &theme()));
+        assert_eq!(m.plan(&want()), vec![Op::Resume { id: ID.to_string(), last_seq: 3 }]);
+        assert!(m.on_binary(&straggler, &theme()), "replay starts at last_seq + 1");
+        assert!(text(&m.frame(ID).unwrap()).contains("late"));
+    }
+
+    #[test]
+    fn a_dropped_link_keeps_the_pictures_and_hands_out_resume_points() {
+        let mut h = host();
+        let mut m = Mirrors::default();
+        m.plan(&want());
+        m.on_binary(&snapshot_msgs(&mut h, 3), &theme());
+        let points = m.link_lost(&[ID.to_string()]);
+        assert_eq!(points.get(ID), Some(&3));
+        assert!(m.is_drawn(ID));
+        m.link_up(&points);
+        assert!(m.plan(&want()).is_empty(), "the hello resumed it");
+        m.settle_hello(|_| false);
+        assert_eq!(m.plan(&[(ID.to_string(), false)]), vec![Op::Attach(ID.to_string())], "Stopped: the Host skipped it");
     }
 
     #[test]
     fn a_resize_in_the_stream_reflows_the_mirror() {
         let mut h = host();
         let mut m = Mirrors::default();
-        m.to_attach(&[ID.to_string()]);
+        m.plan(&want());
         m.on_binary(&snapshot_msgs(&mut h, 1), &theme());
         let size = Size { cols: 60, rows: 8, cell_w: 8, cell_h: 16 };
         let msg = Envelope::new(ID, 2, Body::Resize(size)).encode().unwrap();
@@ -337,7 +466,7 @@ mod tests {
     #[test]
     fn frames_for_other_terminals_and_junk_are_ignored() {
         let mut m = Mirrors::default();
-        m.to_attach(&[ID.to_string()]);
+        m.plan(&want());
         let other = encode(split_output("someone-else", 1, b"x").unwrap());
         assert!(!m.on_binary(&other, &theme()));
         assert!(!m.on_binary(&[vec![0xff, 0, 1]], &theme()));
@@ -347,7 +476,7 @@ mod tests {
     fn a_flood_of_output_matches_the_host() {
         let mut h = host();
         let mut m = Mirrors::default();
-        m.to_attach(&[ID.to_string()]);
+        m.plan(&want());
         m.on_binary(&snapshot_msgs(&mut h, 1), &theme());
         let flood: Vec<u8> = (1..=20_000).flat_map(|i| format!("{i}\r\n").into_bytes()).collect();
         let msgs = encode(split_output(ID, 2, &flood).unwrap());

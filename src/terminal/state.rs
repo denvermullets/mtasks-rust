@@ -2716,17 +2716,54 @@ impl TerminalState {
         true
     }
 
-    /// The shown Panes' Terminals that `in_host` knows and that still need an
-    /// `Attach` (JRST-821 narrows this to the active Tab's Panes).
-    pub fn host_to_attach(&mut self, in_host: impl Fn(&str) -> bool) -> Vec<String> {
-        let wanted: Vec<String> = self
+    /// The calls that attach only the shown Panes' Host Terminals (the active
+    /// Tab's, ADR 0011) and detach the rest. `state_of` gives `Some(open)` for
+    /// a key the Host lists, `None` otherwise. Mirrors of Terminals the Host
+    /// dropped are forgotten.
+    pub fn host_attach_plan(&mut self, state_of: impl Fn(&str) -> Option<bool>) -> Vec<crate::host_client::attach::Op> {
+        if self.mirrors.is_empty() && self.shown.iter().all(Option::is_none) {
+            return Vec::new();
+        }
+        self.mirrors.retain(|key| state_of(key).is_some());
+        let wanted: Vec<(String, bool)> = self
             .shown
             .iter()
             .flatten()
             .filter_map(|id| self.roster.key_of(*id))
-            .filter(|key| in_host(key))
+            .filter_map(|key| state_of(&key).map(|open| (key, open)))
             .collect();
-        self.mirrors.to_attach(&wanted)
+        self.mirrors.plan(&wanted)
+    }
+
+    /// A Resume answered NotFound: the mirror starts over (the caller attaches).
+    pub fn host_restart(&mut self, key: &str) -> bool {
+        self.mirrors.restart(key)
+    }
+
+    /// With the full roster in: hello-resumed mirrors the Host skipped plan again.
+    pub fn host_settle(&mut self, is_open: impl Fn(&str) -> bool) {
+        if self.mirrors.has_hello_pending() {
+            self.mirrors.settle_hello(is_open);
+        }
+    }
+
+    /// The connection ended. Mirrors keep their pictures; the shown ones'
+    /// resume points go into the next hello (`host_client::resume`).
+    pub fn host_link_lost(&mut self) {
+        if self.mirrors.is_empty() {
+            return;
+        }
+        let wanted: Vec<String> = self.shown.iter().flatten().filter_map(|id| self.roster.key_of(*id)).collect();
+        crate::host_client::resume::publish(self.mirrors.link_lost(&wanted));
+    }
+
+    /// A connection was accepted: mirrors named in its hello are attached.
+    pub fn host_link_up(&mut self) {
+        let points = crate::host_client::resume::current();
+        if !points.is_empty() {
+            self.mirrors.link_up(&points);
+            crate::host_client::resume::publish(Default::default());
+        }
     }
 
     /// The Host's key for `id` when its input goes to the Host (JRST-823): it
@@ -2762,14 +2799,6 @@ impl TerminalState {
     /// sends each as an untracked call.
     pub fn host_input(&mut self) -> std::vec::Drain<'_, Call> {
         self.host_input.drain(..)
-    }
-
-    /// The connection ended: drop every mirror (the local Terminals draw again).
-    pub fn host_reset(&mut self) {
-        if !self.mirrors.is_empty() {
-            self.mirrors.reset();
-            self.refresh_frame();
-        }
     }
 }
 
