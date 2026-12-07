@@ -2357,6 +2357,14 @@ impl TerminalState {
         }
     }
 
+    /// The Host sent a `notify` for its Terminal `key`: queue the banner it
+    /// decided. A key with no local record is dropped (click can't reveal it).
+    pub fn host_notify(&mut self, key: &str, title: String, body: String) -> bool {
+        let Some(id) = self.id_of_key(key) else { return false };
+        self.alerts.push(TerminalAlert { id, title, body });
+        true
+    }
+
     /// Banners queued since the last call, oldest first.
     pub fn take_alerts(&mut self) -> Vec<TerminalAlert> {
         std::mem::take(&mut self.alerts)
@@ -3572,6 +3580,20 @@ mod tests {
         let _ = t.update(TerminalMessage::GripLeft, None);
         let _ = t.update(TerminalMessage::GripCancel, None);
         assert_eq!((t.dock(), t.grip_held(), t.take_dock_to_save()), (Dock::Bottom, false, None));
+    }
+
+    #[test]
+    fn a_host_notify_queues_one_banner_for_the_matching_terminal() {
+        let mut t = TerminalState::new();
+        let id = TerminalId(1);
+        t.roster.add(id, &a(), None);
+        let key = t.key_of(id).expect("record key");
+        assert!(t.host_notify(&key, "T".into(), "done".into()));
+        assert!(!t.host_notify("nope", "T".into(), "x".into()));
+        let alerts = t.take_alerts();
+        assert_eq!(alerts, vec![TerminalAlert { id, title: "T".into(), body: "done".into() }]);
+        // The app never decides for a Host Terminal: no local badge appears.
+        assert!(t.tab_need(Scope::tab_n(1)).is_none());
     }
 
     #[test]
