@@ -584,12 +584,16 @@ pub enum PaneNotice {
     Exited,
     /// The Terminal's owner thread panicked: Close only.
     Dead,
+    /// The Host crashed while it ran (JRST-845): Restart or Close.
+    HostCrashed,
 }
 
 /// The notice for the Terminal a pane shows, from its latest frame.
-pub fn pane_notice(exited: bool, dead: bool) -> Option<PaneNotice> {
+pub fn pane_notice(exited: bool, dead: bool, crashed: bool) -> Option<PaneNotice> {
     if dead {
         Some(PaneNotice::Dead)
+    } else if crashed {
+        Some(PaneNotice::HostCrashed)
     } else {
         exited.then_some(PaneNotice::Exited)
     }
@@ -1401,13 +1405,13 @@ mod tests {
 
     #[test]
     fn an_exited_shell_gets_a_notice_and_a_live_one_none() {
-        assert_eq!(pane_notice(true, false), Some(PaneNotice::Exited));
-        assert_eq!(pane_notice(false, false), None);
+        assert_eq!(pane_notice(true, false, false), Some(PaneNotice::Exited));
+        assert_eq!(pane_notice(false, false, false), None);
     }
 
     #[test]
     fn a_dead_terminal_says_so_even_though_it_also_counts_as_exited() {
-        assert_eq!(pane_notice(true, true), Some(PaneNotice::Dead));
+        assert_eq!(pane_notice(true, true, false), Some(PaneNotice::Dead));
     }
 
     #[test]
