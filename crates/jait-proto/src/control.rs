@@ -102,6 +102,14 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project_id: Option<String>,
     },
+    /// Close a Terminal: end its shell, remove the record. A Busy Terminal
+    /// needs `confirm`; without it the Host answers `NeedsConfirm` and changes
+    /// nothing.
+    Close {
+        terminal_id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        confirm: bool,
+    },
     /// A call from a newer client. Never sent; decodes to "ignore".
     #[serde(other)]
     Unknown,
@@ -141,6 +149,10 @@ pub struct ImportResult {
 pub struct CreateResult {
     pub terminal_id: String,
 }
+
+/// Result of [`Call::Close`] (and rename): nothing beyond success.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Done {}
 
 /// Result of [`Call::BeginPairing`]: what the QR code holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -438,6 +450,22 @@ mod tests {
         assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(5, call)));
         let r = CreateResult { terminal_id: "x".into() };
         assert_eq!(Response::ok(5, &r).result_as::<CreateResult>(), Some(r));
+    }
+
+    #[test]
+    fn close_roundtrips() {
+        let close = Call::Close { terminal_id: "x".into(), confirm: true };
+        let text = Request::new(6, close.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "close");
+        assert_eq!(v["confirm"], true);
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, close)));
+        // confirm defaults to false and is omitted when false.
+        let plain = Call::Close { terminal_id: "x".into(), confirm: false };
+        let text = Request::new(7, plain.clone()).encode();
+        assert!(!text.contains("confirm"));
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(7, plain)));
+        assert_eq!(Response::ok(7, &Done {}).result_as::<Done>(), Some(Done {}));
     }
 
     #[test]
