@@ -37,6 +37,7 @@ mod restart_to_update;
 mod stop;
 mod stop_all;
 mod tailnet;
+mod unpair;
 
 use crate::host::Ctx;
 use crate::session::Session;
@@ -89,6 +90,7 @@ pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
         }
         Call::BeginPairing => begin_pairing::handle(ctx, session, req.id).await,
         Call::EndPairing => end_pairing::handle(ctx, session, req.id).await,
+        Call::Unpair {} => unpair::handle(ctx, session, req.id).await,
         Call::ListDevices => list_devices::handle(ctx, req.id).await,
         Call::Create { tab_id, name, cwd, team_id, project_id } => {
             create::handle(ctx, session, req.id, create::Fields { tab_id, name, cwd, team_id, project_id }).await

@@ -125,6 +125,10 @@ pub enum Call {
     EndPairing,
     /// List the Paired devices (local socket only). The Host replies with [`DevicesResult`].
     ListDevices,
+    /// A Paired device unpairs itself (JRST-858): its own row is removed and
+    /// its connection closed right after the `Done {}` answer. From a client
+    /// that is not a Paired device this is `Invalid`.
+    Unpair {},
     /// Ask whether the Host is reachable from the tailnet (local socket only).
     /// Replies with [`TailnetResult`]; when it is unavailable this also asks
     /// the Host to try again (Tailscale may have started since).
@@ -813,6 +817,14 @@ mod tests {
             ServerMessage::decode(&text).unwrap(),
             Decoded::Message(ServerMessage::Event(e))
         );
+    }
+
+    #[test]
+    fn unpair_roundtrips() {
+        let text = Request::new(5, Call::Unpair {}).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "unpair");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(5, Call::Unpair {})));
     }
 
     #[test]

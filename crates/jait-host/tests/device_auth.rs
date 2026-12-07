@@ -9,8 +9,11 @@ use futures_util::{SinkExt, StreamExt};
 use jait_host::admission::WhoIs;
 use jait_host::store::devices::{self, PairedDevice};
 use jait_host::tailnet::{TailStatus, Tailscale, WhoIsError};
-use jait_host::testing::TestHost;
-use jait_proto::control::{ClientKind, TailnetState};
+use jait_host::testing::{TestClient, TestHost};
+use jait_proto::control::{
+    Call, ClientKind, Decoded, Event, Outcome, Request, Response, ServerMessage,
+    TailnetState,
+};
 use jait_proto::hello::{Hello, HelloAnswer};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -21,11 +24,13 @@ const MAC: &str = "me@example.com";
 #[derive(Default)]
 struct Fake {
     nodes: Mutex<HashMap<IpAddr, WhoIs>>,
+    /// The Mac's login; `None` means `MAC`. Tests change it to stub a login change.
+    login: Mutex<Option<String>>,
 }
 
 impl Tailscale for Fake {
     fn status(&self) -> Option<TailStatus> {
-        Some(TailStatus { address: "mac.tail1.ts.net".into(), login: Some(MAC.into()) })
+        Some(TailStatus { address: "mac.tail1.ts.net".into(), login: Some(self.login.lock().unwrap().clone().unwrap_or(MAC.into())) })
     }
     fn whois(&self, ip: IpAddr) -> Result<WhoIs, WhoIsError> {
         self.nodes.lock().unwrap().get(&ip).cloned().ok_or(WhoIsError::NotFound)
@@ -56,12 +61,17 @@ fn paired(id: &str, stable: &str, secret: &str, login: &str) -> PairedDevice {
 }
 
 async fn start() -> (TestHost, u16) {
+    let (host, port, _) = start_fake().await;
+    (host, port)
+}
+
+async fn start_fake() -> (TestHost, u16, Arc<Fake>) {
     let f = Arc::new(Fake::default());
     node(&f, "100.64.0.7", "nPHONE", MAC, false);
     node(&f, "100.64.0.8", "nOTHER", MAC, false);
     node(&f, "100.64.0.9", "nTAGGED", MAC, true);
     node(&f, "100.64.0.10", "nPHONE", "you@example.com", false);
-    let host = TestHost::start_with(Some(f));
+    let host = TestHost::start_with(Some(f.clone()));
     {
         let db = host.host().ctx().db.lock().unwrap();
         devices::pair(&db, &paired("d1", "nPHONE", "s3cret", MAC)).unwrap();
@@ -72,7 +82,7 @@ async fn start() -> (TestHost, u16) {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
-    (host, port)
+    (host, port, f)
 }
 
 /// Connect from `ip` with `secret`; the answer and the next frame after it.
@@ -136,3 +146,76 @@ async fn a_tailnet_peer_cannot_claim_to_be_the_desktop() {
     refused(&a);
     host.shutdown().await;
 }
+
+type Ws = tokio_tungstenite::WebSocketStream<TcpStream>;
+
+/// An admitted device connection: past the answer and the roster.
+async fn dial(port: u16, ip: &str, secret: &str) -> Ws {
+    let stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut req = format!("ws://127.0.0.1:{port}/").into_client_request().unwrap();
+    req.headers_mut().insert("x-forwarded-for", ip.parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::client_async(req, stream).await.unwrap();
+    let mut hello = Hello::new(ClientKind::Device);
+    hello.device_secret = Some(secret.to_string());
+    ws.send(Message::text(serde_json::to_string(&hello).unwrap())).await.unwrap();
+    let next = ws.next().await.unwrap().unwrap();
+    let Message::Text(t) = next else { panic!("text") };
+    assert!(matches!(serde_json::from_str(t.as_str()).unwrap(), HelloAnswer::Accepted { .. }), "{t}");
+    ws
+}
+
+/// Send a call and read until its response (events and frames skipped).
+async fn call(ws: &mut Ws, id: u64, call: Call) -> Response {
+    ws.send(Message::text(Request::new(id, call).encode())).await.unwrap();
+    loop {
+        let m = tokio::time::timeout(Duration::from_secs(5), ws.next()).await.expect("response").unwrap().unwrap();
+        if let Message::Text(t) = m {
+            if let Ok(Decoded::Message(ServerMessage::Response(r))) = ServerMessage::decode(t.as_str()) {
+                if r.id == id {
+                    return r;
+                }
+            }
+        }
+    }
+}
+
+/// True once the Host has closed this socket.
+async fn closed(ws: &mut Ws) -> bool {
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), ws.next()).await {
+            Err(_) => return false,
+            Ok(None) | Ok(Some(Err(_))) | Ok(Some(Ok(Message::Close(_)))) => return true,
+            Ok(Some(Ok(_))) => {}
+        }
+    }
+}
+
+fn rows(host: &TestHost) -> Vec<String> {
+    devices::list(&host.host().ctx().db.lock().unwrap()).unwrap().into_iter().map(|d| d.id).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_unpairs_only_itself_and_is_closed() {
+    let (host, port) = start().await;
+    {
+        let db = host.host().ctx().db.lock().unwrap();
+        devices::pair(&db, &paired("d2", "nOTHER", "other", MAC)).unwrap();
+    }
+    let mut desktop = TestClient::connect_as(&host, ClientKind::Desktop).await;
+    let _ = desktop.next_event().await;
+    let mut ws = dial(port, "100.64.0.7", "s3cret").await;
+    let r = call(&mut ws, 1, Call::Unpair {}).await;
+    assert!(matches!(r.outcome, Outcome::Ok(_)), "{r:?}");
+    assert!(closed(&mut ws).await, "connection closed");
+    assert_eq!(rows(&host), vec!["d2".to_string()], "only its own row is gone");
+    // The desktop's list is told to refresh.
+    let mut saw = false;
+    while let Some(e) = desktop.event_within(Duration::from_secs(2)).await {
+        saw |= matches!(e, Event::DevicesChanged {});
+    }
+    assert!(saw, "DevicesChanged reached the desktop");
+    // It cannot come back with the old secret.
+    assert!(refused(&connect(port, "100.64.0.7", Some("s3cret"), ClientKind::Device).await.0).contains("not paired"));
+    host.shutdown().await;
+}
+

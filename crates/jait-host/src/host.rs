@@ -45,6 +45,8 @@ pub struct Ctx {
     pub update_waiting: std::sync::atomic::AtomicBool,
     /// Tailnet listener state (JRST-850).
     pub tailnet: crate::tailnet::Tailnet,
+    /// Live device connections, so removing a device can end them (JRST-857).
+    pub device_sessions: crate::device_sessions::DeviceSessions,
 }
 
 impl Ctx {
@@ -57,6 +59,27 @@ impl Ctx {
     /// was removed). Call after the store write.
     pub fn devices_changed(&self) {
         self.broadcast(Event::DevicesChanged {});
+    }
+
+    /// Remove a Paired device and close its live connections (JRST-857).
+    /// False if there was no such device.
+    pub fn remove_device(&self, device_id: &str) -> bool {
+        let removed = {
+            let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+            crate::store::devices::remove(&db, device_id).unwrap_or(false)
+        };
+        if removed {
+            self.close_device_sessions(device_id);
+            self.devices_changed();
+        }
+        removed
+    }
+
+    /// End every live connection of one device and release its input (JRST-857).
+    pub fn close_device_sessions(&self, device_id: &str) {
+        for session_id in self.device_sessions.close_device(device_id) {
+            self.release_input(session_id);
+        }
     }
 
     /// Whether a newer Host is waiting to take over (JRST-842).
@@ -180,6 +203,7 @@ impl Host {
             input: Default::default(),
             update_waiting: Default::default(),
             tailnet: Default::default(),
+            device_sessions: Default::default(),
         });
         crate::live::spawn_reaper(&ctx, exits);
         crate::live::spawn_catch_up(&ctx, catch_ups);
