@@ -1018,6 +1018,7 @@ fn exited_bar<'a>(id: TerminalId, kind: PaneNotice) -> Element<'a, Message> {
     let (message, restart) = match kind {
         PaneNotice::Exited => (crate::host_client::ended::EXITED_MESSAGE, true),
         PaneNotice::HostCrashed => (crate::host_client::ended::MESSAGE, true),
+        PaneNotice::UpdateJait => (crate::host_client::ended::UPDATE_MESSAGE, false),
     };
     let mut actions = row![text(message).size(12).color(t::text_primary())]
         .spacing(10)

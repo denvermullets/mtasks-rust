@@ -1446,7 +1446,8 @@ impl TerminalState {
                     notice: id.and_then(|id| {
                         let exited = self.is_exited(id);
                         let crashed = self.roster.key_of(id).is_some_and(|k| self.host_ended.contains(&k));
-                        panel::pane_notice(exited, crashed).map(|n| (id, n))
+                        let reemit = self.roster.key_of(id).is_some_and(|k| self.mirrors.needs_update(&k));
+                        panel::pane_notice(exited, crashed, reemit).map(|n| (id, n))
                     }),
                     held: id.and_then(|id| self.held_badge(id)).cloned(),
                     git: self.bar_folder(slot).filter(|_| !too_small).map(|folder| {

@@ -28,6 +28,9 @@ pub enum Step {
     Skip,
     /// Replace the Emulator with one built from this whole snapshot.
     Snapshot(Vec<u8>),
+    /// The Host could not send its snapshot format (JRST-814): draw this VT
+    /// re-emit on a blank screen of `size` (the Resize that came with it).
+    Reemit { size: Option<Size>, bytes: Vec<u8> },
     Output(Vec<u8>),
     Resize(Size),
 }
@@ -44,6 +47,8 @@ pub struct Follower {
     asm: Assembler,
     /// The seq the next Output/Resize must carry; `None` before any snapshot.
     next: Option<u64>,
+    /// The Resize the Host sends ahead of a re-emit, at the re-emit's seq.
+    reemit_size: Option<(u64, Size)>,
 }
 
 impl Follower {
@@ -61,10 +66,26 @@ impl Follower {
                     Err(Broken::Snapshot)
                 }
             },
-            // The re-emit fallback (JRST-814) is not negotiated yet.
-            Body::VtReemit { .. } => Ok(Step::Skip),
+            Body::VtReemit { .. } => match self.asm.push(frame) {
+                Ok(Progress::Done(bytes)) => {
+                    self.asm = Assembler::new();
+                    self.next = Some(frame.seq + 1);
+                    let size = self.reemit_size.take().filter(|(seq, _)| *seq == frame.seq).map(|(_, s)| s);
+                    Ok(Step::Reemit { size, bytes })
+                }
+                Ok(_) => Ok(Step::Skip),
+                Err(_) => {
+                    self.asm = Assembler::new();
+                    Err(Broken::Snapshot)
+                }
+            },
             Body::Output(_) | Body::Resize(_) => {
-                let Some(next) = self.next else { return Ok(Step::Skip) };
+                let Some(next) = self.next else {
+                    if let Body::Resize(s) = &frame.body {
+                        self.reemit_size = Some((frame.seq, *s));
+                    }
+                    return Ok(Step::Skip);
+                };
                 if frame.seq < next {
                     return Ok(Step::Skip);
                 }
@@ -106,11 +127,14 @@ struct Mirror {
     /// Attached by `Hello.resume`; settled once the full roster says whether
     /// the Host could resume it.
     via_hello: bool,
+    /// Drawn from a VT re-emit: this client could not read the Host's
+    /// snapshot format and should be updated (JRST-814, story 53).
+    reemit: bool,
 }
 
 impl Mirror {
     fn new() -> Mirror {
-        Mirror { follower: Follower::default(), emu: None, dirty: false, frame: None, broken: false, attached: true, via_hello: false }
+        Mirror { follower: Follower::default(), emu: None, dirty: false, frame: None, broken: false, attached: true, via_hello: false, reemit: false }
     }
 
     /// Fold in one envelope frame. True when the picture changed.
@@ -121,6 +145,7 @@ impl Mirror {
                 match Emulator::from_snapshot(&bytes, SCROLLBACK_ROWS, theme, |_| {}, |_| {}) {
                     Ok(e) => {
                         self.emu = Some(e);
+                        self.reemit = false;
                         self.dirty = true;
                         true
                     }
@@ -129,6 +154,18 @@ impl Mirror {
                         false
                     }
                 }
+            }
+            Ok(Step::Reemit { size, bytes }) => {
+                let (cols, rows) = size.map_or((80, 24), |s| (s.cols, s.rows));
+                let mut e = Emulator::new(cols, rows, SCROLLBACK_ROWS, theme, |_| {}, |_| {});
+                if let Some(s) = size {
+                    e.resize(s.cols, s.rows, f32::from(s.cell_w), f32::from(s.cell_h));
+                }
+                e.feed(&bytes);
+                self.emu = Some(e);
+                self.reemit = true;
+                self.dirty = true;
+                true
             }
             Ok(Step::Output(bytes)) => {
                 let Some(e) = self.emu.as_mut() else { return false };
@@ -304,6 +341,12 @@ impl Mirrors {
         self.by_id.get_mut(id)?.frame()
     }
 
+    /// `id` is drawn from a VT re-emit: this client is too old to read the
+    /// Host's snapshot, so the Pane says "update JAIT" (JRST-814).
+    pub fn needs_update(&self, id: &str) -> bool {
+        self.by_id.get(id).is_some_and(|m| m.reemit)
+    }
+
     /// Whether `id` has a snapshot-built Emulator to draw.
     #[cfg(test)]
     pub fn is_drawn(&self, id: &str) -> bool {
@@ -380,7 +423,7 @@ impl Mirrors {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jait_proto::envelope::{split_output, split_snapshot};
+    use jait_proto::envelope::{split_output, split_reemit, split_snapshot};
 
     const ID: &str = "0b0c2a4e-6f3a-4a52-9d44-2f6f0a1d7c10";
 
@@ -444,6 +487,38 @@ mod tests {
         assert!(m.on_binary(&encode(split_output(ID, 4, b"world").unwrap()), &theme()));
         assert!(text(&m.frame(ID).unwrap()).contains("world"));
         assert_eq!(m.last_seq(ID), Some(4));
+    }
+
+    fn reemit_msgs(e: &mut Emulator, seq: u64) -> Vec<Vec<u8>> {
+        let size = Size { cols: 40, rows: 5, cell_w: 8, cell_h: 16 };
+        let mut frames = vec![Envelope::new(ID, seq, Body::Resize(size))];
+        frames.extend(split_reemit(ID, seq, &jait_term::reemit::encode(e)).unwrap());
+        encode(frames)
+    }
+
+    #[test]
+    fn a_vt_reemit_draws_the_screen_and_asks_for_an_update() {
+        let mut h = host();
+        h.feed(b"hello\r\n");
+        let mut m = Mirrors::default();
+        m.plan(&want());
+        assert!(!m.needs_update(ID));
+        assert!(m.on_binary(&reemit_msgs(&mut h, 7), &theme()));
+        assert!(m.is_drawn(ID));
+        assert!(text(&m.frame(ID).unwrap()).contains("hello"));
+        assert!(m.needs_update(ID));
+        assert_eq!(m.last_seq(ID), Some(7));
+        assert!(m.on_binary(&encode(split_output(ID, 8, b"world").unwrap()), &theme()));
+        assert!(text(&m.frame(ID).unwrap()).contains("world"));
+    }
+
+    #[test]
+    fn a_snapshot_mirror_needs_no_update() {
+        let mut h = host();
+        let mut m = Mirrors::default();
+        m.plan(&want());
+        m.on_binary(&snapshot_msgs(&mut h, 3), &theme());
+        assert!(!m.needs_update(ID));
     }
 
     #[test]

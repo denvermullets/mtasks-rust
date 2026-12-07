@@ -332,6 +332,13 @@ fn apply_theme(term: &mut Terminal<'_, '_>, t: &TermTheme) {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The program is on the alternate screen, however it asked (modes 47, 1047, 1049).
+fn alt_active(term: &Terminal<'static, 'static>) -> bool {
+    term.mode(Mode::ALT_SCREEN_SAVE).unwrap_or(false)
+        || term.mode(Mode::ALT_SCREEN).unwrap_or(false)
+        || term.mode(Mode::ALT_SCREEN_LEGACY).unwrap_or(false)
+}
+
 fn build_frame(
     term: &Terminal<'static, 'static>,
     rs: &mut RenderState<'static>,
@@ -536,7 +543,7 @@ fn build_frame(
         exited,
         dead: false,
         tracking: term.is_mouse_tracking().unwrap_or(false),
-        alt: term.mode(Mode::ALT_SCREEN_SAVE).unwrap_or(false),
+        alt: alt_active(term),
     })
 }
 
@@ -788,7 +795,7 @@ impl Emulator {
 
     /// The program is on the alternate screen.
     pub fn alt_screen(&self) -> bool {
-        self.term.mode(Mode::ALT_SCREEN_SAVE).unwrap_or(false)
+        alt_active(&self.term)
     }
 
     /// The selected text, trimmed and unwrapped; `None` when nothing is selected.
@@ -928,9 +935,7 @@ impl Emulator {
             return;
         }
         let tracking = self.mouse_tracking();
-        let alt = self.term.mode(Mode::ALT_SCREEN_SAVE).unwrap_or(false)
-            || self.term.mode(Mode::ALT_SCREEN).unwrap_or(false)
-            || self.term.mode(Mode::ALT_SCREEN_LEGACY).unwrap_or(false);
+        let alt = self.alt_screen();
         match pointer::wheel_target(tracking, alt) {
             pointer::WheelTarget::Program => {
                 let sz = *self.size.lock().unwrap();
@@ -1112,6 +1117,18 @@ mod bytes_only {
         emu.feed(b"abc\x1b[31");
         let s = emu.snapshot().expect("continuation tracking is on");
         assert!(s.ready_offset <= s.bytes.len());
+    }
+
+    #[test]
+    fn alt_screen_covers_modes_47_1047_and_1049() {
+        for (on, off) in [("47", "47"), ("1047", "1047"), ("1049", "1049")] {
+            let mut emu = emulator(Rc::default());
+            assert!(!emu.alt_screen());
+            emu.feed(format!("\x1b[?{on}h").as_bytes());
+            assert!(emu.alt_screen(), "mode {on}");
+            emu.feed(format!("\x1b[?{off}l").as_bytes());
+            assert!(!emu.alt_screen(), "mode {off} off");
+        }
     }
 
     #[test]
