@@ -16,7 +16,8 @@ use std::sync::Arc;
 
 use jait_proto::envelope::{Assembler, Body, Frame as Envelope, Progress, Size};
 use jait_term::engine::emulator::{Emulator, SCROLLBACK_ROWS};
-use jait_term::{Frame, TermTheme};
+use jait_term::pointer::PointerTarget;
+use jait_term::{Frame, MouseInput, TermTheme};
 
 /// What one envelope frame asks of the Emulator.
 #[derive(Debug, PartialEq, Eq)]
@@ -215,6 +216,49 @@ impl Mirrors {
     pub fn last_seq(&self, id: &str) -> Option<u64> {
         self.by_id.get(id)?.follower.last_seq()
     }
+
+    /// A pointer event over the mirror of `id` (JRST-822). Selection is local
+    /// (ADR 0007): the mirror Emulator keeps it and it never goes to the Host.
+    /// Returns who the event is for; `Program` means the caller sends it to the
+    /// Host (JRST-823), `Selection` means it is handled and the picture may have
+    /// changed. `None` while `id` has no drawn mirror.
+    pub fn mouse(&mut self, id: &str, m: MouseInput) -> Option<PointerTarget> {
+        let mirror = self.by_id.get_mut(id)?;
+        let emu = mirror.emu.as_mut()?;
+        let target = emu.mouse_target(&m);
+        // The Emulator keeps its own gesture state; its reply goes nowhere here.
+        emu.mouse(m);
+        if target == PointerTarget::Selection {
+            mirror.dirty = true;
+        }
+        Some(target)
+    }
+
+    /// The selected text of `id`'s mirror: soft-wraps joined, trailing blanks
+    /// trimmed, `None` when nothing is selected.
+    pub fn selection_text(&self, id: &str) -> Option<String> {
+        self.by_id.get(id)?.emu.as_ref()?.selection_text()
+    }
+
+    /// How long until a held drag past a mirror's edge should scroll a row;
+    /// `None` when no mirror is autoscrolling (so nothing needs a timer).
+    pub fn autoscroll_wait(&self) -> Option<std::time::Duration> {
+        self.by_id.values().filter_map(|m| m.emu.as_ref()?.autoscroll_wait()).min()
+    }
+
+    /// Scroll every autoscrolling mirror that is due. True when any moved.
+    pub fn tick_autoscroll(&mut self) -> bool {
+        let mut moved = false;
+        for m in self.by_id.values_mut() {
+            if let Some(e) = m.emu.as_mut() {
+                if e.tick_autoscroll() {
+                    m.dirty = true;
+                    moved = true;
+                }
+            }
+        }
+        moved
+    }
 }
 
 #[cfg(test)]
@@ -333,5 +377,96 @@ mod tests {
         h.invalidate();
         let want = text(&h.frame(false).unwrap());
         assert_eq!(text(&m.frame(ID).unwrap()), want);
+    }
+
+    fn mouse(action: jait_term::MouseAction, col: i32, row: i32) -> MouseInput {
+        MouseInput { action, col, row, mods: jait_term::KeyMods::default() }
+    }
+
+    fn drag(m: &mut Mirrors, from: (i32, i32), to: (i32, i32)) -> Option<PointerTarget> {
+        use jait_term::{MouseAction as A, MouseButton as B};
+        let t = m.mouse(ID, mouse(A::Press(B::Left), from.0, from.1));
+        m.mouse(ID, mouse(A::Move, to.0, to.1));
+        m.mouse(ID, mouse(A::Release(B::Left), to.0, to.1));
+        t
+    }
+
+    fn mirrored(h: &mut Emulator) -> Mirrors {
+        let mut m = Mirrors::default();
+        m.to_attach(&[ID.to_string()]);
+        m.on_binary(&snapshot_msgs(h, 1), &theme());
+        m.frame(ID);
+        m
+    }
+
+    #[test]
+    fn dragging_selects_on_the_mirror_and_copies_the_text() {
+        let mut h = host();
+        h.feed(b"one\r\ntwo\r\nthree\r\n");
+        let mut m = mirrored(&mut h);
+        assert_eq!(drag(&mut m, (1, 0), (3, 2)), Some(PointerTarget::Selection));
+        assert_eq!(m.selection_text(ID).as_deref(), Some("ne\ntwo\nthre"));
+        let f = m.frame(ID).unwrap();
+        assert_eq!(f.rows[1].selected, Some((0, 39)), "the picture shows it");
+        assert_eq!(m.autoscroll_wait(), None, "an idle mirror needs no timer");
+        assert!(!m.tick_autoscroll());
+    }
+
+    #[test]
+    fn a_selection_joins_soft_wraps_and_trims_blanks() {
+        let mut h = host();
+        // 50 characters in a 40-column grid wrap onto a second row.
+        h.feed(format!("{}\r\n", "x".repeat(50)).as_bytes());
+        let mut m = mirrored(&mut h);
+        drag(&mut m, (0, 0), (39, 1));
+        assert_eq!(m.selection_text(ID), Some("x".repeat(50)));
+    }
+
+    #[test]
+    fn a_click_clears_the_mirror_selection() {
+        use jait_term::{MouseAction as A, MouseButton as B};
+        let mut h = host();
+        h.feed(b"one\r\ntwo\r\n");
+        let mut m = mirrored(&mut h);
+        drag(&mut m, (0, 0), (2, 1));
+        assert!(m.selection_text(ID).is_some());
+        m.mouse(ID, mouse(A::Press(B::Left), 10, 0));
+        m.mouse(ID, mouse(A::Release(B::Left), 10, 0));
+        assert_eq!(m.selection_text(ID), None);
+    }
+
+    #[test]
+    fn a_program_that_tracks_the_mouse_gets_it_not_the_selection() {
+        let mut h = host();
+        h.feed(b"hi\x1b[?1000h\x1b[?1006h");
+        let mut m = mirrored(&mut h);
+        assert_eq!(drag(&mut m, (0, 0), (2, 0)), Some(PointerTarget::Program));
+        assert_eq!(m.selection_text(ID), None);
+        // Shift takes it back for the selection.
+        let mut shifted = mouse(jait_term::MouseAction::Press(jait_term::MouseButton::Left), 0, 0);
+        shifted.mods.shift = true;
+        assert_eq!(m.mouse(ID, shifted), Some(PointerTarget::Selection));
+    }
+
+    #[test]
+    fn pointer_events_for_an_undrawn_mirror_are_not_taken() {
+        let mut m = Mirrors::default();
+        m.to_attach(&[ID.to_string()]);
+        assert_eq!(m.mouse(ID, mouse(jait_term::MouseAction::Move, 0, 0)), None);
+        assert_eq!(m.selection_text(ID), None);
+    }
+
+    #[test]
+    fn links_are_found_on_the_mirror_frame() {
+        let mut h = host();
+        h.feed(b"see https://example.com/a now\r\n");
+        h.feed(b"\x1b]8;;https://example.org/b\x1b\\click\x1b]8;;\x1b\\\r\n");
+        let mut m = mirrored(&mut h);
+        let f = m.frame(ID).unwrap();
+        let plain = f.link_at(0, 8).expect("a web address in the text");
+        assert_eq!((plain.url.as_str(), plain.explicit), ("https://example.com/a", false));
+        let osc = f.link_at(1, 1).expect("an OSC 8 link survives the snapshot");
+        assert_eq!((osc.url.as_str(), osc.explicit), ("https://example.org/b", true));
+        assert!(f.link_at(0, 0).is_none());
     }
 }

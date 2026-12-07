@@ -59,6 +59,8 @@ pub enum HostOp {
 pub enum TerminalMessage {
     /// The engine has a new frame.
     Wake,
+    /// A drag held past a Host Terminal's edge is due to scroll (JRST-822).
+    MirrorAutoscroll,
     /// The window opened or resized.
     Window(Size),
     /// Cmd+J.
@@ -670,6 +672,7 @@ impl TerminalState {
                     self.take_signal(id, &signal);
                 }
             }
+            TerminalMessage::MirrorAutoscroll => self.host_autoscroll_tick(),
             TerminalMessage::Window(size) => self.window = size,
             TerminalMessage::ToggleFocus => {
                 let has = scope.is_some_and(|s| !self.owned_by(s).is_empty());
@@ -713,6 +716,10 @@ impl TerminalState {
                     self.focused = true;
                 }
                 if let Some(id) = self.shown.get(slot).copied().flatten() {
+                    // A Host Terminal's selection runs on its mirror (JRST-822).
+                    if self.host_selection_mouse(id, m) {
+                        return Task::none();
+                    }
                     self.terminals.mouse(id, m);
                 }
             }
@@ -1101,6 +1108,9 @@ impl TerminalState {
                     // thread (not tokio) so `update` returns at once. No selection copies
                     // nothing, and nothing is sent to the program either way.
                     Route::Copy => {
+                        if let Some(text) = self.focused_terminal().and_then(|id| self.host_selection_text(id)) {
+                            return Task::done(Message::Terminal(TerminalMessage::Copied(Some(text))));
+                        }
                         let Some(req) = self.focused_terminal().and_then(|id| self.terminals.selection_request(id))
                         else {
                             return Task::none();
@@ -2660,6 +2670,46 @@ impl TerminalState {
             .filter(|key| in_host(key))
             .collect();
         self.mirrors.to_attach(&wanted)
+    }
+
+    /// A pointer event over a Host Terminal with a drawn mirror, for its local
+    /// selection (JRST-822; never sent to the Host). True when the mirror took
+    /// it. A program that tracks the mouse is the Host's: JRST-823 sends those.
+    pub fn host_selection_mouse(&mut self, id: TerminalId, m: MouseInput) -> bool {
+        if self.mirrors.is_empty() {
+            return false;
+        }
+        let Some(key) = self.roster.key_of(id) else { return false };
+        match self.mirrors.mouse(&key, m) {
+            None => false,
+            Some(jait_term::pointer::PointerTarget::Program) => false,
+            Some(jait_term::pointer::PointerTarget::Selection) => {
+                self.refresh_frame_of(id);
+                true
+            }
+        }
+    }
+
+    /// The selected text of a Host Terminal's mirror, `None` when it has none
+    /// (or the Terminal is not mirrored: the local engine answers then).
+    pub fn host_selection_text(&self, id: TerminalId) -> Option<String> {
+        if self.mirrors.is_empty() {
+            return None;
+        }
+        self.mirrors.selection_text(&self.roster.key_of(id)?)
+    }
+
+    /// A drag held past a mirror's edge scrolls it a row. `Some(wait)` while
+    /// one is autoscrolling, so the app runs a timer only then.
+    pub fn host_autoscroll_wait(&self) -> Option<std::time::Duration> {
+        self.mirrors.autoscroll_wait()
+    }
+
+    /// The autoscroll timer fired.
+    pub fn host_autoscroll_tick(&mut self) {
+        if self.mirrors.tick_autoscroll() {
+            self.refresh_frame();
+        }
     }
 
     /// The connection ended: drop every mirror (the local Terminals draw again).

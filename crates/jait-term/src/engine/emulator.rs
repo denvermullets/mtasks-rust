@@ -867,12 +867,18 @@ impl Emulator {
 
     /// A mouse event: reported to the program if it tracks the mouse (and Shift
     /// isn't held), otherwise it drives the selection.
-    pub fn mouse(&mut self, m: MouseInput) {
-        // A gesture belongs to whoever it started with, even if Shift changes.
-        let target = match (m.action, self.grab) {
+    /// Who a pointer event is for: the program (it tracks the mouse) or the
+    /// local selection. A gesture belongs to whoever it started with, even if
+    /// Shift changes.
+    pub fn mouse_target(&self, m: &MouseInput) -> pointer::PointerTarget {
+        match (m.action, self.grab) {
             (MouseAction::Press(_), _) | (_, None) => pointer::route(self.mouse_tracking(), m.mods.shift),
             (_, Some(t)) => t,
-        };
+        }
+    }
+
+    pub fn mouse(&mut self, m: MouseInput) {
+        let target = self.mouse_target(&m);
         self.grab = match m.action {
             MouseAction::Press(_) => Some(target),
             MouseAction::Release(_) => None,
