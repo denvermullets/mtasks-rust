@@ -416,11 +416,14 @@ fn only_the_engine_file_touches_the_engine_crates() {
         }
     }
     let mut hits = vec![];
+    // The engine lives in the jait-term crate; the app's own sources must not name the engine crates.
     scan(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut hits);
+    let term_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/jait-term/src");
+    scan(&term_src, &mut hits);
     assert!(!hits.is_empty(), "the scan found nothing");
     let outside: Vec<_> = hits
         .iter()
-        .filter(|h| !h.ends_with("src/terminal/engine.rs") && !h.contains("src/terminal/engine/"))
+        .filter(|h| !h.ends_with("jait-term/src/engine.rs") && !h.contains("jait-term/src/engine/"))
         .collect();
     assert!(outside.is_empty(), "files outside the engine area naming the engine crates: {outside:?}");
 }

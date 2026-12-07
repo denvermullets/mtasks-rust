@@ -1,5 +1,5 @@
 //! The engine area: the only code that touches `libghostty-vt` and `portable-pty` (ADR 0002).
-//! `emulator.rs` holds all of the `libghostty-vt` work; this file holds the PTY and threads.
+//! (Now in `jait-term`.) `emulator.rs` holds all of the `libghostty-vt` work; this file holds the PTY and threads.
 //!
 //! One Terminal = three plain OS threads:
 //! - owner: holds the `Emulator` (`!Send`), applies commands, publishes frames;
@@ -7,19 +7,19 @@
 //! - PTY writer: writes to the PTY, so a child that stops reading can't stall emulation.
 //!
 //! Ported from the JRST-328 spike. Nothing here runs on tokio.
-mod emulator;
+pub mod emulator;
 
-use super::*;
+use crate::types::*;
 use emulator::{Emulator, SCROLLBACK_ROWS};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub(super) enum Cmd {
+pub enum Cmd {
     Output(Vec<u8>),
     Exited,
     Key(KeyInput),
@@ -31,10 +31,44 @@ pub(super) enum Cmd {
     Theme(TermTheme),
     Visible(bool),
     Shutdown,
-    #[cfg(test)]
+    /// Test hook: make the owner thread panic.
+    #[doc(hidden)]
     Panic,
-    #[cfg(test)]
+    /// Test hook: show the top of the scrollback.
+    #[doc(hidden)]
     ScrollTop,
+}
+
+/// The shared "wake pending" flag. Owner threads call `fire`; the owner of the
+/// engine calls `ack`. The notify callback runs once, and again only after `ack`,
+/// so a slow consumer drops frames instead of queueing messages.
+pub struct Wake {
+    pending: AtomicBool,
+    notify: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Wake {
+    pub fn new(notify: impl Fn() + Send + Sync + 'static) -> Self {
+        Wake { pending: AtomicBool::new(false), notify: Box::new(notify) }
+    }
+
+    /// Notify unless a notification not yet taken is outstanding.
+    pub fn fire(&self) {
+        if !self.pending.swap(true, AcqRel) {
+            (self.notify)();
+        }
+    }
+
+    /// The wake has been taken; the next `fire` may notify again.
+    pub fn ack(&self) {
+        self.pending.store(false, Release);
+    }
+}
+
+/// Busy: the shell has handed the foreground to a program, i.e. the
+/// foreground group is known and is not the shell's own.
+pub fn is_busy(fg_pgid: Option<i32>, shell_pid: i32) -> bool {
+    fg_pgid.is_some_and(|fg| fg != shell_pid)
 }
 
 /// What the owner thread shares with the API side.
@@ -98,7 +132,7 @@ pub struct Foreground {
     pub report: Option<ProgramReport>,
 }
 
-pub(super) struct Engine {
+pub struct Engine {
     tx: Sender<Cmd>,
     shared: Arc<Shared>,
     pid: u32,
@@ -216,8 +250,9 @@ impl Drop for ChildGuard {
 }
 
 /// Test seam: lets a test fail the setup that follows a successful start.
-#[cfg(test)]
-pub(super) mod seam {
+/// Thread-local and inert unless a test sets it.
+#[doc(hidden)]
+pub mod seam {
     use std::cell::Cell;
     thread_local! {
         pub static FAIL_AFTER_START: Cell<bool> = const { Cell::new(false) };
@@ -228,7 +263,6 @@ pub(super) mod seam {
 }
 
 fn after_start(pid: u32) -> std::io::Result<()> {
-    #[cfg(test)]
     {
         seam::LAST_PID.with(|p| p.set(pid));
         let delay = seam::DELAY_AFTER_START_MS.with(|d| d.get());
@@ -244,7 +278,7 @@ fn after_start(pid: u32) -> std::io::Result<()> {
 }
 
 impl Engine {
-    pub(super) fn spawn(config: SpawnConfig, wake: Arc<Wake>) -> std::io::Result<Engine> {
+    pub fn spawn(config: SpawnConfig, wake: Arc<Wake>) -> std::io::Result<Engine> {
         let io = |e: anyhow_like::Error| std::io::Error::other(e.0);
         let size = PtySize { rows: config.rows, cols: config.cols, pixel_width: 0, pixel_height: 0 };
         let pty = open_pty_with_retry(size).map_err(io)?;
@@ -338,30 +372,30 @@ impl Engine {
         Ok(Engine { tx, shared, pid, child: child.disarm(), master, drain_fd, stop_w, stop, threads })
     }
 
-    pub(super) fn send(&self, cmd: Cmd) {
+    pub fn send(&self, cmd: Cmd) {
         let _ = self.tx.send(cmd);
     }
 
-    pub(super) fn frame(&self) -> Arc<Frame> {
+    pub fn frame(&self) -> Arc<Frame> {
         self.shared.frame.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    pub(super) fn pid(&self) -> u32 {
+    pub fn pid(&self) -> u32 {
         self.pid
     }
 
     /// The PTY's foreground process group isn't the shell's own.
-    pub(super) fn busy(&self) -> bool {
+    pub fn busy(&self) -> bool {
         let fg = self.master.lock().ok().and_then(|m| m.process_group_leader());
         fg.is_some_and(|fg| fg != self.pid as libc::pid_t)
     }
 
     /// The PTY's foreground process group now, if it can be read.
-    pub(super) fn foreground_pgid(&self) -> Option<i32> {
+    pub fn foreground_pgid(&self) -> Option<i32> {
         self.master.lock().ok().and_then(|m| m.process_group_leader())
     }
 
-    pub(super) fn exited(&self) -> bool {
+    pub fn exited(&self) -> bool {
         self.shared.exited.load(Acquire)
     }
 
@@ -369,7 +403,7 @@ impl Engine {
     /// changed since it arrived (the program ended): then it is dropped. When
     /// the foreground group can't be read just now the report is kept but not
     /// trusted for this read (`None`), so a transient failure loses nothing.
-    pub(super) fn report(&self) -> Option<ProgramReport> {
+    pub fn report(&self) -> Option<ProgramReport> {
         let fg = self.foreground_pgid();
         self.report_for(fg)
     }
@@ -381,20 +415,20 @@ impl Engine {
 
     /// The foreground group, whether it is the shell's, and the still-valid
     /// report, all from one `tcgetpgrp`.
-    pub(super) fn foreground(&self) -> Foreground {
+    pub fn foreground(&self) -> Foreground {
         let pgid = self.foreground_pgid();
-        let busy = status::is_busy(pgid, self.pid as i32);
+        let busy = is_busy(pgid, self.pid as i32);
         Foreground { pgid, busy, report: self.report_for(pgid) }
     }
 
     /// The attention signals queued since the last call, oldest first.
-    pub(super) fn take_signals(&self) -> Vec<Signal> {
+    pub fn take_signals(&self) -> Vec<Signal> {
         std::mem::take(&mut *self.shared.signals.lock().unwrap_or_else(|p| p.into_inner()))
     }
 
     /// SIGHUP the shell and its foreground process group, SIGKILL them if the shell
     /// is still there after 2 seconds, reap it, and end all three threads.
-    pub(super) fn shutdown(mut self) -> CloseReport {
+    pub fn shutdown(mut self) -> CloseReport {
         let fg = self.master.lock().ok().and_then(|m| m.process_group_leader());
         let pid = self.pid as libc::pid_t;
         let signal_all = |sig: libc::c_int| unsafe {
@@ -557,9 +591,7 @@ fn owner(
         while let Some(c) = next.take() {
             match c {
                 Cmd::Shutdown => return,
-                #[cfg(test)]
                 Cmd::Panic => panic!("test: owner thread panic"),
-                #[cfg(test)]
                 Cmd::ScrollTop => emu.scroll_top(),
                 Cmd::Output(b) => {
                     emu.feed(&b);
@@ -652,5 +684,17 @@ mod report_tests {
         let mut stored = rep(5);
         assert_eq!(judge_report(&mut stored, None), None);
         assert_eq!(judge_report(&mut stored, Some(5)), rep(5), "back once the group reads again");
+    }
+}
+
+#[cfg(test)]
+mod busy_tests {
+    use super::is_busy;
+
+    #[test]
+    fn busy_is_a_foreground_group_that_is_not_the_shells() {
+        assert!(!is_busy(Some(10), 10), "shell at its prompt");
+        assert!(is_busy(Some(11), 10), "a program running");
+        assert!(!is_busy(None, 10), "unreadable foreground");
     }
 }

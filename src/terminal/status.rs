@@ -44,12 +44,6 @@ pub struct StatusInputs {
     pub cpu_active_at: Option<Instant>,
 }
 
-/// Busy: the shell has handed the foreground to a program, i.e. the
-/// foreground group is known and is not the shell's own.
-pub fn is_busy(fg_pgid: Option<i32>, shell_pid: i32) -> bool {
-    fg_pgid.is_some_and(|fg| fg != shell_pid)
-}
-
 /// Why a Terminal is in the bucket the rules give it right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Basis {
@@ -190,13 +184,6 @@ mod tests {
 
     fn working_report(pgid: i32) -> Option<ReportedState> {
         Some(ReportedState { state: ProgramState::Working, pgid })
-    }
-
-    #[test]
-    fn busy_is_a_foreground_group_that_is_not_the_shells() {
-        assert!(!is_busy(Some(10), 10), "shell at its prompt");
-        assert!(is_busy(Some(11), 10), "a program running");
-        assert!(!is_busy(None, 10), "unreadable foreground");
     }
 
     #[test]

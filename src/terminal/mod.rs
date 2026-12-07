@@ -3,7 +3,7 @@
 //! `Terminals` is the set the app holds, keyed by a local `TerminalId`. Each
 //! Terminal runs three plain OS threads (owner, PTY reader, PTY writer) and
 //! publishes its latest `Frame` to a shared slot; nothing runs on tokio. Only
-//! the engine area (`engine.rs` and `engine/`) touches `libghostty-vt` and
+//! the engine (`crates/jait-term`, re-exported below) touches `libghostty-vt` and
 //! `portable-pty`, and no type from either crate appears here.
 //!
 //! The UI learns about new frames through one shared "wake pending" flag: the
@@ -17,14 +17,11 @@ pub mod age;
 pub mod attention;
 mod chip_drag;
 pub mod claude_panel;
-mod engine;
 pub mod git;
 mod input;
-pub mod links;
 mod palette;
 pub mod pane_tree;
 pub mod panel;
-pub mod pointer;
 pub mod program;
 pub mod sampler;
 pub mod status;
@@ -33,34 +30,18 @@ mod state;
 mod types;
 
 pub use attention::Need;
-pub use engine::Foreground;
+pub use jait_term::engine::{self, Foreground, Wake};
+pub use jait_term::links;
+pub use jait_term::pointer;
 pub use palette::active_term_theme;
 pub use state::{TerminalMessage, TerminalState};
 pub use types::*;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
-
-/// The shared "wake pending" flag. Owner threads call `fire`; the app calls `ack`.
-pub(crate) struct Wake {
-    pending: AtomicBool,
-    notify: Box<dyn Fn() + Send + Sync>,
-}
-
-impl Wake {
-    /// Notify the UI unless a notification it hasn't taken yet is outstanding.
-    pub(crate) fn fire(&self) {
-        if !self.pending.swap(true, Ordering::AcqRel) {
-            (self.notify)();
-        }
-    }
-
-    fn ack(&self) {
-        self.pending.store(false, Ordering::Release);
-    }
-}
 
 struct Entry {
     team: String,
@@ -160,10 +141,7 @@ impl Terminals {
             entries: HashMap::new(),
             dragging: false,
             held: HashMap::new(),
-            wake: Arc::new(Wake {
-                pending: AtomicBool::new(false),
-                notify: Box::new(notify),
-            }),
+            wake: Arc::new(Wake::new(notify)),
         }
     }
 
