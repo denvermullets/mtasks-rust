@@ -1713,3 +1713,30 @@ mod tests {
         assert_eq!(pane.frame().rows.len(), 24);
     }
 }
+
+/// What the panel shows in place of its panes while the Terminal Host can't be
+/// reached (ADR 0007, JRST-768): the reason and a Retry button. Sized like the
+/// real panel so the page doesn't jump; the Pane layouts underneath are not
+/// touched, and come back with the Host.
+pub fn host_down<'a>(dock: Dock, height: f32, width: f32, why: &str, connecting: bool) -> Element<'a, Message> {
+    let mut body = column![
+        text("Terminal Host not reachable").size(14).color(t::text_primary()),
+        text(why.to_string()).size(12).color(t::text_muted()),
+    ]
+    .spacing(6)
+    .align_x(iced::Alignment::Center);
+    body = body.push(
+        button(text(if connecting { "Connecting\u{2026}" } else { "Retry" }).size(13))
+            .padding([6, 14])
+            .on_press_maybe((!connecting).then_some(Message::HostRetry)),
+    );
+    let inner = container(body).center_x(Length::Fill).center_y(Length::Fill).style(|_theme: &Theme| container::Style {
+        background: Some(iced::Background::Color(t::base(t::bg_primary()))),
+        ..Default::default()
+    });
+    let card = crate::views::panel_card::card(inner, Length::Fill, Length::Fill);
+    match dock {
+        Dock::Bottom => container(card).width(Length::Fill).height(Length::Fixed(height)).into(),
+        Dock::Left | Dock::Right => container(card).width(Length::Fixed(width)).height(Length::Fill).into(),
+    }
+}
