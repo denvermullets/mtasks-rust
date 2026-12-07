@@ -4971,6 +4971,8 @@ impl App {
                 Task::none()
             }
             sw => {
+                // Either way the Host this app talks to goes away on purpose.
+                self.host.expect_stop();
                 self.background_switching = true;
                 Task::perform(
                     async move {
@@ -9355,6 +9357,7 @@ impl App {
                 // Stops the Host this app started (its Terminals close), then
                 // reconnects, which starts the current one. A Host the Login
                 // Item runs is relaunched by launchd only once it exits.
+                self.host.expect_stop();
                 crate::host_client::stop_owned();
                 self.host.retry();
             }

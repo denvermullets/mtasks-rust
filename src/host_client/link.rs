@@ -97,7 +97,14 @@ pub struct HostState {
     git: super::git::HostGit,
     /// A newer Host is waiting to take over (JRST-842); cleared with the connection.
     update_waiting: bool,
+    /// When the app deliberately stopped or restarted the Host (JRST-846): a
+    /// drop soon after is planned, not a crash.
+    planned_stop: Option<Instant>,
 }
+
+/// How long after [`HostState::expect_stop`] a dropped connection still counts
+/// as the planned one.
+const PLANNED_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// One `notify` event: post a Mac banner for the Host Terminal `terminal_id`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,7 +134,20 @@ impl HostState {
             approvals: Default::default(),
             git: Default::default(),
             update_waiting: false,
+            planned_stop: None,
         }
+    }
+
+    /// The app is about to stop or restart the Host on purpose (restart to
+    /// update, Restart Host, the Login Item switch): the connection dropping
+    /// within [`PLANNED_WINDOW`] does not count toward the crash loop.
+    pub fn expect_stop(&mut self) {
+        self.expect_stop_at(Instant::now());
+    }
+
+    /// [`expect_stop`](Self::expect_stop) with the clock passed in (tests).
+    pub fn expect_stop_at(&mut self, now: Instant) {
+        self.planned_stop = Some(now);
     }
 
     pub fn link(&self) -> &Link {
@@ -390,7 +410,8 @@ impl HostState {
         }
     }
 
-    /// The connection ended. One that was up counts as a crash; the third in
+    /// The connection ended. One that was up counts as a crash (unless the app
+    /// planned it, see [`expect_stop`](Self::expect_stop)); the third in
     /// five minutes replaces the reason with the crash-loop error (once: later
     /// events find the link already down with it).
     fn down(&mut self, why: String, now: Instant) -> bool {
@@ -398,10 +419,14 @@ impl HostState {
             return false;
         }
         let was_up = self.link == Link::Up;
+        let planned = self
+            .planned_stop
+            .take()
+            .is_some_and(|at| now.saturating_duration_since(at) <= PLANNED_WINDOW);
         self.handle = None;
         self.reset_connection();
         let mut why = why;
-        if was_up {
+        if was_up && !planned {
             crash_loop::prune(&mut self.crashes, now);
             self.crashes.push(now);
             if crash_loop::is_loop(&self.crashes, now) {
@@ -630,6 +655,32 @@ mod tests {
         // Retry cleared the count: it takes three more.
         crash(&mut s, after(t0, 130));
         assert!(!s.keeps_failing());
+    }
+
+    #[test]
+    fn planned_restarts_do_not_trip_the_crash_loop() {
+        let t0 = Instant::now();
+        let mut s = HostState::new();
+        for i in 0..3 {
+            let at = after(t0, i * 10);
+            let (tx, _rx) = mpsc::unbounded_channel();
+            s.on_event_at(Event::Connected(Handle::new(tx)), at);
+            s.expect_stop_at(at);
+            s.on_event_at(Event::Disconnected, at);
+        }
+        assert!(!s.keeps_failing(), "planned restarts are not crashes");
+        crash(&mut s, after(t0, 40));
+        assert!(!s.keeps_failing(), "one real crash after them is still just one");
+    }
+
+    #[test]
+    fn a_stale_planned_stop_does_not_hide_a_crash() {
+        let t0 = Instant::now();
+        let mut s = HostState::new();
+        s.expect_stop_at(t0);
+        crash(&mut s, after(t0, 120));
+        crash(&mut s, after(t0, 121));
+        assert!(crash(&mut s, after(t0, 122)), "three real crashes still trip it");
     }
 
     #[test]

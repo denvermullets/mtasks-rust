@@ -139,7 +139,7 @@ impl App {
     fn host_restart_answered(&mut self, answer: &Answer) {
         match update::answer(&answer.response) {
             // The Host execs the new binary; the link drops and reconnects by itself.
-            update::Answer::Started => {}
+            update::Answer::Started => self.host.expect_stop(),
             update::Answer::NeedsConfirm => self.modal = Modal::HostRestartConfirm,
             update::Answer::Failed(why) => {
                 self.push_toast(format!("Could not restart the Terminals: {why}"), ToastKind::Error, false)
