@@ -31,6 +31,8 @@ pub struct Ctx {
     pub pairing: crate::pairing::Pairing,
     /// The running Terminals (PTY + Emulator + seq counter + attached sessions).
     pub live: crate::live::Live,
+    /// Busy / Needs you / Working / Idle memory and the sampler (JRST-804).
+    pub status: crate::status::Status,
 }
 
 impl Ctx {
@@ -119,8 +121,10 @@ impl Host {
             roster,
             pairing: Default::default(),
             live,
+            status: Default::default(),
         });
         crate::live::spawn_reaper(&ctx, exits);
+        crate::status::spawn(&ctx);
         let (stop, stop_rx) = watch::channel(false);
         let task = tokio::spawn(accept_loop(listener, ctx.clone(), stop_rx));
         Ok(Host { ctx, socket_path, stop, task: Some(task) })
