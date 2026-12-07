@@ -63,6 +63,8 @@ pub enum HostOp {
     /// (`team`, `project`) from `old` to `new` (the same decision the local
     /// roster's `retarget` takes).
     Retarget { team: String, project: Option<String>, old: Option<String>, new: Option<String> },
+    /// JRST-869: Restart on a Terminal whose shell exited by itself.
+    Restart { key: String },
 }
 
 #[derive(Debug, Clone)]
@@ -391,6 +393,9 @@ pub struct TerminalState {
     /// JRST-845: Host Terminals a Host crash ended, waiting for Restart (not
     /// attached, so the Host does not start them silently).
     host_ended: std::collections::HashSet<String>,
+    /// JRST-869: Host Terminals whose shell exited by itself (Stopped, last
+    /// screen kept by the Host). Drawn from the mirror with the exited bar.
+    host_exited: std::collections::HashSet<String>,
     /// Of those, the ones Restart was pressed for, until the roster stops
     /// marking them.
     host_released: std::collections::HashSet<String>,
@@ -503,6 +508,7 @@ impl TerminalState {
             host_git: HashMap::new(),
             held_away: Default::default(),
             host_ended: Default::default(),
+            host_exited: Default::default(),
             host_released: Default::default(),
             expected: Vec::new(),
             outgoing: Vec::new(),
@@ -1107,7 +1113,7 @@ impl TerminalState {
             }
             TerminalMessage::CloseConfirmed(id) => self.close(id),
             TerminalMessage::Restart(id) => {
-                if !self.host_restart_ended(id) {
+                if !self.host_restart_ended(id) && !self.host_restart_exited(id) {
                     self.restart(id)
                 }
             }
@@ -1589,7 +1595,8 @@ impl TerminalState {
                     offer: if contents[slot].is_empty() { offer.clone() } else { Vec::new() },
                     notice: id.and_then(|id| {
                         let dead = self.terminals.frame(id).is_some_and(|f| f.dead);
-                        let exited = self.roster.get(id).is_some_and(|r| r.shell) && self.terminals.is_exited(id);
+                        let exited = self.roster.get(id).is_some_and(|r| r.shell) && self.terminals.is_exited(id)
+                            || self.roster.key_of(id).is_some_and(|k| self.host_exited.contains(&k));
                         let crashed = self.roster.key_of(id).is_some_and(|k| self.host_ended.contains(&k));
                         panel::pane_notice(exited, dead, crashed).map(|n| (id, n))
                     }),
@@ -2286,6 +2293,31 @@ impl TerminalState {
             return false;
         }
         self.host_ended = ended;
+        self.refresh_frame();
+        true
+    }
+
+    /// JRST-869: the Host Terminals whose shell exited by itself. Redraws the
+    /// shown Panes when the set changed.
+    pub fn set_host_exited(&mut self, marked: std::collections::HashSet<String>) -> bool {
+        if self.host_exited == marked {
+            return false;
+        }
+        self.host_exited = marked;
+        self.refresh_frame();
+        true
+    }
+
+    /// Restart on a Pane of a Terminal whose shell exited by itself: the Host
+    /// starts it again (in its working directory) and sends the new screen, so
+    /// the mirror starts over, already attached. False if it is not such a Terminal.
+    fn host_restart_exited(&mut self, id: TerminalId) -> bool {
+        let Some(key) = self.roster.key_of(id) else { return false };
+        if !self.host_exited.remove(&key) {
+            return false;
+        }
+        self.mirrors.restart(&key);
+        self.outgoing.push(HostOp::Restart { key });
         self.refresh_frame();
         true
     }
@@ -3247,6 +3279,29 @@ mod tests {
         // The Host cleared the mark on start; a later crash marks it afresh.
         assert!(!t.set_host_ended(Default::default()));
         assert!(t.set_host_ended(marked()));
+    }
+
+    #[test]
+    fn restart_on_a_host_terminal_whose_shell_exited_asks_the_host_to_restart_it() {
+        let mut t = TerminalState::new();
+        let scope = a();
+        let (_, slot) = t.host_create(&TerminalMessage::New, &scope).expect("a call");
+        t.host_expect("h1".into(), scope.clone(), slot);
+        t.host_adopt("h1", "Terminal 1", scope.tab);
+        assert!(t.host_place_expected());
+        let id = t.id_of_key("h1").expect("in the strip");
+        let marked = || std::collections::HashSet::from(["h1".to_string()]);
+        assert!(t.set_host_exited(marked()));
+        assert!(!t.set_host_exited(marked()));
+        // Still attached: the Host keeps its last screen.
+        assert_eq!(t.host_attach_plan(|_| Some(false)), vec![crate::host_client::attach::Op::Attach("h1".into())]);
+        let _ = t.take_outgoing();
+        let _ = t.update(TerminalMessage::Restart(id), None);
+        let ops = t.take_outgoing();
+        assert!(matches!(ops.as_slice(), [HostOp::Restart { key }] if key == "h1"));
+        // Not again until the roster says it exited anew.
+        let _ = t.update(TerminalMessage::Restart(id), None);
+        assert!(t.take_outgoing().is_empty());
     }
 
     #[test]

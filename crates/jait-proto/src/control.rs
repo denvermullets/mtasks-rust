@@ -58,6 +58,10 @@ pub enum EndedReason {
     /// The Host crashed while the Terminal was Open (ADR 0008). Cleared when
     /// the Terminal is started again.
     HostCrashed,
+    /// The shell exited by itself (JRST-869). The Terminal stays Stopped with
+    /// its last screen until `Restart` (or close); `Attach` shows the screen
+    /// and starts nothing. Not kept across a Host restart.
+    Exited,
     /// A reason a newer Host sent that this client doesn't know.
     #[serde(other)]
     Unknown,
@@ -116,6 +120,10 @@ pub enum Call {
     /// Terminal. The Host then sends a snapshot (binary frames, all at the
     /// returned `seq`), then Output frames from `seq + 1`.
     Attach { terminal_id: String },
+    /// Start a Stopped Terminal the person chose to restart (JRST-869), even
+    /// one whose shell exited by itself (which `Attach` only shows). Answered
+    /// and streamed like `Attach`; clears `ended`.
+    Restart { terminal_id: String },
     /// Stop streaming a Terminal to this client. The Terminal keeps running;
     /// detaching one that is not attached (or is Stopped) is fine.
     Detach { terminal_id: String },
@@ -806,6 +814,16 @@ mod tests {
         assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(5, call)));
         let r = CreateResult { terminal_id: "x".into() };
         assert_eq!(Response::ok(5, &r).result_as::<CreateResult>(), Some(r));
+    }
+
+    #[test]
+    fn restart_roundtrips() {
+        let call = Call::Restart { terminal_id: "x".into() };
+        let text = Request::new(6, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "restart");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, call)));
+        assert_eq!(serde_json::to_string(&EndedReason::Exited).unwrap(), "\"exited\"");
     }
 
     #[test]
