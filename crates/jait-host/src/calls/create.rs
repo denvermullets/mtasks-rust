@@ -23,17 +23,23 @@ pub async fn handle(ctx: &Ctx, _session: &Session, id: RequestId, f: Fields) -> 
     let terminal_id = uuid::Uuid::new_v4().to_string();
     let record = {
         let db = ctx.db.lock().unwrap_or_else(|p| p.into_inner());
-        match tabs::get(&db, &f.tab_id) {
+        let tab = match tabs::get(&db, &f.tab_id) {
             Err(e) => return Response::err(id, ErrorCode::Internal, e.to_string()),
             Ok(None) => return Response::err(id, ErrorCode::NotFound, "no such Tab"),
-            Ok(Some(_)) => {}
-        }
+            Ok(Some(tab)) => tab,
+        };
+        // No start label of its own: inherit the Tab's (ADR 0007).
+        let start_label = if f.team_id.is_some() || f.project_id.is_some() {
+            super::start_label(f.team_id.as_deref(), f.project_id.as_deref())
+        } else {
+            super::start_label(tab.team.as_deref(), tab.project.as_deref())
+        };
         let new = NewTerminal {
             id: terminal_id.clone(),
             name: f.name,
             tab_id: f.tab_id,
             cwd: f.cwd,
-            start_label: super::start_label(f.team_id.as_deref(), f.project_id.as_deref()),
+            start_label,
         };
         if let Err(e) = terminals::insert(&db, &new) {
             return Response::err(id, ErrorCode::Internal, e.to_string());

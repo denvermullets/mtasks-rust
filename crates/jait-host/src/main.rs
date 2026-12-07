@@ -24,7 +24,13 @@ fn main() {
             Ok(h) => h,
             Err(e) => {
                 eprintln!("jait-host: {e}");
-                std::process::exit(1);
+                // Another Host already runs: a clean exit, so launchd (KeepAlive
+                // only after a crash) doesn't restart this one in a loop.
+                let already = matches!(
+                    e,
+                    jait_host::host::StartError::Bind(jait_host::socket::BindError::AlreadyRunning(_))
+                );
+                std::process::exit(if already { 0 } else { 1 });
             }
         };
         // Upgrade in place once a newer binary is in the bundle and no Terminal is Open (ADR 0008).
