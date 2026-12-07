@@ -13,6 +13,7 @@
 //! Reconnect / Host-down state is JRST-817.
 
 mod connection;
+pub mod login_item;
 mod spawn;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,6 +27,12 @@ pub use connection::stream;
 /// Whether the dev switch is on for this process.
 pub fn enabled() -> bool {
     cfg!(debug_assertions) && is_on(std::env::var("JAIT_DEV_HOST").ok().as_deref())
+}
+
+/// Whether the app runs the connection task: the dev switch, or the user
+/// allowed the Login Item in a bundled build.
+pub fn wanted(answer: login_item::Answer) -> bool {
+    enabled() || login_item::startup_now(answer) == login_item::Startup::Register
 }
 
 fn is_on(value: Option<&str>) -> bool {

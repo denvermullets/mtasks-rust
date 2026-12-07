@@ -175,6 +175,14 @@ xattr -cr "$HOST_IN_APP"
 codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$HOST_IN_APP"
 codesign --verify --strict --verbose=2 "$HOST_IN_APP"
 
+# The Login Item's launchd plist (JRST-835): SMAppService looks it up by file
+# name in Contents/Library/LaunchAgents; BundleProgram points at jait-host. The
+# app signature below seals it.
+AGENT_PLIST="$ROOT/resources/com.jait.desktop.host.plist"
+plutil -lint "$AGENT_PLIST"
+mkdir -p "$APP/Contents/Library/LaunchAgents"
+cp "$AGENT_PLIST" "$APP/Contents/Library/LaunchAgents/"
+
 echo "==> signing app as $SIGN_IDENTITY"
 codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
