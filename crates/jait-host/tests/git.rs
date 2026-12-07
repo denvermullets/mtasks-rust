@@ -138,6 +138,10 @@ async fn git_never_runs_without_an_attached_client() {
     c.call(Call::Attach { terminal_id: id.clone() }).await;
     git_event(&host, &mut c, &id, |r| r.is_some()).await;
     c.call(Call::Detach { terminal_id: id.clone() }).await;
+    // The real watcher may have a tick (or the attach poke's resend) in flight
+    // that listed the Terminal before the detach: let it land, and the next
+    // pass forget the Terminal, before taking the count.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
     let runs = ctx.git.runs();
     assert!(runs >= 1);
     assert!(ctx.live.is_open(&id));
