@@ -111,6 +111,9 @@ pub enum Call {
     /// Terminal. The Host then sends a snapshot (binary frames, all at the
     /// returned `seq`), then Output frames from `seq + 1`.
     Attach { terminal_id: String },
+    /// Stop streaming a Terminal to this client. The Terminal keeps running;
+    /// detaching one that is not attached (or is Stopped) is fine.
+    Detach { terminal_id: String },
     /// Replace the Tab list (local socket only). The Host stores it and pushes
     /// [`Event::Tabs`] to every client.
     SetTabs { tabs: Vec<TabInfo> },
@@ -536,6 +539,16 @@ mod tests {
         assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, call)));
         let r = AttachResult { seq: 9 };
         assert_eq!(Response::ok(6, &r).result_as::<AttachResult>(), Some(r));
+    }
+
+    #[test]
+    fn detach_roundtrips() {
+        let call = Call::Detach { terminal_id: "x".into() };
+        let text = Request::new(6, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "detach");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, call)));
+        assert_eq!(Response::ok(6, &Done {}).result_as::<Done>(), Some(Done {}));
     }
 
     #[test]
