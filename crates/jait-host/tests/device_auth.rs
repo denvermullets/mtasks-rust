@@ -47,7 +47,7 @@ impl Tailscale for Fake {
 fn node(f: &Fake, ip: &str, stable: &str, login: &str, tagged: bool) {
     f.nodes.lock().unwrap().insert(
         ip.parse().unwrap(),
-        WhoIs { login: login.into(), stable_id: stable.into(), tagged, shared_in: false },
+        WhoIs { login: login.into(), stable_id: stable.into(), tagged, shared_in: false, node_name: format!("node-{stable}") },
     );
 }
 

@@ -17,7 +17,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::auth;
+use crate::auth::{self, Verdict};
 use crate::backlog::Backlog;
 use crate::calls;
 use crate::host::Ctx;
@@ -153,13 +153,34 @@ pub async fn serve<S>(
     let mut events = ctx.events.subscribe();
     let mut answer = hello::answer(&hello);
     let mut admitted = None;
+    let mut new_secret = None;
     if matches!(answer, HelloAnswer::Accepted { .. }) {
         match auth::admit(&ctx, &hello, &origin) {
-            Ok(a) => admitted = Some(a),
+            Ok(Verdict::Admitted(a)) => admitted = Some(a),
+            Ok(Verdict::Approval(req)) => match wait_for_approval(&ctx, &mut ws, &mut stop, req).await {
+                Ok(Some((a, secret))) => {
+                    admitted = Some(a);
+                    new_secret = Some(secret);
+                }
+                Ok(None) => return,
+                Err(reason) => {
+                    answer = HelloAnswer::Refused { host_version: ProtocolVersion::CURRENT, reason }
+                }
+            },
             Err(reason) => {
                 answer = HelloAnswer::Refused { host_version: ProtocolVersion::CURRENT, reason }
             }
         }
+    }
+    // A newly approved device gets its secret now, once.
+    if let (Some(device_secret), HelloAnswer::Accepted { host_version, snapshot_format }) =
+        (new_secret, &answer)
+    {
+        answer = HelloAnswer::Paired {
+            host_version: *host_version,
+            snapshot_format: *snapshot_format,
+            device_secret,
+        };
     }
     let text = serde_json::to_string(&answer).expect("hello answer serialises");
     if ws.send(Message::text(text)).await.is_err() {
@@ -174,7 +195,9 @@ pub async fn serve<S>(
     static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let snapshot_format = match &answer {
-        HelloAnswer::Accepted { snapshot_format, .. } => *snapshot_format,
+        HelloAnswer::Accepted { snapshot_format, .. } | HelloAnswer::Paired { snapshot_format, .. } => {
+            *snapshot_format
+        }
         _ => SnapshotFormat::VtReemit,
     };
     let session = Session {
@@ -198,6 +221,16 @@ pub async fn serve<S>(
         Some(rev) => rev,
         None => return,
     };
+
+    // A desktop that connects while a device waits for Approve shows it too.
+    if session.client == ClientKind::Desktop {
+        for p in ctx.pairing.pending() {
+            let ev = Event::Pairing { pairing_id: p.pairing_id, node_name: p.node_name, login: p.login };
+            if ws.send(Message::text(ServerMessage::Event(ev).encode())).await.is_err() {
+                return;
+            }
+        }
+    }
 
     // A waiting Host upgrade (JRST-842): the desktop shows its restart action.
     if ctx.is_update_waiting() {
@@ -239,6 +272,9 @@ pub async fn serve<S>(
             }
             ev = events.recv() => match ev {
                 Ok(Event::RosterDelta { revision, .. }) if revision <= sent => {}
+                // Who is asking to pair is for the owner at the Mac only.
+                Ok(Event::Pairing { .. } | Event::PairingEnded { .. })
+                    if session.client == ClientKind::Device => {}
                 Ok(event) => {
                     if let Event::RosterDelta { revision, .. } = &event { sent = *revision; }
                     let text = ServerMessage::Event(event).encode();
@@ -273,6 +309,65 @@ pub async fn serve<S>(
     // leaves by `break`).
     ctx.live.detach_all(session.id);
     ctx.release_input(session.id);
+}
+
+/// Hold a device that presented a valid pairing token until the owner decides
+/// (JRST-853, ADR 0010). The token is spent first, so approve, deny and timeout
+/// all leave it spent. `Ok(Some)` = approved and stored; `Err(reason)` = refuse
+/// the device; `Ok(None)` = the device went away.
+async fn wait_for_approval<S: AsyncRead + AsyncWrite + Unpin>(
+    ctx: &Ctx,
+    ws: &mut WebSocketStream<S>,
+    stop: &mut watch::Receiver<bool>,
+    req: auth::NeedsApproval,
+) -> Result<Option<(auth::Admitted, String)>, String> {
+    if !ctx.pairing.spend(&req.token) {
+        return Err("the pairing code is not valid".to_string());
+    }
+    let (info, mut decision) = ctx.pairing.hold(&req.who.node_name, &req.who.login);
+    let pending = HelloAnswer::Pending {
+        host_version: ProtocolVersion::CURRENT,
+        message: "waiting for approval on the Mac".to_string(),
+    };
+    let text = serde_json::to_string(&pending).expect("hello answer serialises");
+    if ws.send(Message::text(text)).await.is_err() {
+        ctx.pairing.release(&info.pairing_id);
+        return Ok(None);
+    }
+    ctx.broadcast(Event::Pairing {
+        pairing_id: info.pairing_id.clone(),
+        node_name: info.node_name.clone(),
+        login: info.login.clone(),
+    });
+    let timeout = tokio::time::sleep(ctx.pairing.approval_timeout());
+    tokio::pin!(timeout);
+    let outcome = loop {
+        tokio::select! {
+            d = &mut decision => break Some(d.unwrap_or(false)),
+            _ = &mut timeout => break None,
+            _ = stop.changed() => {
+                ctx.pairing.release(&info.pairing_id);
+                ctx.broadcast(Event::PairingEnded { pairing_id: info.pairing_id });
+                return Ok(None);
+            }
+            frame = ws.next() => match frame {
+                // The device gave up: forget it.
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
+                    ctx.pairing.release(&info.pairing_id);
+                    ctx.broadcast(Event::PairingEnded { pairing_id: info.pairing_id });
+                    return Ok(None);
+                }
+                Some(Ok(_)) => {}
+            },
+        }
+    };
+    ctx.pairing.release(&info.pairing_id);
+    ctx.broadcast(Event::PairingEnded { pairing_id: info.pairing_id });
+    match outcome {
+        Some(true) => auth::approve(ctx, &req.who).map(Some),
+        Some(false) => Err(auth::DENIED.to_string()),
+        None => Err(auth::APPROVAL_TIMED_OUT.to_string()),
+    }
 }
 
 /// Send `Event::RosterFull` to this client; returns its revision, or `None` if the socket died.
