@@ -237,3 +237,35 @@ impl App {
         }
     }
 }
+
+impl App {
+    /// JRST-856: asks the Host for the Paired devices when the list is stale
+    /// (link came up or the Host said it changed), and takes the answer into
+    /// Settings. No timer; one question at a time.
+    pub(super) fn host_devices_step(&mut self, answers: &[Answer]) {
+        if self.host.take_devices_changed() {
+            self.host_devices.mark_stale();
+        }
+        let mut changed = false;
+        for a in answers.iter().filter(|a| a.pending == Pending::Devices) {
+            changed |= self.host_devices.answered(&a.response);
+        }
+        if self.host_devices.wanted(self.host.is_up()) {
+            let sent = self.host.call_tracked(jait_proto::control::Call::ListDevices, Pending::Devices);
+            if sent.is_none() {
+                self.host_devices.unsent();
+            }
+        }
+        if changed {
+            self.sync_devices_form();
+        }
+    }
+
+    /// Copies the Host's device list into the open Settings form.
+    pub(super) fn sync_devices_form(&mut self) {
+        let list = self.host_devices.list().map(|l| l.to_vec());
+        if let Some(form) = self.settings_form.as_mut() {
+            form.devices = list;
+        }
+    }
+}

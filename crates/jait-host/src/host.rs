@@ -47,6 +47,12 @@ impl Ctx {
         let _ = self.events.send(event);
     }
 
+    /// Tell every client the Paired device list changed (a device paired or
+    /// was removed). Call after the store write.
+    pub fn devices_changed(&self) {
+        self.broadcast(Event::DevicesChanged {});
+    }
+
     /// Is this Terminal Busy (a program other than the shell is running in
     /// the foreground)? The seam `close` asks before ending a shell. An Open
     /// Terminal asks its live engine; otherwise the roster's `busy` flag is

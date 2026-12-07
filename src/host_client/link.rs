@@ -42,6 +42,8 @@ pub enum Pending {
     Arrange,
     /// JRST-833: foreground pids for the Claude watcher.
     Foreground,
+    /// JRST-856: the Paired devices list for Settings.
+    Devices,
 }
 
 /// A response to a tracked call, left for the app in [`HostState::take_answers`].
@@ -76,6 +78,8 @@ pub struct HostState {
     failing: bool,
     /// Banners the Host asked for (`notify` events), waiting for the app.
     notifies: Vec<Banner>,
+    /// The Host said the Paired device list changed (JRST-856).
+    devices_changed: bool,
     /// The git bars the Host last sent (JRST-832); cleared with the connection.
     git: super::git::HostGit,
 }
@@ -105,6 +109,7 @@ impl HostState {
             crashes: Vec::new(),
             failing: false,
             notifies: Vec::new(),
+            devices_changed: false,
             git: Default::default(),
         }
     }
@@ -233,6 +238,11 @@ impl HostState {
         self.synced = false;
     }
 
+    /// True once per `DevicesChanged` event (JRST-856).
+    pub fn take_devices_changed(&mut self) -> bool {
+        std::mem::take(&mut self.devices_changed)
+    }
+
     /// Banners the Host sent since the last call, oldest first.
     pub fn take_notifies(&mut self) -> Vec<Banner> {
         std::mem::take(&mut self.notifies)
@@ -296,6 +306,10 @@ impl HostState {
                 false
             }
             Event::Host(Wire::Git { terminal_id, repo }) => self.git.apply(&terminal_id, repo),
+            Event::Host(Wire::DevicesChanged {}) => {
+                self.devices_changed = true;
+                false
+            }
             // Pairing belongs to later tickets.
             Event::Host(_) => false,
         }
