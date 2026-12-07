@@ -119,6 +119,12 @@ pub enum Call {
     /// sends exactly those (no snapshot); otherwise a snapshot, then the live
     /// stream. A Stopped Terminal is `NotFound` (use `Attach` to start it).
     Resume { terminal_id: String, last_seq: u64 },
+    /// "I'm looking at this Terminal." At most one focused Terminal per client:
+    /// a new focus replaces the old one, and disconnecting clears it. Clears the
+    /// Terminal's Needs you. When nobody holds input, this client becomes the
+    /// holder and the PTY takes its reported size; an attached holder is never
+    /// displaced. Answers `Done {}`; unknown Terminal is `NotFound`.
+    Focus { terminal_id: String },
     /// A logical key press for a Terminal. The Host encodes it with the
     /// Terminal's current emulator modes (ADR 0007) and writes it to the PTY;
     /// answers `Done {}`. Stopped Terminals answer `Refused`.
@@ -758,6 +764,15 @@ mod tests {
         assert_eq!(v["type"], "report_size");
         assert_eq!(v["cols"], 80);
         assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(5, call)));
+    }
+
+    #[test]
+    fn focus_roundtrips() {
+        let call = Call::Focus { terminal_id: "x".into() };
+        let text = Request::new(6, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "focus");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, call)));
     }
 
     #[test]

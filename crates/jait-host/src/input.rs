@@ -43,6 +43,17 @@ struct PerTerminal {
 #[derive(Debug, Default)]
 pub struct Holders {
     terminals: HashMap<String, PerTerminal>,
+    /// The one Terminal each client is looking at (session -> Terminal).
+    focus: HashMap<u64, String>,
+}
+
+/// What a focus call changed.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Focused {
+    /// The Terminal this client was focused on before, if a different one.
+    pub left: Option<String>,
+    /// Holder / resize changes (only when nobody held input).
+    pub effect: Effect,
 }
 
 impl Holders {
@@ -65,6 +76,27 @@ impl Holders {
         }
         t.holder = Some(who.clone());
         Effect { holder: Some(Some(who.holder())), resize: t.sizes.get(&who.session).copied() }
+    }
+
+    /// `who` focuses `terminal`, replacing its previous focus. When nobody
+    /// holds input and `open`, `who` becomes the holder (the PTY then takes
+    /// its reported size); an attached holder is left alone.
+    pub fn focus(&mut self, terminal: &str, who: &Who, open: bool) -> Focused {
+        let prev = self.focus.insert(who.session, terminal.to_string());
+        let left = prev.filter(|p| p != terminal);
+        let unheld = self.holder_of(terminal).is_none();
+        let effect = if open && unheld { self.take(terminal, who) } else { Effect::default() };
+        Focused { left, effect }
+    }
+
+    /// Does any client have `terminal` focused?
+    pub fn is_focused(&self, terminal: &str) -> bool {
+        self.focus.values().any(|t| t == terminal)
+    }
+
+    /// A client went away: drop its focus. Returns the Terminal it had focused.
+    pub fn release_focus(&mut self, session: u64) -> Option<String> {
+        self.focus.remove(&session)
     }
 
     pub fn holder_of(&self, terminal: &str) -> Option<&Who> {
@@ -94,6 +126,7 @@ impl Holders {
     /// The Terminal stopped or was closed: nobody holds it any more.
     pub fn forget_terminal(&mut self, terminal: &str) {
         self.terminals.remove(terminal);
+        self.focus.retain(|_, t| t != terminal);
     }
 }
 
@@ -138,6 +171,33 @@ mod tests {
         assert_eq!(h.report("t", &b, size(40)).resize, None);
         assert_eq!(h.report("t", &a, size(90)).resize, Some(size(90)));
         assert_eq!(h.report("t", &a, size(90)).resize, None);
+    }
+
+    #[test]
+    fn focus_replaces_the_previous_focus() {
+        let mut h = Holders::default();
+        let a = who(1, ClientKind::Desktop, None);
+        assert_eq!(h.focus("t1", &a, true).left, None);
+        assert_eq!(h.focus("t1", &a, true).left, None);
+        assert_eq!(h.focus("t2", &a, true).left.as_deref(), Some("t1"));
+        assert!(!h.is_focused("t1") && h.is_focused("t2"));
+        assert_eq!(h.release_focus(1).as_deref(), Some("t2"));
+        assert!(!h.is_focused("t2"));
+    }
+
+    #[test]
+    fn focus_takes_an_unheld_terminal_but_never_steals() {
+        let mut h = Holders::default();
+        let (a, b) = (who(1, ClientKind::Desktop, None), who(2, ClientKind::Device, Some("p")));
+        h.report("t", &b, size(40));
+        let f = h.focus("t", &b, true);
+        assert_eq!(f.effect.resize, Some(size(40)));
+        assert_eq!(f.effect.holder, Some(Some(b.holder())));
+        assert_eq!(h.focus("t", &a, true).effect, Effect::default());
+        assert_eq!(h.holder_of("t").unwrap().session, 2);
+        // Not open: focus is recorded, nobody becomes holder.
+        assert_eq!(h.focus("u", &a, false).effect, Effect::default());
+        assert!(h.holder_of("u").is_none());
     }
 
     #[test]
