@@ -8,7 +8,8 @@ use std::time::Instant;
 
 use super::program::{ProgramKind, ProgramKinds, ProgramNames};
 use super::sampler::CpuSampler;
-use super::{TerminalId, Terminals};
+use super::engine::Foreground;
+use super::TerminalId;
 
 /// The latest reading of one Terminal's foreground program.
 #[derive(Debug, Clone)]
@@ -44,15 +45,14 @@ impl ActivityProbe {
         self.latest.is_empty()
     }
 
-    /// One tick: read the program name and kind of every Open Terminal that
+    /// One tick, given each Open Terminal's foreground read: read the program name and kind of every Open Terminal that
     /// has a foreground group, and sample the CPU of the Busy ones only.
     /// Terminals that are gone, and groups that are gone, are forgotten.
-    pub fn sample(&mut self, terminals: &Terminals, now: Instant) {
+    pub fn sample(&mut self, foregrounds: impl IntoIterator<Item = (TerminalId, Foreground)>, now: Instant) {
         let mut fresh = HashMap::new();
         let mut live = Vec::new();
         let mut busy_pgids = Vec::new();
-        for id in terminals.ids() {
-            let Some(fg) = terminals.foreground(id) else { continue };
+        for (id, fg) in foregrounds {
             let Some(pgid) = fg.pgid else { continue };
             live.push(pgid);
             let app = fg.report.as_ref().map(|p| p.app.as_str()).filter(|a| !a.is_empty());
@@ -76,7 +76,8 @@ impl ActivityProbe {
         self.latest.retain(|id, _| keep(*id));
     }
 
-    #[cfg(test)]
+    /// For tests (the app's included) that need a reading without real processes.
+    #[doc(hidden)]
     pub fn insert(&mut self, id: TerminalId, activity: Activity) {
         self.latest.insert(id, activity);
     }

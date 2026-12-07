@@ -4,6 +4,10 @@ use std::sync::Arc;
 
 pub type Rgb = [u8; 3];
 
+/// Local id of one Terminal, unique for the life of the process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TerminalId(pub u64);
+
 /// A run of cells on one row sharing a style.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Run {

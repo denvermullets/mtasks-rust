@@ -8,6 +8,7 @@
 //!
 //! Ported from the JRST-328 spike. Nothing here runs on tokio.
 pub mod emulator;
+pub mod snapshot;
 
 use crate::types::*;
 use emulator::{Emulator, SCROLLBACK_ROWS};
