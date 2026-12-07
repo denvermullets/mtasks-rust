@@ -607,6 +607,8 @@ pub enum Message {
     UpdaterWoke,
     /// The Claude watcher's channel: its command sender, then its events.
     Claude(crate::claude::watcher::Output),
+    /// Dev-switch Terminal Host connection (JAIT_DEV_HOST=1).
+    HostClient(crate::host_client::Event),
     /// A pinned Claude panel's session row from the Session archive.
     ClaudeArchived(String, Option<Box<crate::db::claude_archive::ClaudeSession>>),
     /// Whether Claude Code still keeps an ended session's transcript file
@@ -1422,6 +1424,8 @@ pub struct App {
     updater: crate::updater::machine::UpdaterState,
     /// The Claude watcher's command channel, once it has started (project 348).
     claude_watcher: Option<crate::claude::watcher::CommandSender>,
+    /// Dev-switch Host connection: the call handle once `hello` is accepted.
+    host_handle: Option<crate::host_client::Handle>,
     /// Claude sessions running on this device now, as the watcher last said.
     claude_live: Vec<crate::claude::watcher::LiveSession>,
     /// The account's Usage as the watcher last read it.
@@ -4620,6 +4624,7 @@ impl App {
             sync_paused_auth: false,
             updater,
             claude_watcher: None,
+            host_handle: None,
             claude_live: Vec::new(),
             claude_usage: crate::claude::watcher::UsageState::NotSetUp,
             claude_gauges: Default::default(),
@@ -4928,6 +4933,10 @@ impl App {
             self.updater_subscription(),
             Subscription::run(crate::claude::watcher::stream).map(Message::Claude),
         ];
+        // Dev switch: off means no Host and no subscription at all.
+        if crate::host_client::enabled() {
+            subs.push(Subscription::run(crate::host_client::stream).map(Message::HostClient));
+        }
         // A form chip holds the keyboard until the mouse is used.
         if self.form_chip_focused() {
             subs.push(event::listen_with(|e, _status, _id| match e {
@@ -8731,6 +8740,16 @@ impl App {
             Message::UpdateAutoCheckToggled(on) => return self.update_auto_check_toggled(on),
             Message::UpdaterTick => return self.updater_background(updater_wiring::Trigger::Tick),
             Message::Claude(output) => return self.claude_output(output),
+            Message::HostClient(event) => match event {
+                crate::host_client::Event::Connected(handle) => self.host_handle = Some(handle),
+                crate::host_client::Event::Failed(why) => {
+                    self.host_handle = None;
+                    eprintln!("Terminal Host (dev switch): {why}");
+                }
+                crate::host_client::Event::Disconnected => self.host_handle = None,
+                // Roster and calls arrive with JRST-817.
+                crate::host_client::Event::Response(_) | crate::host_client::Event::Host(_) => {}
+            },
             Message::ClaudeArchived(id, row) => return self.claude_archived(id, row),
             Message::ClaudeTranscript(msg) => return self.claude_transcript_msg(msg),
             Message::ClaudeFileGone(id, gone) => self.claude_transcripts.set_gone(&id, gone),
