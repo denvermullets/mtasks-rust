@@ -33,6 +33,8 @@ pub enum Pending {
     Create,
     /// JRST-826: a Close; NeedsConfirm turns into the Busy confirm.
     Close,
+    /// JRST-821: a Resume; NotFound falls back to Attach.
+    Resume,
 }
 
 /// A response to a tracked call, left for the app in [`HostState::take_answers`].
@@ -57,6 +59,9 @@ pub struct HostState {
     answers: Vec<Answer>,
     /// Whether the import was sent on this connection (at most once each).
     import_tried: bool,
+    /// The roster was replaced in full on this connection (JRST-821: attach
+    /// decisions wait for it; the stored roster may be stale).
+    synced: bool,
 }
 
 // The reads below are the API later Host tickets (818-833) build on.
@@ -72,6 +77,7 @@ impl HostState {
             pending: HashMap::new(),
             answers: Vec::new(),
             import_tried: false,
+            synced: false,
         }
     }
 
@@ -162,6 +168,12 @@ impl HostState {
         self.pending.clear();
         self.answers.clear();
         self.import_tried = false;
+        self.synced = false;
+    }
+
+    /// Whether this connection has delivered the full roster.
+    pub fn roster_synced(&self) -> bool {
+        self.synced
     }
 
     /// Fold in one connection event. Returns whether anything the UI shows
@@ -191,6 +203,7 @@ impl HostState {
             }
             Event::Host(Wire::RosterFull { revision, terminals }) => {
                 self.pending.retain(|_, p| *p != Pending::Resync);
+                self.synced = true;
                 self.roster.apply_full(revision, terminals) == Applied::Changed
             }
             Event::Host(Wire::RosterDelta { revision, upserted, removed }) => {

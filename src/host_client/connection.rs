@@ -104,7 +104,9 @@ pub(super) async fn serve(
     mut ws: WebSocketStream<UnixStream>,
     out: &mut iced_mpsc::Sender<Event>,
 ) -> Result<(), String> {
-    let hello = serde_json::to_string(&Hello::new(ClientKind::Desktop)).map_err(|e| e.to_string())?;
+    let mut hello = Hello::new(ClientKind::Desktop);
+    hello.resume = super::resume::current();
+    let hello = serde_json::to_string(&hello).map_err(|e| e.to_string())?;
     ws.send(Ws::text(hello)).await.map_err(|e| format!("hello send failed: {e}"))?;
     loop {
         match ws.next().await {
