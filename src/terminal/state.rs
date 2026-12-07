@@ -24,6 +24,8 @@ use super::attention::{self, Need};
 use super::status::{self, Notify};
 use super::chip_drag::ChipDrag;
 use super::claude_panel::ClaudeMode;
+use jait_proto::control::Call;
+
 use super::input::{self, Route};
 use super::links::Link;
 use super::pane_tree::{
@@ -376,6 +378,9 @@ pub struct TerminalState {
     expected: Vec<(String, Scope, usize)>,
     /// JRST-826: Host calls the strip's changes call for (`take_outgoing`).
     outgoing: Vec<HostOp>,
+    /// JRST-823: input for Host Terminals, in order, for the app to send
+    /// (`host_input`). Drained, so its capacity is reused.
+    host_input: Vec<jait_proto::control::Call>,
     /// For the app to show (`take_notices`).
     notices: Vec<String>,
     panel: PanelState,
@@ -476,6 +481,7 @@ impl TerminalState {
             host_facts: None,
             expected: Vec::new(),
             outgoing: Vec::new(),
+            host_input: Vec::new(),
             notices: Vec::new(),
             panel: PanelState::default(),
             dock: Dock::Bottom,
@@ -707,7 +713,11 @@ impl TerminalState {
             TerminalMessage::Wheel(..) | TerminalMessage::Mouse(..) if self.is_dragging_chip() => {}
             TerminalMessage::Wheel(slot, w) => {
                 if let Some(id) = self.shown.get(slot).copied().flatten() {
-                    self.terminals.wheel(id, w);
+                    if let Some(key) = self.host_key(id) {
+                        self.host_wheel(id, key, w);
+                    } else {
+                        self.terminals.wheel(id, w);
+                    }
                 }
             }
             TerminalMessage::Mouse(slot, m) => {
@@ -717,7 +727,15 @@ impl TerminalState {
                     self.focused = true;
                 }
                 if let Some(id) = self.shown.get(slot).copied().flatten() {
-                    self.terminals.mouse(id, m);
+                    if let Some(key) = self.host_key(id) {
+                        // Only a program that tracks the mouse hears it; the
+                        // rest is selection, which stays here (JRST-822).
+                        if self.mirrors.tracks_mouse(&key) {
+                            self.host_input.push(Call::Mouse { terminal_id: key, mouse: input::host_mouse(m) });
+                        }
+                    } else {
+                        self.terminals.mouse(id, m);
+                    }
                 }
             }
             TerminalMessage::Focus(slot) => {
@@ -1138,7 +1156,11 @@ impl TerminalState {
                     Route::OpenSessionArchive => return Task::done(Message::OpenSessionArchive),
                     Route::Send(key) => {
                         if let Some(id) = self.focused_terminal() {
-                            self.terminals.send_key(id, key);
+                            if let Some(terminal_id) = self.host_key(id) {
+                                self.host_input.push(Call::Key { terminal_id, key: input::host_key(key) });
+                            } else {
+                                self.terminals.send_key(id, key);
+                            }
                         }
                     }
                     Route::Ignore => {}
@@ -1151,7 +1173,7 @@ impl TerminalState {
             // image. Without bracketed paste nothing is sent.
             TerminalMessage::Pasted(text) => {
                 if let Some(id) = self.focused_terminal() {
-                    self.terminals.paste(id, text.unwrap_or_default());
+                    self.paste_into(id, text.unwrap_or_default());
                 }
             }
             TerminalMessage::Copied(Some(text)) if !text.is_empty() => {
@@ -2136,7 +2158,7 @@ impl TerminalState {
         else {
             return false;
         };
-        self.terminals.paste(id, text);
+        self.paste_into(id, text);
         self.focused = true;
         true
     }
@@ -2707,6 +2729,41 @@ impl TerminalState {
         self.mirrors.to_attach(&wanted)
     }
 
+    /// The Host's key for `id` when its input goes to the Host (JRST-823): it
+    /// is a Host Terminal with no shell here, or its mirror is drawn. `None`
+    /// for a local Terminal, with no allocation on that path.
+    fn host_key(&self, id: TerminalId) -> Option<String> {
+        if self.hosted.is_empty() && self.mirrors.is_empty() {
+            return None;
+        }
+        let key = self.roster.key_of(id)?;
+        (self.hosted.contains(&key) || self.mirrors.is_drawn(&key)).then_some(key)
+    }
+
+    fn paste_into(&mut self, id: TerminalId, text: String) {
+        match self.host_key(id) {
+            Some(terminal_id) => self.host_input.push(Call::Paste { terminal_id, text }),
+            None => self.terminals.paste(id, text),
+        }
+    }
+
+    /// A wheel over a Host Terminal: to the Host while the program owns it
+    /// (mouse tracking or a full-screen program), else it scrolls the
+    /// mirror's own history.
+    fn host_wheel(&mut self, id: TerminalId, key: String, w: WheelInput) {
+        if self.mirrors.wheel_to_host(&key) {
+            self.host_input.push(Call::Wheel { terminal_id: key, wheel: input::host_wheel(w) });
+        } else if self.mirrors.scroll_local(&key, w) {
+            self.refresh_frame_of(id);
+        }
+    }
+
+    /// Input for Host Terminals since the last call, oldest first. The app
+    /// sends each as an untracked call.
+    pub fn host_input(&mut self) -> std::vec::Drain<'_, Call> {
+        self.host_input.drain(..)
+    }
+
     /// The connection ended: drop every mirror (the local Terminals draw again).
     pub fn host_reset(&mut self) {
         if !self.mirrors.is_empty() {
@@ -2894,6 +2951,27 @@ mod tests {
         t.host_closed("h1");
         assert!(t.id_of_key("h1").is_none());
         assert_eq!(t.shown[slot], None);
+    }
+
+    #[test]
+    fn paste_into_a_host_terminal_is_queued_for_the_host_not_the_local_engine() {
+        use jait_proto::control::Call;
+        let mut t = TerminalState::new();
+        let scope = a();
+        let (_, slot) = t.host_create(&TerminalMessage::New, &scope).expect("a call");
+        t.host_expect("h1".into(), scope.clone(), slot);
+        t.host_adopt("h1", "Terminal 1", scope.tab);
+        assert!(t.host_place_expected());
+        let id = t.id_of_key("h1").unwrap();
+        t.focus_slot(slot);
+        assert_eq!(t.focused_terminal(), Some(id));
+        let _ = t.update(TerminalMessage::Pasted(Some("hello".into())), Some(&scope));
+        // Mouse and wheel with no tracking program (no mirror yet) send nothing.
+        let m = MouseInput { action: MouseAction::Move, col: 1, row: 1, mods: Default::default() };
+        let _ = t.update(TerminalMessage::Mouse(slot, m), Some(&scope));
+        let calls: Vec<Call> = t.host_input().collect();
+        assert_eq!(calls, vec![Call::Paste { terminal_id: "h1".into(), text: "hello".into() }]);
+        assert_eq!(t.host_input().count(), 0);
     }
 
     #[test]
