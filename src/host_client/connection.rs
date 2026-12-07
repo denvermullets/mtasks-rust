@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use iced::futures::channel::mpsc as iced_mpsc;
 use iced::futures::Stream;
 use jait_host::store::DataDir;
@@ -21,27 +21,33 @@ use super::{login_item, spawn, Event, Handle};
 /// right after spawning it. (Not a poll: it ends as soon as the socket is up.)
 const START_WAIT: Duration = Duration::from_secs(5);
 const START_STEP: Duration = Duration::from_millis(50);
+/// Stop adding to one binary batch past this many bytes (keeps the UI fed during a flood).
+const BATCH_BYTES: usize = 512 * 1024;
 
 /// The subscription stream. Emits events until the connection ends, then parks.
-pub fn stream() -> impl Stream<Item = Event> {
-    iced::stream::channel(32, |mut out: iced_mpsc::Sender<Event>| async move {
+pub fn stream(answer: login_item::Answer) -> impl Stream<Item = Event> {
+    iced::stream::channel(32, move |mut out: iced_mpsc::Sender<Event>| async move {
         let socket = DataDir::resolve().socket_path();
         let mut child = None;
         let ws = match UnixStream::connect(&socket).await {
             Ok(s) => upgrade(s).await,
-            // Dev switch: our own child. Otherwise the Login Item is the Host:
-            // make sure it is registered (a no-op when it is) and wait for it.
-            Err(_) if super::enabled() => match spawn::start() {
-                Ok(c) => {
-                    child = Some(c);
-                    connect_fresh(&socket, child.as_mut()).await
+            // No Host listening: our own child (dev switch, "Not now") or the
+            // Login Item (register it and wait for launchd).
+            Err(_) => match login_item::when_absent(login_item::startup_now(answer)) {
+                Some(login_item::Absent::Register) => {
+                    let registered = tokio::task::spawn_blocking(login_item::register_now).await;
+                    match registered.map(login_item::after_register) {
+                        Ok(login_item::AfterRegister::Connect) => connect_fresh(&socket, None).await,
+                        // The user turned the Login Item off: run our own child.
+                        Ok(login_item::AfterRegister::SpawnChild) => {
+                            spawn_and_connect(&socket, &mut child).await
+                        }
+                        Ok(login_item::AfterRegister::Fail(why)) => Err(why),
+                        Err(e) => Err(e.to_string()),
+                    }
                 }
-                Err(e) => Err(e),
-            },
-            Err(_) => match tokio::task::spawn_blocking(login_item::register_now).await {
-                Ok(login_item::Registered::Failed(why)) => Err(why),
-                Ok(_) => connect_fresh(&socket, None).await,
-                Err(e) => Err(e.to_string()),
+                Some(login_item::Absent::SpawnChild) => spawn_and_connect(&socket, &mut child).await,
+                None => Err("the Terminal host is not enabled".into()),
             },
         };
         let result = match ws {
@@ -54,6 +60,14 @@ pub fn stream() -> impl Stream<Item = Event> {
         let _child = child;
         std::future::pending::<()>().await;
     })
+}
+
+async fn spawn_and_connect(
+    socket: &Path,
+    child: &mut Option<tokio::process::Child>,
+) -> Result<WebSocketStream<UnixStream>, String> {
+    *child = Some(spawn::start()?);
+    connect_fresh(socket, child.as_mut()).await
 }
 
 async fn upgrade(stream: UnixStream) -> Result<WebSocketStream<UnixStream>, String> {
@@ -127,8 +141,57 @@ pub(super) async fn serve(
                         return Ok(());
                     }
                 }
-                // Binary frames (terminal streams) are for later tickets.
-                Some(Ok(Ws::Binary(_) | Ws::Ping(_) | Ws::Pong(_) | Ws::Frame(_))) => {}
+                // Terminal stream frames: take everything already waiting on
+                // the socket as one batch, so a flood is one UI wake, not one
+                // per 64 KB frame.
+                Some(Ok(Ws::Binary(first))) => {
+                    let mut batch = vec![first.to_vec()];
+                    let mut bytes = batch[0].len();
+                    let mut closed = false;
+                    while bytes < BATCH_BYTES {
+                        match ws.next().now_or_never() {
+                            Some(Some(Ok(Ws::Binary(b)))) => {
+                                bytes += b.len();
+                                batch.push(b.to_vec());
+                            }
+                            Some(Some(Ok(Ws::Ping(_) | Ws::Pong(_) | Ws::Frame(_)))) => {}
+                            // A text message in the middle: flush the batch first
+                            // (order matters), forward it, and end the batch.
+                            Some(Some(Ok(Ws::Text(t)))) => {
+                                if out.send(Event::Binary(std::mem::take(&mut batch))).await.is_err() {
+                                    return Ok(());
+                                }
+                                match ServerMessage::decode(t.as_str()) {
+                                    Ok(Decoded::Message(ServerMessage::Response(r))) => {
+                                        if out.send(Event::Response(r)).await.is_err() {
+                                            return Ok(());
+                                        }
+                                    }
+                                    Ok(Decoded::Message(ServerMessage::Event(e))) => {
+                                        if out.send(Event::Host(e)).await.is_err() {
+                                            return Ok(());
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                                break;
+                            }
+                            Some(Some(Ok(Ws::Close(_)))) | Some(None) => {
+                                closed = true;
+                                break;
+                            }
+                            Some(Some(Err(e))) => return Err(format!("socket error: {e}")),
+                            None => break,
+                        }
+                    }
+                    if !batch.is_empty() && out.send(Event::Binary(batch)).await.is_err() {
+                        return Ok(());
+                    }
+                    if closed {
+                        return Ok(());
+                    }
+                }
+                Some(Ok(Ws::Ping(_) | Ws::Pong(_) | Ws::Frame(_))) => {}
                 Some(Ok(Ws::Close(_))) | None => return Ok(()),
                 Some(Err(e)) => return Err(format!("socket error: {e}")),
             },

@@ -17,6 +17,7 @@ mod chip_drag;
 pub mod claude_panel;
 pub use jait_term::git;
 mod input;
+pub mod mirror;
 mod palette;
 pub mod pane_tree;
 pub mod panel;

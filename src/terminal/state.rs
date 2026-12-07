@@ -384,6 +384,8 @@ pub struct TerminalState {
     shown: panel::Panes,
     sent_visible: HashMap<TerminalId, bool>,
     sent_size: HashMap<TerminalId, (u16, u16)>,
+    /// Mirrors of attached Host Terminals (JRST-820). Empty with the Host switch off.
+    mirrors: super::mirror::Mirrors,
     theme_key: &'static str,
     error: Option<String>,
     /// Restored Terminals whose shell failed to start; `sync` doesn't retry
@@ -468,6 +470,7 @@ impl TerminalState {
             shown: [None; MAX_PANES],
             sent_visible: HashMap::new(),
             sent_size: HashMap::new(),
+            mirrors: super::mirror::Mirrors::default(),
             theme_key: t::tok().key,
             error: None,
             start_failed: Vec::new(),
@@ -2488,8 +2491,47 @@ impl TerminalState {
         let Some(slot) = self.shown.iter().position(|p| *p == Some(id)) else {
             return;
         };
+        // A Host Terminal with a snapshot draws from its mirror (JRST-820).
+        if !self.mirrors.is_empty() {
+            let mirrored = self.roster.key_of(id).and_then(|key| self.mirrors.frame(&key));
+            if let Some(frame) = mirrored {
+                self.panes[slot].show(frame);
+                return;
+            }
+        }
         if let Some(frame) = self.terminals.frame(id) {
             self.panes[slot].show(frame);
+        }
+    }
+
+    /// Binary messages from the Host. Redraws the shown Panes only when a
+    /// mirror got new bytes; returns whether it did.
+    pub fn host_binary(&mut self, messages: &[Vec<u8>]) -> bool {
+        if self.mirrors.is_empty() || !self.mirrors.on_binary(messages, &active_term_theme()) {
+            return false;
+        }
+        self.refresh_frame();
+        true
+    }
+
+    /// The shown Panes' Terminals that `in_host` knows and that still need an
+    /// `Attach` (JRST-821 narrows this to the active Tab's Panes).
+    pub fn host_to_attach(&mut self, in_host: impl Fn(&str) -> bool) -> Vec<String> {
+        let wanted: Vec<String> = self
+            .shown
+            .iter()
+            .flatten()
+            .filter_map(|id| self.roster.key_of(*id))
+            .filter(|key| in_host(key))
+            .collect();
+        self.mirrors.to_attach(&wanted)
+    }
+
+    /// The connection ended: drop every mirror (the local Terminals draw again).
+    pub fn host_reset(&mut self) {
+        if !self.mirrors.is_empty() {
+            self.mirrors.reset();
+            self.refresh_frame();
         }
     }
 }

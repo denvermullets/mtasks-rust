@@ -30,6 +30,7 @@ use jait_proto::control::{Call, Event as HostEvent, Request, RequestId, Response
 use tokio::sync::mpsc;
 
 pub use connection::stream;
+pub use spawn::stop_owned;
 #[allow(unused_imports)]
 pub use link::{Answer, HostState, Link, Pending};
 #[allow(unused_imports)]
@@ -40,10 +41,10 @@ pub fn enabled() -> bool {
     cfg!(debug_assertions) && is_on(std::env::var("JAIT_DEV_HOST").ok().as_deref())
 }
 
-/// Whether the app runs the connection task: the dev switch, or the user
-/// allowed the Login Item in a bundled build.
+/// Whether the app runs the connection task: the dev switch, or a bundled
+/// build whose user answered the question (Login Item, or "Not now" child).
 pub fn wanted(answer: login_item::Answer) -> bool {
-    enabled() || login_item::startup_now(answer) == login_item::Startup::Register
+    enabled() || login_item::when_absent(login_item::startup_now(answer)).is_some()
 }
 
 fn is_on(value: Option<&str>) -> bool {
@@ -59,6 +60,9 @@ pub enum Event {
     Response(Response),
     /// A Host-pushed event (roster, notify, ...).
     Host(HostEvent),
+    /// Terminal stream frames (binary WebSocket messages), batched: everything
+    /// that was already waiting on the socket arrives as one event.
+    Binary(Vec<Vec<u8>>),
     /// The Host could not be started, reached, or refused us.
     Failed(String),
     /// The connection closed after it was up.

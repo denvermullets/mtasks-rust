@@ -41,8 +41,45 @@ pub enum Startup {
     /// Register the Login Item (idempotent) and connect to it.
     Register,
     /// Run the Host as a child of the app and stop it on a Clean quit
-    /// (the dev switch, and "Not now": JRST-836 wires the latter).
+    /// (the dev switch, and "Not now", JRST-836).
     SpawnChild,
+}
+
+/// What to do when nothing is listening on the Host socket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Absent {
+    /// Start the Host as the app's own child (stopped on a Clean quit).
+    SpawnChild,
+    /// Register the Login Item and wait for launchd to start it.
+    Register,
+}
+
+/// Pure: the action for an absent Host, given the startup mode. `Off` and
+/// `Ask` never run the connection task, so they have no action.
+pub fn when_absent(startup: Startup) -> Option<Absent> {
+    match startup {
+        Startup::SpawnChild => Some(Absent::SpawnChild),
+        Startup::Register => Some(Absent::Register),
+        Startup::Off | Startup::Ask => None,
+    }
+}
+
+/// What follows a registration attempt (ADR 0008). A Login Item the user
+/// turned off in System Settings reads as awaiting approval: the app then
+/// runs the Host itself, only while it is open, instead of leaving none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AfterRegister {
+    Connect,
+    SpawnChild,
+    Fail(String),
+}
+
+pub fn after_register(r: Registered) -> AfterRegister {
+    match r {
+        Registered::Yes => AfterRegister::Connect,
+        Registered::NeedsApproval => AfterRegister::SpawnChild,
+        Registered::Failed(why) => AfterRegister::Fail(why),
+    }
 }
 
 /// A release build running from inside a `.app` bundle may register.
@@ -289,5 +326,25 @@ mod tests {
         assert_eq!(ensure_registered(&f), Registered::Failed("boom".into()));
         let g = Fake::new(Status::NotRegistered, Ok(Status::NotFound));
         assert!(matches!(ensure_registered(&g), Registered::Failed(_)));
+    }
+
+    #[test]
+    fn absent_host_action_follows_startup() {
+        assert_eq!(when_absent(Startup::SpawnChild), Some(Absent::SpawnChild));
+        assert_eq!(when_absent(Startup::Register), Some(Absent::Register));
+        assert_eq!(when_absent(Startup::Ask), None);
+        assert_eq!(when_absent(Startup::Off), None);
+    }
+
+    #[test]
+    fn not_now_spawns_a_child_in_a_bundled_build() {
+        assert_eq!(startup(true, false, Answer::Declined), Startup::SpawnChild);
+    }
+
+    #[test]
+    fn a_login_item_turned_off_falls_back_to_a_child() {
+        assert_eq!(after_register(Registered::Yes), AfterRegister::Connect);
+        assert_eq!(after_register(Registered::NeedsApproval), AfterRegister::SpawnChild);
+        assert_eq!(after_register(Registered::Failed("x".into())), AfterRegister::Fail("x".into()));
     }
 }
