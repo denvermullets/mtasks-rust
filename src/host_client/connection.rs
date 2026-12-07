@@ -23,25 +23,29 @@ const START_WAIT: Duration = Duration::from_secs(5);
 const START_STEP: Duration = Duration::from_millis(50);
 
 /// The subscription stream. Emits events until the connection ends, then parks.
-pub fn stream() -> impl Stream<Item = Event> {
-    iced::stream::channel(32, |mut out: iced_mpsc::Sender<Event>| async move {
+pub fn stream(answer: login_item::Answer) -> impl Stream<Item = Event> {
+    iced::stream::channel(32, move |mut out: iced_mpsc::Sender<Event>| async move {
         let socket = DataDir::resolve().socket_path();
         let mut child = None;
         let ws = match UnixStream::connect(&socket).await {
             Ok(s) => upgrade(s).await,
-            // Dev switch: our own child. Otherwise the Login Item is the Host:
-            // make sure it is registered (a no-op when it is) and wait for it.
-            Err(_) if super::enabled() => match spawn::start() {
-                Ok(c) => {
-                    child = Some(c);
-                    connect_fresh(&socket, child.as_mut()).await
+            // No Host listening: our own child (dev switch, "Not now") or the
+            // Login Item (register it and wait for launchd).
+            Err(_) => match login_item::when_absent(login_item::startup_now(answer)) {
+                Some(login_item::Absent::Register) => {
+                    let registered = tokio::task::spawn_blocking(login_item::register_now).await;
+                    match registered.map(login_item::after_register) {
+                        Ok(login_item::AfterRegister::Connect) => connect_fresh(&socket, None).await,
+                        // The user turned the Login Item off: run our own child.
+                        Ok(login_item::AfterRegister::SpawnChild) => {
+                            spawn_and_connect(&socket, &mut child).await
+                        }
+                        Ok(login_item::AfterRegister::Fail(why)) => Err(why),
+                        Err(e) => Err(e.to_string()),
+                    }
                 }
-                Err(e) => Err(e),
-            },
-            Err(_) => match tokio::task::spawn_blocking(login_item::register_now).await {
-                Ok(login_item::Registered::Failed(why)) => Err(why),
-                Ok(_) => connect_fresh(&socket, None).await,
-                Err(e) => Err(e.to_string()),
+                Some(login_item::Absent::SpawnChild) => spawn_and_connect(&socket, &mut child).await,
+                None => Err("the Terminal host is not enabled".into()),
             },
         };
         let result = match ws {
@@ -54,6 +58,14 @@ pub fn stream() -> impl Stream<Item = Event> {
         let _child = child;
         std::future::pending::<()>().await;
     })
+}
+
+async fn spawn_and_connect(
+    socket: &Path,
+    child: &mut Option<tokio::process::Child>,
+) -> Result<WebSocketStream<UnixStream>, String> {
+    *child = Some(spawn::start()?);
+    connect_fresh(socket, child.as_mut()).await
 }
 
 async fn upgrade(stream: UnixStream) -> Result<WebSocketStream<UnixStream>, String> {
