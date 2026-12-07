@@ -6,6 +6,7 @@
 //! - `engine::emulator`: `Emulator`, all the libghostty-vt work, fed bytes with no PTY.
 //! - `sampler`, `program`, `activity`: CPU sampling and foreground program detection.
 //! - `attention`, `status`: the Need badge fold and the Needs you / Working / Idle rules.
+//! - `git`: a Terminal's repo state for the pane's git bar (probe + parsers, no Iced).
 //! - `pointer`: pointer routing rules. `contrast`: the draw-time contrast floor.
 //!
 //! Only `engine.rs` and `engine/` name `libghostty-vt` and `portable-pty`.
@@ -13,6 +14,7 @@ pub mod activity;
 pub mod attention;
 pub mod contrast;
 pub mod engine;
+pub mod git;
 pub mod links;
 pub mod pointer;
 pub mod program;
