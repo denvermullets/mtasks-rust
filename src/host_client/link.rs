@@ -2,7 +2,9 @@
 //! `App.host` owns one; `Message::HostClient` events go through [`HostState::on_event`].
 //! Plain (no I/O beyond queueing a call on the handle), so it is unit-tested.
 
-use jait_proto::control::{Call, Event as Wire, RequestId, RosterResult};
+use std::collections::HashMap;
+
+use jait_proto::control::{Call, Event as Wire, RequestId, Response, RosterResult};
 
 use super::roster::{Applied, HostRoster};
 use super::{Event, Handle};
@@ -19,6 +21,23 @@ pub enum Link {
     Down { why: String },
 }
 
+/// What a tracked call is for. Later tickets add a variant per call whose
+/// response they need (set_tabs, ...); see [`HostState::call_tracked`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pending {
+    /// Repairs a missed roster delta; handled inside `HostState`.
+    Resync,
+    /// JRST-818: the one-time import of the app's Terminal records.
+    Import,
+}
+
+/// A response to a tracked call, left for the app in [`HostState::take_answers`].
+#[derive(Debug, Clone)]
+pub struct Answer {
+    pub pending: Pending,
+    pub response: Response,
+}
+
 #[derive(Debug)]
 pub struct HostState {
     link: Link,
@@ -27,8 +46,13 @@ pub struct HostState {
     /// Bumped by Retry; it is the connection subscription's identity, so a new
     /// value makes iced drop the old connection task and start a fresh one.
     attempt: u64,
-    /// The `Call::List` sent to repair a missed delta, if one is out.
-    resync: Option<RequestId>,
+    /// Calls sent through `call_tracked` that have no response yet. Dropped on
+    /// disconnect: a response can only arrive on the connection it was sent on.
+    pending: HashMap<RequestId, Pending>,
+    /// Responses to tracked calls, waiting for the app to take them.
+    answers: Vec<Answer>,
+    /// Whether the import was sent on this connection (at most once each).
+    import_tried: bool,
 }
 
 // The reads below are the API later Host tickets (818-833) build on.
@@ -41,7 +65,9 @@ impl HostState {
             roster: HostRoster::default(),
             handle: None,
             attempt: 0,
-            resync: None,
+            pending: HashMap::new(),
+            answers: Vec::new(),
+            import_tried: false,
         }
     }
 
@@ -90,8 +116,48 @@ impl HostState {
         self.attempt += 1;
         self.link = Link::Connecting;
         self.handle = None;
-        self.resync = None;
+        self.reset_connection();
         true
+    }
+
+    /// Send `call` and remember what it is for. Its response is handed back by
+    /// [`take_answers`](Self::take_answers) (`Pending::Resync` stays internal).
+    /// `None` when not connected.
+    pub fn call_tracked(&mut self, call: Call, pending: Pending) -> Option<RequestId> {
+        let id = self.handle.as_ref()?.call(call);
+        self.pending.insert(id, pending);
+        Some(id)
+    }
+
+    /// Responses to tracked calls since the last take, in arrival order.
+    pub fn take_answers(&mut self) -> Vec<Answer> {
+        std::mem::take(&mut self.answers)
+    }
+
+    /// Whether the import was already sent on this connection.
+    pub fn import_tried(&self) -> bool {
+        self.import_tried
+    }
+
+    /// Send the one-time import (at most once per connection, so a refusal
+    /// is not repeated until the next connect).
+    pub fn send_import(&mut self, terminals: Vec<jait_proto::control::ImportTerminal>) -> bool {
+        if self.import_tried {
+            return false;
+        }
+        match self.call_tracked(Call::Import { terminals }, Pending::Import) {
+            Some(_) => {
+                self.import_tried = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn reset_connection(&mut self) {
+        self.pending.clear();
+        self.answers.clear();
+        self.import_tried = false;
     }
 
     /// Fold in one connection event. Returns whether anything the UI shows
@@ -99,6 +165,7 @@ impl HostState {
     pub fn on_event(&mut self, event: Event) -> bool {
         match event {
             Event::Connected(handle) => {
+                self.reset_connection();
                 self.handle = Some(handle);
                 self.link = Link::Up;
                 true
@@ -106,17 +173,20 @@ impl HostState {
             Event::Failed(why) => self.down(why),
             Event::Disconnected => self.down("The Terminal Host closed the connection.".to_string()),
             Event::Response(r) => {
-                if self.resync != Some(r.id) {
+                let Some(pending) = self.pending.remove(&r.id) else {
+                    return false;
+                };
+                if pending != Pending::Resync {
+                    self.answers.push(Answer { pending, response: r });
                     return false;
                 }
-                self.resync = None;
                 match r.result_as::<RosterResult>() {
                     Some(result) => self.roster.apply_result(result) == Applied::Changed,
                     None => false,
                 }
             }
             Event::Host(Wire::RosterFull { revision, terminals }) => {
-                self.resync = None;
+                self.pending.retain(|_, p| *p != Pending::Resync);
                 self.roster.apply_full(revision, terminals) == Applied::Changed
             }
             Event::Host(Wire::RosterDelta { revision, upserted, removed }) => {
@@ -136,7 +206,7 @@ impl HostState {
 
     fn down(&mut self, why: String) -> bool {
         self.handle = None;
-        self.resync = None;
+        self.reset_connection();
         let next = Link::Down { why };
         let changed = self.link != next;
         self.link = next;
@@ -145,12 +215,10 @@ impl HostState {
 
     /// Ask for the full roster, once at a time.
     fn request_resync(&mut self) {
-        if self.resync.is_some() {
+        if self.pending.values().any(|p| *p == Pending::Resync) {
             return;
         }
-        if let Some(h) = &self.handle {
-            self.resync = Some(h.call(Call::List));
-        }
+        self.call_tracked(Call::List, Pending::Resync);
     }
 }
 
@@ -238,6 +306,41 @@ mod tests {
         assert!(s.on_event(Event::Response(Response::ok(req.id, &result))));
         assert_eq!(s.roster().revision(), 6);
         assert_eq!(s.roster().entries().len(), 2);
+    }
+
+    #[test]
+    fn tracked_responses_are_handed_to_the_app_once() {
+        use jait_proto::control::{ErrorCode, ImportResult};
+        let (mut s, mut rx) = connected();
+        assert!(s.send_import(vec![]));
+        assert!(!s.send_import(vec![]), "once per connection");
+        let req = rx.try_recv().expect("an Import request");
+        assert!(matches!(req.call, Call::Import { .. }));
+        assert!(rx.try_recv().is_err());
+        // A response nobody asked for is ignored.
+        assert!(!s.on_event(Event::Response(Response::ok(999, &ImportResult { imported: 0 }))));
+        assert!(s.take_answers().is_empty());
+        s.on_event(Event::Response(Response::err(req.id, ErrorCode::Refused, "no")));
+        let answers = s.take_answers();
+        assert_eq!(answers.len(), 1);
+        assert_eq!(answers[0].pending, Pending::Import);
+        assert!(s.take_answers().is_empty());
+        // The same id again is no longer pending.
+        s.on_event(Event::Response(Response::ok(req.id, &ImportResult { imported: 1 })));
+        assert!(s.take_answers().is_empty());
+    }
+
+    #[test]
+    fn a_new_connection_forgets_pending_calls_and_may_import_again() {
+        let (mut s, _rx) = connected();
+        assert!(s.send_import(vec![]));
+        s.on_event(Event::Disconnected);
+        assert!(!s.send_import(vec![]), "no handle while down");
+        s.retry();
+        let (tx, _rx2) = mpsc::unbounded_channel();
+        s.on_event(Event::Connected(Handle::new(tx)));
+        assert!(!s.import_tried());
+        assert!(s.send_import(vec![]));
     }
 
     #[test]
