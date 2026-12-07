@@ -126,6 +126,7 @@ async fn closing_an_open_terminal_ends_its_shell_after_the_last_bytes() {
                 break;
             }
             Event::RosterDelta { .. } => {}
+            Event::Git { .. } => {}
             other => panic!("{other:?}"),
         }
     }
