@@ -37,7 +37,13 @@ serde_json = { version = "1", features = ["preserve_order"] }
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "sync", "process"] }
+# Terminal Host client (src/host_client): protocol types, DataDir, and the Host
+# library for in-process tests.
+jait-proto = { path = "crates/jait-proto" }
+jait-host = { path = "crates/jait-host" }
+tokio-tungstenite = "0.26"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 dirs = "5"
 toml = "0.8"
 thiserror = "1"

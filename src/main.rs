@@ -19,6 +19,7 @@ mod files;
 mod fonts;
 mod form_focus;
 mod hierarchy;
+mod host_client;
 mod image_tokens;
 mod hover_card;
 mod highlight;

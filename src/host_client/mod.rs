@@ -1,0 +1,81 @@
+//! The app's client for the Terminal Host (ADR 0008), behind a dev-only switch.
+//!
+//! Switch: `JAIT_DEV_HOST=1` in a debug build (`cfg(debug_assertions)`); off by
+//! default, and always off in release builds, where the Host data directory
+//! would be the installed Host's. While on, one `Subscription::run(stream)`
+//! owns the whole connection on a tokio task (never the UI thread): it starts a
+//! dev Host child from the build output if none is listening, connects, says
+//! `hello` as the desktop client, then sleeps on the socket and its call
+//! channel. Nothing wakes the UI except a real Host message.
+//!
+//! The app gets `Event::Connected(Handle)` once; `Handle::call` sends a
+//! request, and its `Response` (and every Host event) come back as `Event`s.
+//! Reconnect / Host-down state is JRST-817.
+
+mod connection;
+mod spawn;
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use jait_proto::control::{Call, Event as HostEvent, Request, RequestId, Response};
+use tokio::sync::mpsc;
+
+pub use connection::stream;
+
+/// Whether the dev switch is on for this process.
+pub fn enabled() -> bool {
+    cfg!(debug_assertions) && is_on(std::env::var("JAIT_DEV_HOST").ok().as_deref())
+}
+
+fn is_on(value: Option<&str>) -> bool {
+    matches!(value, Some("1" | "true" | "on" | "yes"))
+}
+
+/// What the connection task tells the app.
+#[derive(Debug, Clone)]
+pub enum Event {
+    /// `hello` was accepted. Keep the handle to send calls.
+    Connected(Handle),
+    /// The answer to a call made through [`Handle::call`].
+    Response(Response),
+    /// A Host-pushed event (roster, notify, ...).
+    Host(HostEvent),
+    /// The Host could not be started, reached, or refused us.
+    Failed(String),
+    /// The connection closed after it was up.
+    Disconnected,
+}
+
+/// Sends calls to the Host. Cheap to clone; sending never blocks.
+#[derive(Debug, Clone)]
+pub struct Handle {
+    tx: mpsc::UnboundedSender<Request>,
+    next_id: Arc<AtomicU64>,
+}
+
+impl Handle {
+    fn new(tx: mpsc::UnboundedSender<Request>) -> Handle {
+        Handle { tx, next_id: Arc::new(AtomicU64::new(1)) }
+    }
+
+    /// Queue a call; its `Response` arrives as `Event::Response` with this id.
+    pub fn call(&self, call: Call) -> RequestId {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let _ = self.tx.send(Request::new(id, call));
+        id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switch_is_off_unless_set() {
+        assert!(!is_on(None));
+        assert!(!is_on(Some("")));
+        assert!(!is_on(Some("0")));
+        assert!(is_on(Some("1")));
+    }
+}
