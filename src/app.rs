@@ -390,6 +390,9 @@ pub enum Message {
     PairPhoneNew,
     /// One second passed while the sheet shows a code (only then is it subscribed).
     PairPhoneTick,
+    /// Settings, Devices, a row's Remove: delete that Paired device and end its
+    /// connections (JRST-857). The Host's `DevicesChanged` refreshes the list.
+    RemoveDevice(String),
     /// The Login Item registration finished.
     LoginItemRegistered(crate::host_client::login_item::Registered),
     /// Settings: the background toggle was flipped (JRST-837).
@@ -6515,6 +6518,11 @@ impl App {
             Message::PairPhoneNew => self.begin_pair_sheet(),
             // The tick only re-renders the countdown; nothing to change.
             Message::PairPhoneTick => {}
+            Message::RemoveDevice(device_id) => {
+                self.host
+                    .handle()
+                    .map(|h| h.call(jait_proto::control::Call::RemoveDevice { device_id }));
+            }
             Message::SettingsBackgroundToggled(on) => {
                 use crate::host_client::{background, login_item};
                 if self.background_switching {

@@ -8,10 +8,11 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use jait_host::admission::WhoIs;
 use jait_host::store::devices::{self, PairedDevice};
+use jait_host::store::tabs::{self, Tab};
 use jait_host::tailnet::{TailStatus, Tailscale, WhoIsError};
 use jait_host::testing::{TestClient, TestHost};
 use jait_proto::control::{
-    Call, ClientKind, Decoded, Event, Outcome, Request, Response, ServerMessage,
+    Call, ClientKind, CreateResult, Decoded, ErrorCode, Event, Key, KeyEvent, Mods, Outcome, Request, Response, ServerMessage,
     TailnetState,
 };
 use jait_proto::hello::{Hello, HelloAnswer};
@@ -190,6 +191,13 @@ async fn closed(ws: &mut Ws) -> bool {
     }
 }
 
+fn error_code(r: &Response) -> Option<ErrorCode> {
+    match &r.outcome {
+        Outcome::Err(e) => Some(e.code),
+        _ => None,
+    }
+}
+
 fn rows(host: &TestHost) -> Vec<String> {
     devices::list(&host.host().ctx().db.lock().unwrap()).unwrap().into_iter().map(|d| d.id).collect()
 }
@@ -216,6 +224,53 @@ async fn a_device_unpairs_only_itself_and_is_closed() {
     assert!(saw, "DevicesChanged reached the desktop");
     // It cannot come back with the old secret.
     assert!(refused(&connect(port, "100.64.0.7", Some("s3cret"), ClientKind::Device).await.0).contains("not paired"));
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_desktop_cannot_unpair_and_a_device_cannot_remove_others() {
+    let (host, port) = start().await;
+    let mut desktop = TestClient::connect_as(&host, ClientKind::Desktop).await;
+    let _ = desktop.next_event().await;
+    let r = desktop.call(Call::Unpair {}).await;
+    assert_eq!(error_code(&r), Some(ErrorCode::Invalid));
+    let mut ws = dial(port, "100.64.0.7", "s3cret").await;
+    let r = call(&mut ws, 1, Call::RemoveDevice { device_id: "d1".into() }).await;
+    assert_eq!(error_code(&r), Some(ErrorCode::LocalOnly));
+    assert_eq!(rows(&host), vec!["d1".to_string()]);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_connected_device_closes_it_and_frees_its_input() {
+    let (host, port) = start().await;
+    let ctx = host.host().ctx().clone();
+    {
+        let db = ctx.db.lock().unwrap();
+        tabs::replace_all(&db, &[Tab { id: "tab".into(), name: "t".into(), team: None, project: None }]).unwrap();
+    }
+    let mut desktop = TestClient::connect_as(&host, ClientKind::Desktop).await;
+    let _ = desktop.next_event().await;
+    let created = desktop
+        .call(Call::Create { tab_id: "tab".into(), name: "sh".into(), cwd: None, team_id: None, project_id: None })
+        .await;
+    let tid = created.result_as::<CreateResult>().unwrap().terminal_id;
+    assert!(matches!(desktop.call(Call::Attach { terminal_id: tid.clone() }).await.outcome, Outcome::Ok(_)));
+
+    let mut ws = dial(port, "100.64.0.7", "s3cret").await;
+    let key = KeyEvent { key: Key::Char('a'), mods: Mods::default(), text: Some("a".into()), option_as_alt: false };
+    let r = call(&mut ws, 1, Call::Key { terminal_id: tid.clone(), key }).await;
+    assert!(matches!(r.outcome, Outcome::Ok(_)), "{r:?}");
+    assert!(ctx.input.lock().unwrap().holder_of(&tid).is_some(), "the device holds input");
+
+    let r = desktop.call(Call::RemoveDevice { device_id: "d1".into() }).await;
+    assert!(matches!(r.outcome, Outcome::Ok(_)), "{r:?}");
+    assert!(closed(&mut ws).await, "socket closed");
+    assert!(ctx.input.lock().unwrap().holder_of(&tid).is_none(), "nobody holds input");
+    assert!(rows(&host).is_empty());
+    assert!(refused(&connect(port, "100.64.0.7", Some("s3cret"), ClientKind::Device).await.0).contains("not paired"));
+    let r = desktop.call(Call::RemoveDevice { device_id: "d1".into() }).await;
+    assert_eq!(error_code(&r), Some(ErrorCode::NotFound));
     host.shutdown().await;
 }
 

@@ -125,6 +125,9 @@ pub enum Call {
     EndPairing,
     /// List the Paired devices (local socket only). The Host replies with [`DevicesResult`].
     ListDevices,
+    /// Remove a Paired device and end its live connections at once (local
+    /// socket only, JRST-857). Answers `Done {}`; unknown device is `NotFound`.
+    RemoveDevice { device_id: String },
     /// A Paired device unpairs itself (JRST-858): its own row is removed and
     /// its connection closed right after the `Done {}` answer. From a client
     /// that is not a Paired device this is `Invalid`.
@@ -820,11 +823,17 @@ mod tests {
     }
 
     #[test]
-    fn unpair_roundtrips() {
+    fn unpair_and_remove_device_roundtrip() {
         let text = Request::new(5, Call::Unpair {}).encode();
         let v: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["type"], "unpair");
         assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(5, Call::Unpair {})));
+        let call = Call::RemoveDevice { device_id: "d1".into() };
+        let text = Request::new(6, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "remove_device");
+        assert_eq!(v["device_id"], "d1");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, call)));
     }
 
     #[test]
