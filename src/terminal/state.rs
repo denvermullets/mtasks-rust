@@ -1532,6 +1532,17 @@ impl TerminalState {
         Some(terminal_panel::host_down(self.dock, self.height(), self.panel_width(), title, why, connecting))
     }
 
+    /// The "restart to update" panel (JRST-843): [`host_down_view`](Self::host_down_view)
+    /// with its own button, or none when no restart is offered (`action` None
+    /// keeps Retry, which re-checks after the user updated the app).
+    pub fn host_outdated_view(&self, scope: Option<&Scope>, title: &str, why: &str, action: (&str, Message)) -> Option<Element<'_, Message>> {
+        scope?;
+        if !self.panel.visible {
+            return None;
+        }
+        Some(terminal_panel::host_down_with(self.dock, self.height(), self.panel_width(), title, why, false, action))
+    }
+
     /// The panel for the current strip, if it is showing.
     /// `other_tabs` is every open Tab's title in bar order, for the "Move in" list.
     pub fn panel_view(

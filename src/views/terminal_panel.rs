@@ -1852,6 +1852,22 @@ mod tests {
 /// real panel so the page doesn't jump; the Pane layouts underneath are not
 /// touched, and come back with the Host.
 pub fn host_down<'a>(dock: Dock, height: f32, width: f32, title: &str, why: &str, connecting: bool) -> Element<'a, Message> {
+    host_down_with(dock, height, width, title, why, connecting, ("Retry", Message::HostRetry))
+}
+
+/// [`host_down`] with its own button: `(label, message)` replaces Retry (the
+/// "restart to update" screen, JRST-843). `connecting` still greys it out.
+#[allow(clippy::too_many_arguments)]
+pub fn host_down_with<'a>(
+    dock: Dock,
+    height: f32,
+    width: f32,
+    title: &str,
+    why: &str,
+    connecting: bool,
+    action: (&str, Message),
+) -> Element<'a, Message> {
+    let (label, press) = action;
     let mut body = column![
         text(title.to_string()).size(14).color(t::text_primary()),
         text(why.to_string()).size(12).color(t::text_muted()),
@@ -1859,9 +1875,9 @@ pub fn host_down<'a>(dock: Dock, height: f32, width: f32, title: &str, why: &str
     .spacing(6)
     .align_x(iced::Alignment::Center);
     body = body.push(
-        button(text(if connecting { "Connecting\u{2026}" } else { "Retry" }).size(13))
+        button(text(if connecting { "Connecting\u{2026}".to_string() } else { label.to_string() }).size(13))
             .padding([6, 14])
-            .on_press_maybe((!connecting).then_some(Message::HostRetry)),
+            .on_press_maybe((!connecting).then_some(press)),
     );
     let inner = container(body).center_x(Length::Fill).center_y(Length::Fill).style(|_theme: &Theme| container::Style {
         background: Some(iced::Background::Color(t::base(t::bg_primary()))),

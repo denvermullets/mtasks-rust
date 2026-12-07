@@ -6,8 +6,10 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use jait_proto::control::{Call, Event as Wire, RequestId, Response, RosterResult};
+use jait_proto::hello::ProtocolVersion;
 
 use super::crash_loop;
+use super::version::{self, Compat};
 use super::roster::{Applied, HostRoster};
 use super::{Event, Handle};
 
@@ -21,6 +23,9 @@ pub enum Link {
     Up,
     /// Could not reach the Host (or it went away). `why` is for the user.
     Down { why: String },
+    /// The Host refused our protocol major (JRST-843): it and the app are more
+    /// than one major apart. Not a crash; only a restart (or app update) helps.
+    Outdated { host: ProtocolVersion, compat: Compat },
 }
 
 /// What a tracked call is for. Later tickets add a variant per call whose
@@ -129,6 +134,14 @@ impl HostState {
         }
     }
 
+    /// The Host's version and how it sits against ours, while it refused us.
+    pub fn outdated(&self) -> Option<(ProtocolVersion, Compat)> {
+        match self.link {
+            Link::Outdated { host, compat } => Some((host, compat)),
+            _ => None,
+        }
+    }
+
     /// The crash-loop rule tripped (JRST-846): show "Terminals keep failing"
     /// and do not reconnect until [`retry`](Self::retry).
     pub fn keeps_failing(&self) -> bool {
@@ -160,7 +173,7 @@ impl HostState {
     /// Retry from Host-down: a new attempt, shown as connecting. Returns false
     /// (and does nothing) unless the Host is down.
     pub fn retry(&mut self) -> bool {
-        if !matches!(self.link, Link::Down { .. }) {
+        if !matches!(self.link, Link::Down { .. } | Link::Outdated { .. }) {
             return false;
         }
         self.attempt += 1;
@@ -259,6 +272,19 @@ impl HostState {
                 true
             }
             Event::Failed(why) => self.down(why, now),
+            Event::Refused { host, reason } => {
+                let compat = version::classify(ProtocolVersion::CURRENT, host);
+                if compat == Compat::Within {
+                    // Refused for some other reason: plain Host-down.
+                    return self.down(format!("The Terminal Host refused this app: {reason}"), now);
+                }
+                self.handle = None;
+                self.reset_connection();
+                let next = Link::Outdated { host, compat };
+                let changed = self.link != next;
+                self.link = next;
+                changed
+            }
             Event::Disconnected => self.down("The Terminal Host closed the connection.".to_string(), now),
             Event::Response(r) => {
                 let Some(pending) = self.pending.remove(&r.id) else {
@@ -542,6 +568,37 @@ mod tests {
         assert!(!s.reconnect(), "third crash: no reconnecting");
         assert!(s.retry());
         assert_eq!(*s.link(), Link::Connecting);
+    }
+
+    #[test]
+    fn a_refused_major_shows_outdated_not_down() {
+        let mut s = HostState::new(true);
+        let host = ProtocolVersion { major: ProtocolVersion::CURRENT.major + 2, minor: 0 };
+        assert!(s.on_event(Event::Refused { host, reason: "no".into() }));
+        assert_eq!(s.down_reason(), None);
+        assert_eq!(s.outdated(), Some((host, Compat::AppTooOld)));
+        assert!(!s.keeps_failing());
+        assert!(!s.reconnect(), "no automatic reconnect");
+        assert!(s.retry());
+        assert_eq!(*s.link(), Link::Connecting);
+    }
+
+    #[test]
+    fn an_older_host_can_be_restarted() {
+        let mut s = HostState::new(true);
+        let host = ProtocolVersion { major: ProtocolVersion::CURRENT.major.saturating_sub(1), minor: 0 };
+        if host.major < ProtocolVersion::CURRENT.major {
+            s.on_event(Event::Refused { host, reason: "no".into() });
+            assert_eq!(s.outdated().map(|o| o.1), Some(Compat::HostTooOld));
+        }
+    }
+
+    #[test]
+    fn a_refusal_inside_the_window_is_just_down() {
+        let mut s = HostState::new(true);
+        s.on_event(Event::Refused { host: ProtocolVersion::CURRENT, reason: "odd".into() });
+        assert!(s.outdated().is_none());
+        assert!(s.down_reason().is_some());
     }
 
     #[test]

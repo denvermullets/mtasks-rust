@@ -31,6 +31,7 @@ pub mod login_item;
 mod spawn;
 pub mod tabs;
 pub mod terminals;
+pub mod version;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -72,8 +73,11 @@ pub enum Event {
     /// Terminal stream frames (binary WebSocket messages), batched: everything
     /// that was already waiting on the socket arrives as one event.
     Binary(Vec<Vec<u8>>),
-    /// The Host could not be started, reached, or refused us.
+    /// The Host could not be started or reached.
     Failed(String),
+    /// The Host answered `hello` with a refusal (JRST-843): `host` is its
+    /// protocol version, `reason` its words.
+    Refused { host: jait_proto::hello::ProtocolVersion, reason: String },
     /// The connection closed after it was up.
     Disconnected,
 }
