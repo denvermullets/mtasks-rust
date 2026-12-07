@@ -1,5 +1,7 @@
 # The Host owns Terminals; the app is one of its clients
 
+> Status: done. The cutover (JRST-839) removed the dev switch and the app's in-process PTY, sampler, attention and notify code. Every Terminal runs on the Host.
+
 Terminals move out of the desktop app into a separate background process on the Host (the Mac), so they keep running while the app is closed and a phone can attach to them directly over the tailnet. That process owns everything about a Terminal except how it's drawn: the PTY and `libghostty-vt` emulator, every Terminal state (Open, Stopped, Busy, Needs you, Working, Idle), the decision to notify, key encoding, the Terminal records (name, Tab, working directory, order within the Tab) and git bar data. It keeps them in its own SQLite file, not `jait.db`. The desktop app is just one client. It keeps drawing, selection, links, Pane layout, Tabs and everything Claude, and it reaches Terminals over a local socket. We chose this so that every device sees one answer to "what is this Terminal doing", and the phone gets the same data as the desktop, with no logic copied between the two. Decided in JRST-762, under the map JRST-757.
 
 This supersedes where ADR 0002 runs Terminals (owner threads inside the app). The `libghostty-vt` and Zig pins in ADR 0002 still stand.
@@ -27,4 +29,4 @@ This supersedes where ADR 0002 runs Terminals (owner threads inside the app). Th
 - Record keys become Host Terminal ids unchanged, so `panel_states` Pane trees and the Claude panel need no remapping. `team_id` / `project_id` become the start label.
 - The app leaves its old table untouched until the Host confirms the import, and drops it in a migration one release later. A downgrade in that window sees the records as they were at import. Terminals created later on the Host don't appear, and there is no reverse export.
 - There's no in-app fallback. If the Host is down, the Terminal panel shows a Host-down state with Retry and keeps Pane layouts as they are. Unknown ids are dropped only once the Host has answered.
-- The app's PTY, sampler, attention and notify code is removed in the release that ships the Host. The emulator stays for drawing (ADR 0009). The Claude watcher keeps its `SetTerminals` input, now fed with foreground pids from the Host.
+- The app's PTY, sampler, attention and notify code was removed in the release that ships the Host (JRST-839). The emulator stays for drawing (ADR 0009). The Claude watcher keeps its `SetTerminals` input, now fed with foreground pids from the Host.

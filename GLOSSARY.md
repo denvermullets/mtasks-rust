@@ -154,7 +154,7 @@ The state of a Terminal whose shell is still alive, even if it's sitting at a pr
 _Avoid_: Running, active
 
 **Busy**:
-The state of an open Terminal with a program other than the shell in the foreground. Closing a busy Terminal asks first. Quitting the app asks only when the user hasn't allowed Terminals to run in the background; otherwise they keep running on the Host.
+The state of an open Terminal with a program other than the shell in the foreground. Closing a busy Terminal asks first. Quitting the app asks only when its Terminals would stop with it, which is when the user hasn't allowed Terminals to run in the background; otherwise they keep running on the Host.
 _Avoid_: Running, active
 
 **Working**:
@@ -166,7 +166,7 @@ The state of an Open Terminal that is neither Needs you nor Working: sitting at 
 _Avoid_: Stopped, inactive, Busy
 
 **Stopped**:
-The state of a Terminal that isn't Open: its shell has exited, or it was restored on launch and hasn't started yet. It stays in its tab and keeps its name and working directory. A restored Terminal starts when a pane first shows it, and Restart starts a new shell in an exited one.
+The state of a Terminal that isn't Open: its shell has exited, or it was restored on launch and hasn't started yet. It stays in its tab and keeps its name and working directory. A Terminal restored after the Host restarts starts when a client first attaches to it by showing it in a pane; one that ended by itself (its shell exited, or the Host crashed) waits for Restart, which starts a new shell in it.
 _Avoid_: Closed (closing removes the Terminal), Dead (a Rust-side failure of the Terminal itself), Not started (only one way to be stopped)
 
 **Terminal panel**:
