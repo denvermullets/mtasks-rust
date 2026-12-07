@@ -40,10 +40,13 @@ impl Ctx {
     }
 
     /// Is this Terminal Busy (a program other than the shell is running in
-    /// the foreground)? The seam `close` asks before ending a shell. Today it
-    /// reads the roster's `busy` flag, which nothing sets yet (JRST-795/804
-    /// fill it from the PTY); a Stopped Terminal is never Busy.
+    /// the foreground)? The seam `close` asks before ending a shell. An Open
+    /// Terminal asks its live engine; otherwise the roster's `busy` flag is
+    /// used. A Stopped Terminal is never Busy.
     pub fn is_busy(&self, terminal_id: &str) -> bool {
+        if let Some(busy) = self.live.with_running(terminal_id, |r| r.engine.busy()) {
+            return busy;
+        }
         self.roster.get(terminal_id).is_some_and(|e| e.busy && e.state != TerminalState::Stopped)
     }
 
