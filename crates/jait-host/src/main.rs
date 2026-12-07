@@ -1,5 +1,14 @@
 use jait_host::host::Host;
 use jait_host::store::DataDir;
+use jait_host::upgrade::{self, Upgrader};
+use std::sync::Arc;
+
+/// The real exec: replace this process with the binary at `path`, same arguments.
+/// Returns only on failure.
+fn exec_binary(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    Err(std::process::Command::new(path).args(std::env::args_os().skip(1)).exec())
+}
 
 fn main() {
     if std::env::args().skip(1).any(|a| a == "--version" || a == "-V") {
@@ -18,6 +27,10 @@ fn main() {
                 std::process::exit(1);
             }
         };
+        // Upgrade in place once a newer binary is in the bundle and no Terminal is Open (ADR 0008).
+        let _upgrader = std::env::current_exe().ok().map(|exe| {
+            Upgrader::spawn(host.ctx().clone(), upgrade::Config::new(exe, Arc::new(exec_binary)))
+        });
         let _ = tokio::signal::ctrl_c().await;
         host.shutdown().await;
     });
