@@ -381,6 +381,9 @@ pub struct TerminalState {
     host_facts: Option<std::collections::HashMap<String, crate::terminal_list::HostFact>>,
     /// JRST-832: the git bars the Host sent, by Host id. Host Terminals run no git here.
     host_git: HashMap<String, Arc<jait_proto::control::GitBar>>,
+    /// JRST-825: badge text ("On iPhone") by Host id for Terminals another
+    /// device holds input of. Empty while the Host is off or down.
+    held_away: std::collections::HashMap<String, String>,
     /// JRST-826: Terminals asked of the Host, to show in a Pane once its
     /// roster delta puts them in the strip: (key, scope, pane).
     expected: Vec<(String, Scope, usize)>,
@@ -488,6 +491,7 @@ impl TerminalState {
             hosted: Default::default(),
             host_facts: None,
             host_git: HashMap::new(),
+            held_away: Default::default(),
             expected: Vec::new(),
             outgoing: Vec::new(),
             host_input: Vec::new(),
@@ -1561,6 +1565,7 @@ impl TerminalState {
                         let exited = self.roster.get(id).is_some_and(|r| r.shell) && self.terminals.is_exited(id);
                         panel::pane_notice(exited, dead).map(|n| (id, n))
                     }),
+                    held: id.and_then(|id| self.held_badge(id)).cloned(),
                     git: self.bar_folder(slot).filter(|_| !too_small).map(|folder| {
                         let (status, files) = self.git_summary(slot);
                         let issue = match status.as_ref().and_then(|s| s.head.as_ref()) {
@@ -2226,6 +2231,25 @@ impl TerminalState {
         true
     }
 
+    /// JRST-825: which Host Terminals another device holds input of (badge
+    /// text by Host id). Redraws the shown Panes when it changed.
+    pub fn set_held_away(&mut self, held: std::collections::HashMap<String, String>) -> bool {
+        if self.held_away == held {
+            return false;
+        }
+        self.held_away = held;
+        self.refresh_frame();
+        true
+    }
+
+    /// The badge for a Terminal another device holds input of.
+    fn held_badge(&self, id: TerminalId) -> Option<&String> {
+        if self.held_away.is_empty() {
+            return None;
+        }
+        self.held_away.get(&self.roster.key_of(id)?)
+    }
+
     /// Rebuild `list` from every Open Terminal in every open Tab. `tabs` is
     /// each open Tab's id and title (Terminals of other Tabs are left out),
     /// `active` the Tab on screen. A Terminal that stopped, closed or lost its
@@ -2790,11 +2814,16 @@ impl TerminalState {
         if !self.mirrors.is_empty() {
             let mirrored = self.roster.key_of(id).and_then(|key| self.mirrors.frame(&key));
             if let Some(frame) = mirrored {
+                // JRST-825: held by another device, the mirror is at that
+                // device's size: draw it letterboxed.
+                let held = self.held_badge(id).is_some();
+                self.panes[slot].set_letterbox(held);
                 self.panes[slot].show(frame);
                 return;
             }
         }
         if let Some(frame) = self.terminals.frame(id) {
+            self.panes[slot].set_letterbox(false);
             self.panes[slot].show(frame);
         }
     }
