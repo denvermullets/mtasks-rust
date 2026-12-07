@@ -35,6 +35,7 @@ pub mod login_item;
 mod spawn;
 pub mod tabs;
 pub mod terminals;
+pub mod theme;
 pub mod version;
 pub mod update;
 

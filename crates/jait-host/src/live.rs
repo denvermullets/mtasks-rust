@@ -122,6 +122,8 @@ pub struct Running {
 pub struct Live {
     terminals: Mutex<HashMap<String, Running>>,
     program: Mutex<Option<(String, Vec<String>)>>,
+    /// The desktop's palette (JRST-871); new Terminals start with it.
+    theme: Mutex<TermTheme>,
     ring_bytes: std::sync::atomic::AtomicUsize,
     exits: mpsc::UnboundedSender<String>,
     catch_ups: mpsc::UnboundedSender<String>,
@@ -134,7 +136,7 @@ impl Live {
     pub fn new() -> (Live, mpsc::UnboundedReceiver<String>, mpsc::UnboundedReceiver<String>) {
         let (exits, rx) = mpsc::unbounded_channel();
         let (catch_ups, catch_rx) = mpsc::unbounded_channel();
-        (Live { terminals: Mutex::new(HashMap::new()), program: Mutex::new(None), ring_bytes: crate::ring::RING_BYTES.into(), exits, catch_ups }, rx, catch_rx)
+        (Live { terminals: Mutex::new(HashMap::new()), program: Mutex::new(None), theme: Mutex::new(default_theme()), ring_bytes: crate::ring::RING_BYTES.into(), exits, catch_ups }, rx, catch_rx)
     }
 
     /// The program to run in new Terminals; `None` (default) is the login shell.
@@ -143,6 +145,21 @@ impl Live {
     }
 
     /// Ring size for Terminals opened from now on (tests; default 1 MiB).
+    /// The palette new Terminals start with.
+    pub fn theme(&self) -> TermTheme {
+        self.theme.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Adopt the desktop's palette: new Terminals start with it and every
+    /// Open one switches now (its emulator answers theme queries from it, and
+    /// tells a mode-2031 subscriber when light/dark changed).
+    pub fn set_theme(&self, theme: TermTheme) {
+        *self.theme.lock().unwrap_or_else(|p| p.into_inner()) = theme.clone();
+        for r in self.map().values() {
+            r.engine.send(Cmd::Theme(theme.clone()));
+        }
+    }
+
     pub fn set_ring_bytes(&self, bytes: usize) {
         self.ring_bytes.store(bytes, std::sync::atomic::Ordering::Relaxed);
     }
@@ -198,7 +215,7 @@ impl Live {
             team: String::new(),
             cols: DEFAULT_COLS,
             rows: DEFAULT_ROWS,
-            theme: default_theme(),
+            theme: self.theme(),
             cwd: cwd.map(PathBuf::from),
             program: self.program.lock().unwrap_or_else(|p| p.into_inner()).clone(),
         };

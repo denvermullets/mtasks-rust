@@ -28,6 +28,16 @@ fn local_only_calls() -> Vec<Call> {
         Call::RestartToUpdate { confirm: false },
         Call::BeginPairing,
         Call::ListDevices,
+        Call::SetTheme {
+            theme: jait_proto::control::ThemeInfo {
+                fg: [0; 3],
+                bg: [0; 3],
+                cursor: [0; 3],
+                selection: [0; 3],
+                light: true,
+                ansi: vec![[0; 3]; 16],
+            },
+        },
     ]
 }
 

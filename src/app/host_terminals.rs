@@ -222,6 +222,20 @@ impl App {
         }
     }
 
+    /// JRST-871: tell the Host the app's terminal colours (once per
+    /// connection, then when the theme changes), so programs in Host
+    /// Terminals see its light or dark.
+    pub(super) fn send_host_theme(&mut self) {
+        if !self.host.is_enabled() {
+            return;
+        }
+        let up = self.host.is_up();
+        let key = crate::theme::tok().key;
+        if let Some(call) = self.host_theme.next(up, key, crate::terminal::active_term_theme) {
+            self.host.handle().map(|h| h.call(call));
+        }
+    }
+
     /// Send the strip's own changes (rename, forgotten Tab) to the Host.
     pub(super) fn send_host_ops(&mut self) {
         // Typing, paste and pointer input for Host Terminals (JRST-823): sent
