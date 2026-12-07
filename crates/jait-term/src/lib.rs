@@ -4,11 +4,13 @@
 //! - `types`: plain data (`Frame`, `TermTheme`, `Signal`, input types, `SpawnConfig`, ...).
 //! - `engine`: `Engine` (PTY + three threads), `Cmd`, `Wake`, `Foreground`.
 //! - `engine::emulator`: `Emulator`, all the libghostty-vt work, fed bytes with no PTY.
+//! - `git`: a Terminal's repo state for the pane's git bar (probe + parsers, no Iced).
 //! - `pointer`: pointer routing rules. `contrast`: the draw-time contrast floor.
 //!
 //! Only `engine.rs` and `engine/` name `libghostty-vt` and `portable-pty`.
 pub mod contrast;
 pub mod engine;
+pub mod git;
 pub mod links;
 pub mod pointer;
 pub use engine::snapshot;
