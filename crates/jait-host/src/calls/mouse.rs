@@ -3,7 +3,7 @@
 //! encoding). Otherwise dropped: selection is the client's own business, so
 //! the Host's emulator must not start one.
 //!
-//! Hook for JRST-800 (Input holder): check `session` here before forwarding.
+//! Typing makes the sender the Input holder (JRST-800).
 
 use jait_proto::control::{Done, ErrorCode, Mods, MouseAction, MouseButton, MouseEvent, RequestId, Response};
 use jait_term::engine::Cmd;
@@ -12,13 +12,15 @@ use jait_term::{KeyMods, MouseAction as TermAction, MouseButton as TermButton, M
 use crate::host::Ctx;
 use crate::session::Session;
 
-pub async fn handle(ctx: &Ctx, _session: &Session, id: RequestId, terminal_id: String, mouse: MouseEvent) -> Response {
+pub async fn handle(ctx: &Ctx, session: &Session, id: RequestId, terminal_id: String, mouse: MouseEvent) -> Response {
     if ctx.roster.get(&terminal_id).is_none() {
         return Response::err(id, ErrorCode::NotFound, "no such Terminal");
     }
     let Some(input) = to_input(&mouse) else {
         return Response::err(id, ErrorCode::Invalid, "unknown mouse event");
     };
+    // The sender is now the Input holder; the PTY follows its size (JRST-800).
+    ctx.take_input(&terminal_id, session);
     // The check and the report happen together on the owner thread, so a
     // program that just turned tracking off never sees a stray report.
     let sent = ctx.live.with_running(&terminal_id, |run| {

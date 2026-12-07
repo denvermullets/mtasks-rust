@@ -122,6 +122,11 @@ pub enum Call {
     /// Pasted text. The Host wraps it in bracketed-paste markers only while
     /// the program has bracketed-paste mode on; answers `Done {}`.
     Paste { terminal_id: String, text: String },
+    /// The size this client shows the Terminal at (cells + cell pixels).
+    /// Always stored per client; the PTY follows it only while this client is
+    /// the Input holder (a key, paste or mouse call makes it the holder,
+    /// JRST-800). Answers `Done {}`; unknown Terminal is `NotFound`.
+    ReportSize { terminal_id: String, cols: u16, rows: u16, cell_w: u16, cell_h: u16 },
     /// A pointer event in cells. Reported to the program only while it tracks
     /// the mouse (in the encoding it asked for); otherwise dropped. Answers
     /// `Done {}` either way.
@@ -690,6 +695,16 @@ mod tests {
         assert_eq!(mv.action, MouseAction::Move);
         let newer: MouseEvent = serde_json::from_str(r#"{"action":"tilt","col":1,"row":2}"#).unwrap();
         assert_eq!(newer.action, MouseAction::Unknown);
+    }
+
+    #[test]
+    fn report_size_roundtrips() {
+        let call = Call::ReportSize { terminal_id: "x".into(), cols: 80, rows: 24, cell_w: 8, cell_h: 16 };
+        let text = Request::new(5, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "report_size");
+        assert_eq!(v["cols"], 80);
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(5, call)));
     }
 
     #[test]

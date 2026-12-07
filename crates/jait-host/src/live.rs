@@ -305,6 +305,43 @@ impl Ctx {
             .is_some()
     }
 
+    /// Typing from `session` (key, paste, mouse): it becomes the Input holder
+    /// and the PTY resizes to its reported size (before the input is sent, so
+    /// the program sees the right size). Roster gets one delta on a change.
+    /// False if the Terminal is not Open (nothing recorded).
+    pub fn take_input(&self, terminal_id: &str, session: &Session) -> bool {
+        if !self.live.is_open(terminal_id) {
+            return false;
+        }
+        let effect = self.input.lock().unwrap().take(terminal_id, &who(session));
+        self.apply_input(terminal_id, effect);
+        true
+    }
+
+    /// Record the size `session` shows the Terminal at; resizes the PTY only
+    /// when `session` is the holder.
+    pub fn report_size(&self, terminal_id: &str, session: &Session, size: Size) {
+        let effect = self.input.lock().unwrap().report(terminal_id, &who(session), size);
+        self.apply_input(terminal_id, effect);
+    }
+
+    /// A connection ended: forget its sizes; Terminals it held become unheld.
+    pub fn release_input(&self, session_id: u64) {
+        let freed = self.input.lock().unwrap().release_session(session_id);
+        for id in freed {
+            self.roster.update(&id, |e| e.input_holder = None);
+        }
+    }
+
+    fn apply_input(&self, terminal_id: &str, effect: crate::input::Effect) {
+        if let Some(holder) = effect.holder {
+            self.roster.update(terminal_id, |e| e.input_holder = holder);
+        }
+        if let Some(size) = effect.resize {
+            self.resize_terminal(terminal_id, size);
+        }
+    }
+
     /// End an Open Terminal's shell and mark it Stopped (durable + roster).
     /// Returns false if it was not Open. Used when the shell exits by itself
     /// and by close (JRST-792; flush last bytes to sessions before calling if
@@ -315,9 +352,11 @@ impl Ctx {
         let _ = tokio::task::spawn_blocking(move || run.engine.shutdown()).await;
         let _ = self.terminals_stopped(&[id]);
         self.status.forget(id);
+        self.input.lock().unwrap().forget_terminal(id);
         self.roster.update(id, |e| {
             e.state = TerminalState::Stopped;
             e.busy = false;
+            e.input_holder = None;
         });
         true
     }
@@ -332,4 +371,8 @@ pub fn spawn_reaper(ctx: &Arc<Ctx>, mut exits: mpsc::UnboundedReceiver<String>) 
             ctx.stop_terminal(&id).await;
         }
     });
+}
+
+fn who(session: &Session) -> crate::input::Who {
+    crate::input::Who { session: session.id, kind: session.client, device_name: session.device_name.clone() }
 }

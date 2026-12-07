@@ -33,6 +33,8 @@ pub struct Ctx {
     pub live: crate::live::Live,
     /// Busy / Needs you / Working / Idle memory and the sampler (JRST-804).
     pub status: crate::status::Status,
+    /// Input holders and per-client reported sizes (JRST-800).
+    pub input: Mutex<crate::input::Holders>,
 }
 
 impl Ctx {
@@ -122,6 +124,7 @@ impl Host {
             pairing: Default::default(),
             live,
             status: Default::default(),
+            input: Default::default(),
         });
         crate::live::spawn_reaper(&ctx, exits);
         crate::status::spawn(&ctx);
