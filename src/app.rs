@@ -627,6 +627,8 @@ pub enum Message {
     HostClient(crate::host_client::Event),
     /// Retry from the Terminal panel's Host-down state.
     HostRetry,
+    /// JRST-843: restart the Host from the "need a restart to update" screen.
+    HostRestart,
     /// A pinned Claude panel's session row from the Session archive.
     ClaudeArchived(String, Option<Box<crate::db::claude_archive::ClaudeSession>>),
     /// Whether Claude Code still keeps an ended session's transcript file
@@ -9213,6 +9215,13 @@ impl App {
             Message::HostRetry => {
                 self.host.retry();
             }
+            Message::HostRestart => {
+                // Stops the Host this app started (its Terminals close), then
+                // reconnects, which starts the current one. A Host the Login
+                // Item runs is relaunched by launchd only once it exits.
+                crate::host_client::stop_owned();
+                self.host.retry();
+            }
             Message::ClaudeArchived(id, row) => return self.claude_archived(id, row),
             Message::ClaudeTranscript(msg) => return self.claude_transcript_msg(msg),
             Message::ClaudeFileGone(id, gone) => self.claude_transcripts.set_gone(&id, gone),
@@ -10353,6 +10362,20 @@ impl App {
                     "Terminal Host not reachable"
                 };
                 self.terminals.host_down_view(panel_scope.as_ref(), title, why, false)
+            }
+            crate::host_client::Link::Outdated { host, compat } => {
+                use crate::host_client::version as hv;
+                let app = jait_proto::hello::ProtocolVersion::CURRENT;
+                // The roster is the last one heard (the refused connection
+                // brings none), so this lists what was Busy when it was.
+                let busy = hv::busy_names(self.host.roster().entries());
+                let why = hv::explain(*compat, app, *host, &busy);
+                let action = if compat.can_restart() {
+                    ("Restart Terminals", Message::HostRestart)
+                } else {
+                    ("Retry", Message::HostRetry)
+                };
+                self.terminals.host_outdated_view(panel_scope.as_ref(), hv::TITLE, &why, action)
             }
             crate::host_client::Link::Connecting => {
                 self.terminals.host_down_view(panel_scope.as_ref(), "Terminal Host not reachable", "Connecting to the Host.", true)
