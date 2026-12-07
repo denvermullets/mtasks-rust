@@ -35,6 +35,8 @@ pub struct Ctx {
     pub status: crate::status::Status,
     /// Git bar data for attached Terminals (JRST-807).
     pub git: crate::git_watch::GitWatch,
+    /// Input holders and per-client reported sizes (JRST-800).
+    pub input: Mutex<crate::input::Holders>,
 }
 
 impl Ctx {
@@ -125,6 +127,7 @@ impl Host {
             live,
             status: Default::default(),
             git: Default::default(),
+            input: Default::default(),
         });
         crate::live::spawn_reaper(&ctx, exits);
         crate::status::spawn(&ctx);
