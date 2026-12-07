@@ -11,6 +11,7 @@
 //! Host directories never overlap with it.
 
 pub mod devices;
+pub mod rails;
 pub mod tabs;
 pub mod terminals;
 
@@ -145,6 +146,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration { version: 2, name: "terminal_records", up: terminals::MIGRATION_SQL },
     Migration { version: 3, name: "tabs", up: tabs::MIGRATION_SQL },
     Migration { version: 4, name: "paired_devices", up: devices::MIGRATION_SQL },
+    Migration { version: 5, name: "rails_registration", up: rails::MIGRATION_SQL },
 ];
 
 /// Open (creating the directory and file) and migrate the Host database.
@@ -236,7 +238,7 @@ mod tests {
         assert!(dir.db_path().exists());
         assert_ne!(dir.db_path().file_name().unwrap(), "jait.db");
         let first = applied_versions(&conn).unwrap();
-        assert_eq!(first, vec![1, 2, 3, 4]);
+        assert_eq!(first, vec![1, 2, 3, 4, 5]);
         migrate(&conn).unwrap();
         assert_eq!(applied_versions(&conn).unwrap(), first);
         drop(conn);
