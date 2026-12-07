@@ -16,8 +16,11 @@
 //! identity, so iced starts a fresh task. No timers, no polling.
 
 pub mod attach;
+pub mod background;
 mod connection;
 pub mod crash_loop;
+pub mod devices;
+pub mod ended;
 pub mod foreground;
 pub mod git;
 pub mod holder;
@@ -32,6 +35,7 @@ pub mod login_item;
 mod spawn;
 pub mod tabs;
 pub mod terminals;
+pub mod version;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -40,7 +44,7 @@ use jait_proto::control::{Call, Event as HostEvent, Request, RequestId, Response
 use tokio::sync::mpsc;
 
 pub use connection::stream;
-pub use spawn::{owns_host, stop_owned};
+pub use spawn::{owns_host, stop_owned, wait_until_gone};
 #[allow(unused_imports)]
 pub use link::{Answer, Banner, HostState, Link, Pending};
 #[allow(unused_imports)]
@@ -73,8 +77,11 @@ pub enum Event {
     /// Terminal stream frames (binary WebSocket messages), batched: everything
     /// that was already waiting on the socket arrives as one event.
     Binary(Vec<Vec<u8>>),
-    /// The Host could not be started, reached, or refused us.
+    /// The Host could not be started or reached.
     Failed(String),
+    /// The Host answered `hello` with a refusal (JRST-843): `host` is its
+    /// protocol version, `reason` its words.
+    Refused { host: jait_proto::hello::ProtocolVersion, reason: String },
     /// The connection closed after it was up.
     Disconnected,
 }

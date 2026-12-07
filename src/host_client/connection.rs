@@ -54,7 +54,16 @@ pub fn stream(answer: login_item::Answer) -> impl Stream<Item = Event> {
             Ok(ws) => serve(ws, &mut out).await,
             Err(e) => Err(e),
         };
-        let _ = out.send(result.map_or_else(Event::Failed, |()| Event::Disconnected)).await;
+        match result {
+            Ok(Ended::Closed) => {
+                let _ = out.send(Event::Disconnected).await;
+            }
+            // `serve` already sent the Refused event.
+            Ok(Ended::Refused) => {}
+            Err(e) => {
+                let _ = out.send(Event::Failed(e)).await;
+            }
+        }
         // Hold the child (kill_on_drop) and the subscription open: reconnecting
         // is JRST-817's job, and a finished stream would be restarted by iced.
         let _child = child;
@@ -98,12 +107,19 @@ async fn connect_fresh(
     }
 }
 
-/// `hello` as the desktop client, then pump until the socket closes. `Ok(())`
-/// is a clean close; `Err` is a refusal or a socket error.
-pub(super) async fn serve(
+/// How a served connection ended.
+enum Ended {
+    Closed,
+    /// The Host refused `hello`; the `Refused` event is already sent.
+    Refused,
+}
+
+/// `hello` as the desktop client, then pump until the socket closes. `Err` is
+/// a socket error.
+async fn serve(
     mut ws: WebSocketStream<UnixStream>,
     out: &mut iced_mpsc::Sender<Event>,
-) -> Result<(), String> {
+) -> Result<Ended, String> {
     let mut hello = Hello::new(ClientKind::Desktop);
     hello.resume = super::resume::current();
     let hello = serde_json::to_string(&hello).map_err(|e| e.to_string())?;
@@ -112,8 +128,9 @@ pub(super) async fn serve(
         match ws.next().await {
             Some(Ok(Ws::Text(t))) => match serde_json::from_str::<HelloAnswer>(t.as_str()) {
                 Ok(HelloAnswer::Accepted { .. }) => break,
-                Ok(HelloAnswer::Refused { reason, .. }) => {
-                    return Err(format!("Host refused hello: {reason}"))
+                Ok(HelloAnswer::Refused { host_version, reason }) => {
+                    let _ = out.send(Event::Refused { host: host_version, reason }).await;
+                    return Ok(Ended::Refused);
                 }
                 _ => return Err("unrecognised hello answer".into()),
             },
@@ -127,7 +144,7 @@ pub(super) async fn serve(
     // Held so `rx` stays open even if the app drops every Handle.
     let handle = Handle::new(tx);
     if out.send(Event::Connected(handle.clone())).await.is_err() {
-        return Ok(());
+        return Ok(Ended::Closed);
     }
     let _keep = handle;
     loop {
@@ -140,7 +157,7 @@ pub(super) async fn serve(
                         _ => continue,
                     };
                     if out.send(event).await.is_err() {
-                        return Ok(());
+                        return Ok(Ended::Closed);
                     }
                 }
                 // Terminal stream frames: take everything already waiting on
@@ -161,17 +178,17 @@ pub(super) async fn serve(
                             // (order matters), forward it, and end the batch.
                             Some(Some(Ok(Ws::Text(t)))) => {
                                 if out.send(Event::Binary(std::mem::take(&mut batch))).await.is_err() {
-                                    return Ok(());
+                                    return Ok(Ended::Closed);
                                 }
                                 match ServerMessage::decode(t.as_str()) {
                                     Ok(Decoded::Message(ServerMessage::Response(r))) => {
                                         if out.send(Event::Response(r)).await.is_err() {
-                                            return Ok(());
+                                            return Ok(Ended::Closed);
                                         }
                                     }
                                     Ok(Decoded::Message(ServerMessage::Event(e))) => {
                                         if out.send(Event::Host(e)).await.is_err() {
-                                            return Ok(());
+                                            return Ok(Ended::Closed);
                                         }
                                     }
                                     _ => {}
@@ -187,14 +204,14 @@ pub(super) async fn serve(
                         }
                     }
                     if !batch.is_empty() && out.send(Event::Binary(batch)).await.is_err() {
-                        return Ok(());
+                        return Ok(Ended::Closed);
                     }
                     if closed {
-                        return Ok(());
+                        return Ok(Ended::Closed);
                     }
                 }
                 Some(Ok(Ws::Ping(_) | Ws::Pong(_) | Ws::Frame(_))) => {}
-                Some(Ok(Ws::Close(_))) | None => return Ok(()),
+                Some(Ok(Ws::Close(_))) | None => return Ok(Ended::Closed),
                 Some(Err(e)) => return Err(format!("socket error: {e}")),
             },
             Some(req) = rx.recv() => {

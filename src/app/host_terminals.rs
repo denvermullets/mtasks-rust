@@ -9,7 +9,7 @@ use jait_proto::control::Call;
 
 use super::{App, Modal, ToastKind};
 use crate::host_client::terminals::{self, Arrange, CloseAnswer, LocalRecord, Route};
-use crate::host_client::{Answer, Pending};
+use crate::host_client::{background, Answer, Pending};
 use crate::terminal::{HostOp, Scope, TerminalId, TerminalMessage};
 
 /// What a tracked Terminal call was for, kept until its answer arrives.
@@ -82,6 +82,18 @@ impl App {
         }
         if self.host.is_up() && self.host.roster().is_loaded() {
             self.host_reconcile();
+        }
+    }
+
+    /// The answer to Settings' Stop all Terminals (JRST-837).
+    pub(super) fn host_stop_all_step(&mut self, answers: &[Answer]) {
+        for answer in answers.iter().filter(|a| a.pending == Pending::StopAll) {
+            match background::stopped(&answer.response) {
+                Ok(0) => self.push_toast("No Terminals were open", ToastKind::Info, false),
+                Ok(1) => self.push_toast("Stopped 1 Terminal", ToastKind::Info, false),
+                Ok(n) => self.push_toast(format!("Stopped {n} Terminals"), ToastKind::Info, false),
+                Err(why) => self.push_toast(format!("Could not stop Terminals: {why}"), ToastKind::Error, false),
+            }
         }
     }
 
@@ -234,6 +246,38 @@ impl App {
             } else {
                 self.host.handle().map(|h| h.call(call));
             }
+        }
+    }
+}
+
+impl App {
+    /// JRST-856: asks the Host for the Paired devices when the list is stale
+    /// (link came up or the Host said it changed), and takes the answer into
+    /// Settings. No timer; one question at a time.
+    pub(super) fn host_devices_step(&mut self, answers: &[Answer]) {
+        if self.host.take_devices_changed() {
+            self.host_devices.mark_stale();
+        }
+        let mut changed = false;
+        for a in answers.iter().filter(|a| a.pending == Pending::Devices) {
+            changed |= self.host_devices.answered(&a.response);
+        }
+        if self.host_devices.wanted(self.host.is_up()) {
+            let sent = self.host.call_tracked(jait_proto::control::Call::ListDevices, Pending::Devices);
+            if sent.is_none() {
+                self.host_devices.unsent();
+            }
+        }
+        if changed {
+            self.sync_devices_form();
+        }
+    }
+
+    /// Copies the Host's device list into the open Settings form.
+    pub(super) fn sync_devices_form(&mut self) {
+        let list = self.host_devices.list().map(|l| l.to_vec());
+        if let Some(form) = self.settings_form.as_mut() {
+            form.devices = list;
         }
     }
 }

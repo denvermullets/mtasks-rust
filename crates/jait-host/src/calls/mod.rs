@@ -24,6 +24,7 @@ mod foreground_pid;
 mod focus;
 mod import;
 mod key;
+mod list_devices;
 mod mouse;
 mod wheel;
 mod paste;
@@ -51,6 +52,7 @@ pub fn is_local_only(call: &Call) -> bool {
             | Call::StopAll
             | Call::BeginPairing
             | Call::EndPairing
+            | Call::ListDevices
     )
 }
 
@@ -76,6 +78,7 @@ pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
         }
         Call::BeginPairing => begin_pairing::handle(ctx, session, req.id).await,
         Call::EndPairing => end_pairing::handle(ctx, session, req.id).await,
+        Call::ListDevices => list_devices::handle(ctx, req.id).await,
         Call::Create { tab_id, name, cwd, team_id, project_id } => {
             create::handle(ctx, session, req.id, create::Fields { tab_id, name, cwd, team_id, project_id }).await
         }

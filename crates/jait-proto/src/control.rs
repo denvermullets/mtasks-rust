@@ -95,6 +95,8 @@ pub enum Call {
     /// Close the "Pair a phone" window: void the live pairing token (local
     /// socket only). Harmless when there is none.
     EndPairing,
+    /// List the Paired devices (local socket only). The Host replies with [`DevicesResult`].
+    ListDevices,
     /// One-time import of the app's existing Terminal records (local socket
     /// only; refused once the Host holds any record).
     Import { terminals: Vec<ImportTerminal> },
@@ -332,6 +334,26 @@ pub struct BeginPairingResult {
     pub ttl_secs: u64,
 }
 
+/// One Paired device as the desktop's Settings shows it (never the secret).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    pub id: String,
+    pub name: String,
+    /// Tailscale login the device belonged to when paired.
+    pub login: String,
+    /// Unix seconds.
+    pub paired_at: i64,
+    /// Unix seconds of the last accepted connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen: Option<i64>,
+}
+
+/// Result of [`Call::ListDevices`], oldest pairing first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DevicesResult {
+    pub devices: Vec<DeviceInfo>,
+}
+
 /// A request frame: an id plus the call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Request {
@@ -459,6 +481,10 @@ pub enum Event {
         #[serde(default)]
         repo: Option<GitBar>,
     },
+    /// The Paired device list changed (a device paired or was removed); ask
+    /// again with [`Call::ListDevices`]. Carries no list: it goes to every
+    /// client and the list is local-only.
+    DevicesChanged {},
     /// A device is asking to pair (local socket only); the desktop shows Approve.
     Pairing { pairing_id: String, node_name: String, login: String },
     /// An event from a newer Host. Never sent; decodes to "ignore".
@@ -691,7 +717,8 @@ mod tests {
     #[test]
     fn begin_pairing_roundtrips() {
         let text = Request::new(4, Call::EndPairing).encode();
-        assert_eq!(text, r#"{"type":"end_pairing","id":4}"#);
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "end_pairing");
         assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(4, Call::EndPairing)));
         let text = Request::new(3, Call::BeginPairing).encode();
         let v: Value = serde_json::from_str(&text).unwrap();
@@ -709,6 +736,25 @@ mod tests {
         };
         let resp = Response::ok(3, &r);
         assert_eq!(resp.result_as::<BeginPairingResult>(), Some(r));
+    }
+
+    #[test]
+    fn list_devices_roundtrips() {
+        let text = Request::new(4, Call::ListDevices).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "list_devices");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(4, Call::ListDevices)));
+        let r = DevicesResult {
+            devices: vec![DeviceInfo {
+                id: "d1".into(),
+                name: "phone".into(),
+                login: "me@example.com".into(),
+                paired_at: 100,
+                last_seen: None,
+            }],
+        };
+        assert_eq!(Response::ok(4, &r).result_as::<DevicesResult>(), Some(r));
+        roundtrip_event(Event::DevicesChanged {});
     }
 
     #[test]
