@@ -110,6 +110,9 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         confirm: bool,
     },
+    /// Rename a Terminal. The name is the user's, never the program's title.
+    /// An empty (or blank) name is refused.
+    Rename { terminal_id: String, name: String },
     /// A call from a newer client. Never sent; decodes to "ignore".
     #[serde(other)]
     Unknown,
@@ -150,7 +153,7 @@ pub struct CreateResult {
     pub terminal_id: String,
 }
 
-/// Result of [`Call::Close`] (and rename): nothing beyond success.
+/// Result of [`Call::Close`] and [`Call::Rename`]: nothing beyond success.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Done {}
 
@@ -453,7 +456,7 @@ mod tests {
     }
 
     #[test]
-    fn close_roundtrips() {
+    fn close_and_rename_roundtrip() {
         let close = Call::Close { terminal_id: "x".into(), confirm: true };
         let text = Request::new(6, close.clone()).encode();
         let v: Value = serde_json::from_str(&text).unwrap();
@@ -465,7 +468,10 @@ mod tests {
         let text = Request::new(7, plain.clone()).encode();
         assert!(!text.contains("confirm"));
         assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(7, plain)));
-        assert_eq!(Response::ok(7, &Done {}).result_as::<Done>(), Some(Done {}));
+        let rename = Call::Rename { terminal_id: "x".into(), name: "n".into() };
+        let text = Request::new(8, rename.clone()).encode();
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(8, rename)));
+        assert_eq!(Response::ok(8, &Done {}).result_as::<Done>(), Some(Done {}));
     }
 
     #[test]

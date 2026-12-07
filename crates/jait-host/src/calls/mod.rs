@@ -15,6 +15,7 @@ mod begin_pairing;
 mod close;
 mod create;
 mod import;
+mod rename;
 
 use crate::host::Ctx;
 use crate::session::Session;
@@ -27,6 +28,7 @@ pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
             create::handle(ctx, session, req.id, create::Fields { tab_id, name, cwd, team_id, project_id }).await
         }
         Call::Close { terminal_id, confirm } => close::handle(ctx, session, req.id, terminal_id, confirm).await,
+        Call::Rename { terminal_id, name } => rename::handle(ctx, session, req.id, terminal_id, name).await,
         Call::Import { terminals } => import::handle(ctx, session, req.id, terminals).await,
         Call::List => Response::ok(req.id, &ctx.roster.snapshot()),
         // `Unknown` never reaches dispatch (decode ignores it).
