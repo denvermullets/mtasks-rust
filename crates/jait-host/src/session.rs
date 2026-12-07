@@ -125,6 +125,13 @@ pub async fn serve(ctx: Arc<Ctx>, mut ws: Connection, mut stop: watch::Receiver<
         None => return,
     };
 
+    // Hello `resume` (JRST-802): re-attach each Open Terminal the client names,
+    // from the seq it last saw. Not-Open ids are skipped. Frames queue on the
+    // session's channel and are sent by the loop below, after the roster.
+    for (terminal_id, last_seq) in &hello.resume {
+        let _ = ctx.resume(&session, terminal_id, *last_seq).await;
+    }
+
     loop {
         tokio::select! {
             frame = ws.next() => match frame {
