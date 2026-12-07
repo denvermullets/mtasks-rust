@@ -368,6 +368,9 @@ pub struct TerminalState {
     /// JRST-826: keys of Terminals the Host owns that have no shell here: they
     /// are never started locally, their mirror draws them.
     hosted: std::collections::HashSet<String>,
+    /// JRST-830: the Host roster's facts for hosted Terminals, by Host id.
+    /// `None` while the Host is off or down. Set only when the roster changed.
+    host_facts: Option<std::collections::HashMap<String, crate::terminal_list::HostFact>>,
     /// JRST-826: Terminals asked of the Host, to show in a Pane once its
     /// roster delta puts them in the strip: (key, scope, pane).
     expected: Vec<(String, Scope, usize)>,
@@ -470,6 +473,7 @@ impl TerminalState {
             project_dirs: HashMap::new(),
             team_labels: HashMap::new(),
             hosted: Default::default(),
+            host_facts: None,
             expected: Vec::new(),
             outgoing: Vec::new(),
             notices: Vec::new(),
@@ -2171,6 +2175,16 @@ impl TerminalState {
         &self.list
     }
 
+    /// Feed the list from the Host's roster (`None`: Host off or down).
+    /// Returns whether it differs from what was held.
+    pub fn set_host_facts(&mut self, facts: Option<std::collections::HashMap<String, crate::terminal_list::HostFact>>) -> bool {
+        if self.host_facts == facts {
+            return false;
+        }
+        self.host_facts = facts;
+        true
+    }
+
     /// Rebuild `list` from every Open Terminal in every open Tab. `tabs` is
     /// each open Tab's id and title (Terminals of other Tabs are left out),
     /// `active` the Tab on screen. A Terminal that stopped, closed or lost its
@@ -2194,8 +2208,38 @@ impl TerminalState {
         let focused = self.focused_terminal().filter(|_| self.on_screen);
         let mut snaps = Vec::new();
         for (tab, title) in tabs {
-            for r in self.roster.of_tab(*tab) {
+            let mut records: Vec<&super::roster::Record> = self.roster.of_tab(*tab).collect();
+            // A Tab of Host Terminals only is ordered by the Host's position.
+            if let Some(facts) = &self.host_facts {
+                let all_hosted = !records.is_empty() && records.iter().all(|r| !r.shell && facts.contains_key(&r.key));
+                if all_hosted {
+                    records.sort_by_key(|r| facts[&r.key].position);
+                }
+            }
+            for r in records {
                 if !r.shell {
+                    let Some(fact) = self.host_facts.as_ref().and_then(|f| f.get(&r.key)).filter(|_| self.hosted.contains(&r.key))
+                    else {
+                        continue;
+                    };
+                    snaps.push(tl::TerminalSnapshot {
+                        id: r.id,
+                        tab_id: *tab,
+                        tab_title: title.clone(),
+                        name: fact.name.clone(),
+                        current: Some(*tab) == active && focused == Some(r.id),
+                        need: None,
+                        busy: fact.busy,
+                        fg_pgid: None,
+                        report: None,
+                        cpu_active: false,
+                        cpu_active_at: None,
+                        program_title: String::new(),
+                        branch_issue: None,
+                        program_name: String::new(),
+                        kind: ProgramKind::Generic,
+                        fixed: Some(fact.bucket),
+                    });
                     continue;
                 }
                 // One read of the foreground per Terminal: group, busy and
@@ -2231,6 +2275,7 @@ impl TerminalState {
                         .or_else(|| report.map(|p| p.app))
                         .unwrap_or_default(),
                     branch_issue,
+                    fixed: None,
                 });
             }
         }
