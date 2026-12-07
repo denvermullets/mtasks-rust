@@ -122,8 +122,20 @@ pub enum Call {
     /// A logical key press for a Terminal. The Host encodes it with the
     /// Terminal's current emulator modes (ADR 0007) and writes it to the PTY;
     /// answers `Done {}`. Stopped Terminals answer `Refused`.
-    /// (Paste and mouse are JRST-799; who may type is JRST-800.)
+    /// (Who may type is JRST-800.)
     Key { terminal_id: String, key: KeyEvent },
+    /// Pasted text. The Host wraps it in bracketed-paste markers only while
+    /// the program has bracketed-paste mode on; answers `Done {}`.
+    Paste { terminal_id: String, text: String },
+    /// The size this client shows the Terminal at (cells + cell pixels).
+    /// Always stored per client; the PTY follows it only while this client is
+    /// the Input holder (a key, paste or mouse call makes it the holder,
+    /// JRST-800). Answers `Done {}`; unknown Terminal is `NotFound`.
+    ReportSize { terminal_id: String, cols: u16, rows: u16, cell_w: u16, cell_h: u16 },
+    /// A pointer event in cells. Reported to the program only while it tracks
+    /// the mouse (in the encoding it asked for); otherwise dropped. Answers
+    /// `Done {}` either way.
+    Mouse { terminal_id: String, mouse: MouseEvent },
     /// Replace the Tab list (local socket only). The Host stores it and pushes
     /// [`Event::Tabs`] to every client.
     SetTabs { tabs: Vec<TabInfo> },
@@ -347,6 +359,35 @@ struct ResponseWire {
     error: Option<ErrorBody>,
 }
 
+/// What the git bar shows for one work tree (JRST-807). Counts, not file lists.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitBar {
+    /// The work tree's folder.
+    pub root: String,
+    /// Branch name; `None` when detached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Short commit when detached (or `None` before the first commit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// Commits ahead of / behind the upstream; `None` without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ahead: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind: Option<u32>,
+    #[serde(default)]
+    pub staged: u32,
+    #[serde(default)]
+    pub modified: u32,
+    #[serde(default)]
+    pub untracked: u32,
+    #[serde(default)]
+    pub conflicted: u32,
+    /// "Rebasing", "Merging", ... while git is mid-operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+}
+
 /// A pushed event (no request id).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -364,14 +405,13 @@ pub enum Event {
     /// The Tab list changed (after `set_tabs`).
     Tabs { tabs: Vec<TabInfo> },
     /// A Terminal needs attention; each client shows its own banner.
-    Notify { revision: Revision, terminal_id: String, name: String, message: String },
-    /// Git bar data for a Terminal some client is showing.
+    Notify { terminal_id: String, title: String, body: String },
+    /// Git bar data for a Terminal some client is attached to, sent when it
+    /// changes. `repo: None` = the Terminal is not in a git repo (not an error).
     Git {
         terminal_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        branch: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        summary: Option<String>,
+        #[serde(default)]
+        repo: Option<GitBar>,
     },
     /// A device is asking to pair (local socket only); the desktop shows Approve.
     Pairing { pairing_id: String, node_name: String, login: String },
@@ -527,6 +567,41 @@ pub struct KeyEvent {
     pub option_as_alt: bool,
 }
 
+/// A mouse button (mirrors `jait_term::MouseButton`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseButton {
+    Left,
+    Middle,
+    Right,
+    /// A button a newer client sent that this Host doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What the pointer did (mirrors `jait_term::MouseAction`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseAction {
+    Press(MouseButton),
+    Release(MouseButton),
+    Move,
+    /// An action a newer client sent that this Host doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// One pointer event (mirrors `jait_term::MouseInput`). `col`/`row` are cells
+/// and may fall outside the grid during a drag; the Host clamps them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MouseEvent {
+    pub action: MouseAction,
+    pub col: i32,
+    pub row: i32,
+    #[serde(default)]
+    pub mods: Mods,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -657,6 +732,35 @@ mod tests {
     }
 
     #[test]
+    fn paste_and_mouse_roundtrip() {
+        let call = Call::Paste { terminal_id: "x".into(), text: "a\nb".into() };
+        let text = Request::new(9, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "paste");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(9, call)));
+        let mouse = MouseEvent { action: MouseAction::Press(MouseButton::Left), col: 3, row: -1, mods: Mods::default() };
+        let call = Call::Mouse { terminal_id: "x".into(), mouse };
+        let text = Request::new(10, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "mouse");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(10, call)));
+        let mv: MouseEvent = serde_json::from_str(r#"{"action":"move","col":1,"row":2}"#).unwrap();
+        assert_eq!(mv.action, MouseAction::Move);
+        let newer: MouseEvent = serde_json::from_str(r#"{"action":"tilt","col":1,"row":2}"#).unwrap();
+        assert_eq!(newer.action, MouseAction::Unknown);
+    }
+
+    #[test]
+    fn report_size_roundtrips() {
+        let call = Call::ReportSize { terminal_id: "x".into(), cols: 80, rows: 24, cell_w: 8, cell_h: 16 };
+        let text = Request::new(5, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "report_size");
+        assert_eq!(v["cols"], 80);
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(5, call)));
+    }
+
+    #[test]
     fn detach_roundtrips() {
         let call = Call::Detach { terminal_id: "x".into() };
         let text = Request::new(6, call.clone()).encode();
@@ -773,16 +877,15 @@ mod tests {
             removed: vec!["t-2".into()],
         });
         roundtrip_event(Event::Notify {
-            revision: 3,
             terminal_id: "t-1".into(),
-            name: "build".into(),
-            message: "needs you".into(),
+            title: "build".into(),
+            body: "needs you".into(),
         });
         roundtrip_event(Event::Git {
             terminal_id: "t-1".into(),
-            branch: Some("main".into()),
-            summary: None,
+            repo: Some(GitBar { root: "/r".into(), branch: Some("main".into()), ahead: Some(1), staged: 2, ..GitBar::default() }),
         });
+        roundtrip_event(Event::Git { terminal_id: "t-2".into(), repo: None });
         roundtrip_event(Event::Pairing {
             pairing_id: "p".into(),
             node_name: "phone".into(),

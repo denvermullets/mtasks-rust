@@ -1,8 +1,7 @@
 //! `key`: a logical key press, encoded here with the Terminal's current
 //! emulator modes (ADR 0007) and written to the PTY.
 //!
-//! Hooks for later tickets: JRST-800 (Input holder) checks `session` here
-//! before forwarding; JRST-799 adds paste and mouse beside this call.
+//! Typing makes the sender the Input holder (JRST-800).
 
 use jait_proto::control::{Done, ErrorCode, Key, KeyEvent, RequestId, Response};
 use jait_term::engine::Cmd;
@@ -11,13 +10,15 @@ use jait_term::{KeyInput, KeyMods, TermKey};
 use crate::host::Ctx;
 use crate::session::Session;
 
-pub async fn handle(ctx: &Ctx, _session: &Session, id: RequestId, terminal_id: String, key: KeyEvent) -> Response {
+pub async fn handle(ctx: &Ctx, session: &Session, id: RequestId, terminal_id: String, key: KeyEvent) -> Response {
     if ctx.roster.get(&terminal_id).is_none() {
         return Response::err(id, ErrorCode::NotFound, "no such Terminal");
     }
     let Some(input) = to_input(&key) else {
         return Response::err(id, ErrorCode::Invalid, "unknown key");
     };
+    // The sender is now the Input holder; the PTY follows its size (JRST-800).
+    ctx.take_input(&terminal_id, session);
     // The engine's owner thread encodes it against the modes as of that moment.
     let sent = ctx.live.with_running(&terminal_id, |run| run.engine.send(Cmd::Key(input)));
     match sent {

@@ -33,6 +33,10 @@ pub struct Ctx {
     pub live: crate::live::Live,
     /// Busy / Needs you / Working / Idle memory and the sampler (JRST-804).
     pub status: crate::status::Status,
+    /// Git bar data for attached Terminals (JRST-807).
+    pub git: crate::git_watch::GitWatch,
+    /// Input holders and per-client reported sizes (JRST-800).
+    pub input: Mutex<crate::input::Holders>,
 }
 
 impl Ctx {
@@ -122,9 +126,12 @@ impl Host {
             pairing: Default::default(),
             live,
             status: Default::default(),
+            git: Default::default(),
+            input: Default::default(),
         });
         crate::live::spawn_reaper(&ctx, exits);
         crate::status::spawn(&ctx);
+        crate::git_watch::spawn(&ctx);
         let (stop, stop_rx) = watch::channel(false);
         let task = tokio::spawn(accept_loop(listener, ctx.clone(), stop_rx));
         Ok(Host { ctx, socket_path, stop, task: Some(task) })

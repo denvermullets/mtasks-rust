@@ -10,6 +10,7 @@
 //! Handlers run inline on the connection task, in request order per connection.
 
 use jait_proto::control::{Call, ErrorCode, Request, Response};
+use jait_proto::envelope::Size;
 
 mod attach;
 mod begin_pairing;
@@ -19,9 +20,12 @@ mod create;
 mod detach;
 mod import;
 mod key;
+mod mouse;
+mod paste;
 mod retarget;
 mod set_tabs;
 mod rename;
+mod report_size;
 mod stop_all;
 
 use crate::host::Ctx;
@@ -36,6 +40,11 @@ pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
         }
         Call::Detach { terminal_id } => detach::handle(ctx, session, req.id, terminal_id).await,
         Call::Key { terminal_id, key } => key::handle(ctx, session, req.id, terminal_id, key).await,
+        Call::Paste { terminal_id, text } => paste::handle(ctx, session, req.id, terminal_id, text).await,
+        Call::Mouse { terminal_id, mouse } => mouse::handle(ctx, session, req.id, terminal_id, mouse).await,
+        Call::ReportSize { terminal_id, cols, rows, cell_w, cell_h } => {
+            report_size::handle(ctx, session, req.id, terminal_id, Size { cols, rows, cell_w, cell_h }).await
+        }
         Call::BeginPairing => begin_pairing::handle(ctx, session, req.id).await,
         Call::Create { tab_id, name, cwd, team_id, project_id } => {
             create::handle(ctx, session, req.id, create::Fields { tab_id, name, cwd, team_id, project_id }).await
