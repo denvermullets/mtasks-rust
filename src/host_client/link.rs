@@ -169,6 +169,7 @@ mod tests {
             busy: false,
             input_holder: None,
             ended: None,
+            position: 0,
         }
     }
 
