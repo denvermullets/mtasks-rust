@@ -58,6 +58,8 @@ png = "0.17"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 semver = "1"
+# Encoder only (no image/svg features): the Pair a phone sheet draws the modules itself (JRST-854).
+qrcode = { version = "0.15", default-features = false }
 sha2 = "0.10"
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-syntaxes", "regex-fancy"] }
 

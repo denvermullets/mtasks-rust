@@ -384,6 +384,12 @@ pub enum Message {
     /// The answer to the one-time "keep Terminals running in the background?"
     /// question (JRST-835).
     BackgroundTerminalsAnswered(bool),
+    /// Settings, Pair a phone: open the sheet and ask the Host for a code (JRST-854).
+    PairPhoneOpen,
+    /// The sheet's "New code" button: ask the Host for another token.
+    PairPhoneNew,
+    /// One second passed while the sheet shows a code (only then is it subscribed).
+    PairPhoneTick,
     /// The Login Item registration finished.
     LoginItemRegistered(crate::host_client::login_item::Registered),
     /// Settings: the background toggle was flipped (JRST-837).
@@ -855,6 +861,8 @@ pub enum Modal {
     /// The one-time question before the first Terminal (JRST-835); the
     /// Terminal action that raised it waits in `App::background_ask_pending`.
     BackgroundTerminalsAsk,
+    /// Settings, Pair a phone: the QR sheet (JRST-854). State in `App::pair_sheet`.
+    PairPhone,
     /// Settings: ends the Open Terminals by replacing the Host (`true` = turning on).
     BackgroundSwitchConfirm(bool),
     /// Settings: Stop all Terminals.
@@ -1460,6 +1468,8 @@ pub struct App {
     host: crate::host_client::HostState,
     /// The Terminal action held back while the background question is open.
     background_ask_pending: Option<crate::terminal::TerminalMessage>,
+    /// What the Pair a phone sheet shows (JRST-854).
+    pair_sheet: crate::host_client::pair::Sheet,
     /// A Login Item change is running; the toggle ignores clicks until it ends.
     background_switching: bool,
     /// The Host confirmed the import of `terminal_records` (JRST-818); the
@@ -4687,6 +4697,7 @@ impl App {
             host_seen: Default::default(),
             host_report: Default::default(),
             background_ask_pending: None,
+            pair_sheet: Default::default(),
             background_switching: false,
             host_import_confirmed: connection::open()
                 .and_then(|c| crate::db::host_import::is_confirmed(&c))
@@ -5178,6 +5189,12 @@ impl App {
                     .map(|_| Message::Terminal(crate::terminal::TerminalMessage::MirrorAutoscroll)),
             );
         }
+        // The Pair a phone countdown: a 1s tick only while a code is on screen.
+        if self.modal == Modal::PairPhone && self.pair_sheet.is_counting() {
+            subs.push(
+                iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::PairPhoneTick),
+            );
+        }
         // Only run the 1s toast-expiry timer while toasts are on screen.
         if !self.toasts.is_empty() {
             subs.push(
@@ -5484,6 +5501,41 @@ impl App {
         match crate::db::panel_states::save(&self.db(), &rows) {
             Ok(()) => self.saved_panels = Some(rows),
             Err(e) => eprintln!("could not save panel state: {e}"),
+        }
+    }
+
+    /// JRST-854: ask the Host for a pairing token and show its QR. Without a
+    /// connection there is nothing to ask, and the sheet says so.
+    fn begin_pair_sheet(&mut self) {
+        use crate::host_client::pair::Sheet;
+        use crate::host_client::Pending;
+        // A new code voids the old one on the Host (begin_pairing replaces it).
+        let sent = self.host.call_tracked(jait_proto::control::Call::BeginPairing, Pending::BeginPairing);
+        self.pair_sheet = if sent.is_some() { Sheet::Starting } else { Sheet::HostOffline };
+    }
+
+    /// JRST-854: the sheet closed; void the token on the Host.
+    fn end_pair_sheet(&mut self) {
+        if self.pair_sheet.holds_token() {
+            // Untracked: nobody waits for the answer. A stray BeginPairing
+            // answer arriving later is ignored by `pair_step` (sheet closed).
+            self.host.handle().map(|h| h.call(jait_proto::control::Call::EndPairing));
+        }
+        self.pair_sheet = Default::default();
+    }
+
+    /// JRST-854: the Host's answer to `begin_pairing`. If the sheet was closed
+    /// meanwhile, the token it minted is voided at once.
+    fn pair_step(&mut self, answers: &[crate::host_client::Answer]) {
+        use crate::host_client::{pair::Sheet, Pending};
+        for answer in answers.iter().filter(|a| a.pending == Pending::BeginPairing) {
+            if self.modal != Modal::PairPhone {
+                self.host.handle().map(|h| h.call(jait_proto::control::Call::EndPairing));
+                continue;
+            }
+            // JRST-866 seam: the Rails exchange code goes here once Rails can mint one.
+            let exchange_code: Option<&str> = None;
+            self.pair_sheet = Sheet::from_response(&answer.response, exchange_code);
         }
     }
 
@@ -6439,6 +6491,13 @@ impl App {
                 };
                 return Task::batch([register, replay]);
             }
+            Message::PairPhoneOpen => {
+                self.modal = Modal::PairPhone;
+                self.begin_pair_sheet();
+            }
+            Message::PairPhoneNew => self.begin_pair_sheet(),
+            // The tick only re-renders the countdown; nothing to change.
+            Message::PairPhoneTick => {}
             Message::SettingsBackgroundToggled(on) => {
                 use crate::host_client::{background, login_item};
                 if self.background_switching {
@@ -8090,6 +8149,10 @@ impl App {
             }
 
             Message::CloseModal => {
+                // Closing the Pair a phone sheet voids its token (JRST-854).
+                if self.modal == Modal::PairPhone {
+                    self.end_pair_sheet();
+                }
                 // "Not now": the Staged update stays, installing on the next quit.
                 if matches!(self.modal, Modal::RestartConfirm(_)) {
                     self.modal = Modal::None;
@@ -9223,6 +9286,7 @@ impl App {
                 self.host_import_step(&answers);
                 self.host_terminals_step(&answers);
                 self.host_attach_step(&answers);
+                self.pair_step(&answers);
                 self.host_stop_all_step(&answers);
                 if let Some(f) = self.settings_form.as_mut() {
                     f.host_up = self.host.is_up();
@@ -10943,6 +11007,10 @@ impl App {
                     Message::BackgroundTerminalsAnswered(false),
                 );
                 modal_layer(ask).into()
+            }
+            Modal::PairPhone => {
+                let now = chrono::Utc::now().timestamp().max(0) as u64;
+                modal_layer(crate::views::pair_phone::view(&self.pair_sheet, now)).into()
             }
             Modal::BackgroundSwitchConfirm(on) => {
                 let open = self.host_open();

@@ -49,6 +49,8 @@ pub enum Pending {
     StopAll,
     /// JRST-833: foreground pids for the Claude watcher.
     Foreground,
+    /// JRST-854: `begin_pairing` for the Pair a phone sheet.
+    BeginPairing,
     /// JRST-856: the Paired devices list for Settings.
     Devices,
     /// JRST-842: Restart Terminals to update; NeedsConfirm turns into the Busy confirm.

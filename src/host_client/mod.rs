@@ -25,6 +25,7 @@ pub mod foreground;
 pub mod git;
 pub mod holder;
 pub mod import;
+pub mod pair;
 mod link;
 pub mod quit;
 pub mod report;
