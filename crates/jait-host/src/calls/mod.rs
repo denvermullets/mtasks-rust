@@ -16,6 +16,7 @@ mod arrange;
 mod close;
 mod create;
 mod import;
+mod retarget;
 mod set_tabs;
 mod rename;
 
@@ -34,6 +35,9 @@ pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
         Call::Reorder { terminal_id, index } => arrange::reorder(ctx, session, req.id, terminal_id, index).await,
         Call::MoveToTab { terminal_id, tab_id } => arrange::move_to_tab(ctx, session, req.id, terminal_id, tab_id).await,
         Call::Import { terminals } => import::handle(ctx, session, req.id, terminals).await,
+        Call::Retarget { start, old_cwd, new_cwd } => {
+            retarget::handle(ctx, session, req.id, start, old_cwd, new_cwd).await
+        }
         Call::SetTabs { tabs } => set_tabs::handle(ctx, session, req.id, tabs).await,
         Call::ListTabs => set_tabs::list(ctx, req.id).await,
         Call::List => Response::ok(req.id, &ctx.roster.snapshot()),
