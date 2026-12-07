@@ -27,6 +27,7 @@ pub mod panel;
 pub mod pointer;
 pub mod program;
 pub mod sampler;
+pub mod status;
 mod roster;
 mod state;
 mod types;
