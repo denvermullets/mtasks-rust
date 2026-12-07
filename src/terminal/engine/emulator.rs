@@ -969,3 +969,55 @@ mod cost {
     }
 }
 
+/// An Emulator needs no PTY: these tests feed it recorded bytes directly.
+#[cfg(test)]
+mod bytes_only {
+    use super::*;
+    use std::cell::RefCell;
+
+    fn theme() -> TermTheme {
+        TermTheme { fg: [200; 3], bg: [20; 3], cursor: [200; 3], selection: [60; 3], light: false, ansi: [[128; 3]; 16] }
+    }
+
+    fn emulator(replies: Rc<RefCell<Vec<Vec<u8>>>>) -> Emulator {
+        Emulator::new(40, 6, 100, &theme(), move |b| replies.borrow_mut().push(b), |_| {})
+    }
+
+    #[test]
+    fn fed_bytes_show_in_the_frame() {
+        let mut emu = emulator(Rc::default());
+        emu.feed(b"$ echo hi\r\nhi\r\n$ ");
+        let frame = emu.frame(false).expect("a first frame");
+        let lines = frame.lines();
+        assert_eq!(&lines[..3], ["$ echo hi", "hi", "$"]);
+        assert!(!frame.alt && !frame.exited);
+    }
+
+    #[test]
+    fn recorded_prompt_then_vim_style_alt_screen_switch() {
+        let mut emu = emulator(Rc::default());
+        emu.feed(b"$ vim notes\r\n");
+        // Enter the alt screen, clear it, draw a status line, like vim does.
+        emu.feed(b"\x1b[?1049h\x1b[2J\x1b[H~\r\n~\x1b[6;1H-- INSERT --");
+        let f = emu.frame(false).unwrap();
+        assert!(f.alt, "alt screen is reported");
+        let lines = f.lines();
+        assert_eq!(lines[0], "~");
+        assert_eq!(lines[5], "-- INSERT --");
+        assert!(!lines.iter().any(|l| l.contains("$ vim")), "primary screen is hidden");
+        // Leaving restores the prompt.
+        emu.feed(b"\x1b[?1049l");
+        let f = emu.frame(false).unwrap();
+        assert!(!f.alt);
+        assert_eq!(f.lines()[0], "$ vim notes");
+    }
+
+    #[test]
+    fn a_program_query_is_answered_through_the_reply_sink() {
+        let replies = Rc::new(RefCell::new(Vec::new()));
+        let mut emu = emulator(replies.clone());
+        emu.feed(b"\x1b[5n"); // device status report: "are you ok?"
+        assert_eq!(replies.borrow().concat(), b"\x1b[0n");
+    }
+}
+
