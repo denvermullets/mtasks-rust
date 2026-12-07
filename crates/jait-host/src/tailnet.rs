@@ -80,8 +80,18 @@ pub trait Tailscale: Send + Sync + 'static {
 pub struct Cli;
 
 impl Cli {
+    /// The app binary picks CLI or GUI from its environment: without a
+    /// terminal (launchd, or a child of an app opened from Finder) it tries to
+    /// start the GUI and prints no JSON. `TAILSCALE_BE_CLI` forces the CLI
+    /// (JRST-878).
+    fn command(args: &[&str]) -> Command {
+        let mut cmd = Command::new(TAILSCALE_APP_CLI);
+        cmd.env("TAILSCALE_BE_CLI", "1").args(args);
+        cmd
+    }
+
     fn run(args: &[&str]) -> std::io::Result<std::process::Output> {
-        Command::new(TAILSCALE_APP_CLI).args(args).output()
+        Cli::command(args).output()
     }
 }
 
@@ -406,6 +416,13 @@ mod tests {
       "Self": {"ID": "n1", "UserID": 1, "DNSName": "mac.tail1.ts.net.", "Tags": null},
       "User": {"1": {"LoginName": "me@example.com"}}
     }"#;
+
+    #[test]
+    fn the_cli_is_forced_into_cli_mode() {
+        let cmd = Cli::command(&["status", "--json"]);
+        let forced = cmd.get_envs().any(|(k, v)| k == "TAILSCALE_BE_CLI" && v == Some("1".as_ref()));
+        assert!(forced, "without it the app binary tries to start the GUI under launchd");
+    }
 
     #[test]
     fn whois_untagged_user_node() {
