@@ -12,6 +12,7 @@ pub mod upgrade;
 pub mod socket;
 pub mod auth;
 pub mod calls;
+pub mod git_watch;
 pub mod host;
 pub mod live;
 pub mod pairing;

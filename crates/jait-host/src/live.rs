@@ -283,7 +283,10 @@ impl Ctx {
             return Err(AttachError::Internal("the Terminal stopped".into()));
         }
         match rx.await {
-            Ok(Ok(seq)) => Ok(seq),
+            Ok(Ok(seq)) => {
+                self.git.poke(id);
+                Ok(seq)
+            }
             Ok(Err(m)) => Err(AttachError::Internal(m)),
             Err(_) => Err(AttachError::Internal("the Terminal stopped".into())),
         }
