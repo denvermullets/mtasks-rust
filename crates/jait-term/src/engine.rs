@@ -32,12 +32,26 @@ pub enum Cmd {
     Theme(TermTheme),
     Visible(bool),
     Shutdown,
+    /// Run a closure on the owner thread with the `Emulator`, between two
+    /// `Output` commands. The Host takes snapshots with it: whatever the closure
+    /// reads is exactly the screen after every byte the [`Tap`] has seen.
+    Inspect(Box<dyn FnOnce(&mut Emulator) + Send>),
     /// Test hook: make the owner thread panic.
     #[doc(hidden)]
     Panic,
     /// Test hook: show the top of the scrollback.
     #[doc(hidden)]
     ScrollTop,
+}
+
+/// An observer of one Terminal's raw output, called on the owner thread right
+/// after the `Emulator` is fed (so it is serialised with [`Cmd::Inspect`]).
+/// Keep it quick: it runs inside the parse loop.
+pub trait Tap: Send {
+    /// A chunk of PTY output, in order, already fed to the `Emulator`.
+    fn output(&mut self, bytes: &[u8]);
+    /// The PTY closed (the shell is gone). Called at most once.
+    fn exited(&mut self);
 }
 
 /// The shared "wake pending" flag. Owner threads call `fire`; the owner of the
@@ -280,6 +294,15 @@ fn after_start(pid: u32) -> std::io::Result<()> {
 
 impl Engine {
     pub fn spawn(config: SpawnConfig, wake: Arc<Wake>) -> std::io::Result<Engine> {
+        Engine::spawn_tapped(config, wake, None)
+    }
+
+    /// Like [`Engine::spawn`], with a [`Tap`] that sees every output chunk.
+    pub fn spawn_tapped(
+        config: SpawnConfig,
+        wake: Arc<Wake>,
+        tap: Option<Box<dyn Tap>>,
+    ) -> std::io::Result<Engine> {
         let io = |e: anyhow_like::Error| std::io::Error::other(e.0);
         let size = PtySize { rows: config.rows, cols: config.cols, pixel_width: 0, pixel_height: 0 };
         let pty = open_pty_with_retry(size).map_err(io)?;
@@ -355,7 +378,7 @@ impl Engine {
             threads.push(std::thread::Builder::new().name("term-owner".into()).spawn(move || {
                 let guard = shared.clone();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    owner(cols, rows, theme, rx, wtx, master, shared, inflight, wake.clone());
+                    owner(cols, rows, theme, rx, wtx, master, shared, inflight, wake.clone(), tap);
                 }));
                 if result.is_err() {
                     // Only this Terminal dies: publish a dead frame and let `close` clean up.
@@ -543,6 +566,7 @@ fn owner(
     shared: Arc<Shared>,
     inflight: Arc<AtomicU64>,
     wake: Arc<Wake>,
+    mut tap: Option<Box<dyn Tap>>,
 ) {
     let reply = wtx.clone();
     let (sh, wk, m) = (shared.clone(), wake.clone(), master.clone());
@@ -594,12 +618,19 @@ fn owner(
                 Cmd::Shutdown => return,
                 Cmd::Panic => panic!("test: owner thread panic"),
                 Cmd::ScrollTop => emu.scroll_top(),
+                Cmd::Inspect(f) => f(&mut emu),
                 Cmd::Output(b) => {
                     emu.feed(&b);
+                    if let Some(t) = tap.as_mut() {
+                        t.output(&b);
+                    }
                     inflight.fetch_sub(b.len() as u64, Relaxed);
                 }
                 Cmd::Exited => {
                     exited = true;
+                    if let Some(mut t) = tap.take() {
+                        t.exited();
+                    }
                     // An exit leaves the screen clean but the frame must say so.
                     emu.invalidate();
                     shared.exited.store(true, Release);

@@ -102,6 +102,10 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project_id: Option<String>,
     },
+    /// "I'm showing this Terminal, stream it" (ADR 0011). Starts a Stopped
+    /// Terminal. The Host then sends a snapshot (binary frames, all at the
+    /// returned `seq`), then Output frames from `seq + 1`.
+    Attach { terminal_id: String },
     /// A call from a newer client. Never sent; decodes to "ignore".
     #[serde(other)]
     Unknown,
@@ -140,6 +144,14 @@ pub struct ImportResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateResult {
     pub terminal_id: String,
+}
+
+/// Result of [`Call::Attach`]. The snapshot frames and the Output frames that
+/// follow are binary frames on the same socket and may arrive before this
+/// response; `seq` is the seq the snapshot is current as of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachResult {
+    pub seq: u64,
 }
 
 /// Result of [`Call::BeginPairing`]: what the QR code holds.
@@ -438,6 +450,17 @@ mod tests {
         assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(5, call)));
         let r = CreateResult { terminal_id: "x".into() };
         assert_eq!(Response::ok(5, &r).result_as::<CreateResult>(), Some(r));
+    }
+
+    #[test]
+    fn attach_roundtrips() {
+        let call = Call::Attach { terminal_id: "x".into() };
+        let text = Request::new(6, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "attach");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, call)));
+        let r = AttachResult { seq: 9 };
+        assert_eq!(Response::ok(6, &r).result_as::<AttachResult>(), Some(r));
     }
 
     #[test]
