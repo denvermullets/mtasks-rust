@@ -111,7 +111,7 @@ pub(super) fn default_body(need: Need) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::status::{notify, Notify};
+    use crate::status::{notify, Notify};
 
     /// The badge and banner for one signal, as `TerminalState` gets them.
     fn apply(

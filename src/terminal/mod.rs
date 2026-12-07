@@ -12,9 +12,7 @@
 // Parts of the API (paste, close, pid, ...) wait for later tickets.
 #![allow(dead_code)]
 
-pub mod activity;
 pub mod age;
-pub mod attention;
 mod chip_drag;
 pub mod claude_panel;
 pub use jait_term::git;
@@ -22,13 +20,11 @@ mod input;
 mod palette;
 pub mod pane_tree;
 pub mod panel;
-pub mod program;
-pub mod sampler;
-pub mod status;
 mod roster;
 mod state;
 mod types;
 
+pub use jait_term::{activity, attention, program, status};
 pub use attention::Need;
 pub use jait_term::engine::{self, Foreground, Wake};
 pub use jait_term::links;

@@ -9,7 +9,7 @@ use crate::contrast::{min_contrast, CONTRAST_FLOOR};
 use crate::pointer;
 use super::snapshot::{self, Snapshot, SnapshotError};
 use crate::types::*;
-use libghostty_vt::fmt::Format;
+use libghostty_vt::fmt::{Format, Formatter, FormatterOptions};
 use libghostty_vt::render::{CellIterator, CursorVisualStyle, Dirty, RowIterator};
 use libghostty_vt::screen::CellWide;
 use libghostty_vt::selection::gesture::{
@@ -795,6 +795,31 @@ impl Emulator {
             .flatten()
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .filter(|s| !s.is_empty())
+    }
+
+    /// The active screen as VT bytes (libghostty's Formatter in VT mode): text, styles,
+    /// colours, links, cursor, modes, tab stops and scrolling region. Feeding them to a
+    /// fresh Emulator of the same size reproduces the active screen. Loses the inactive
+    /// screen and soft-wraps (ADR 0009). Empty on a formatter error.
+    pub fn vt_reemit(&self) -> Vec<u8> {
+        let opts = FormatterOptions::new()
+            .with_format(Format::Vt)
+            .with_unwrap(false)
+            .with_trim(false)
+            .with_palette(true)
+            .with_modes(true)
+            .with_scrolling_region(true)
+            .with_tabstops(true)
+            .with_pwd(true)
+            .with_keyboard(true)
+            .with_cursor(true)
+            .with_style(true)
+            .with_hyperlink(true)
+            .with_protection(true)
+            .with_kitty_keyboard(true)
+            .with_charsets(true);
+        let Ok(mut f) = Formatter::new(&self.term, opts) else { return Vec::new() };
+        f.format_alloc(None).map(|b| b.to_vec()).unwrap_or_default()
     }
 
     /// A key press. Scrolls to the bottom and sends the encoded key to `reply`.
