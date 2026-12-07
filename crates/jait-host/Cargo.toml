@@ -1,0 +1,18 @@
+[package]
+name = "jait-host"
+# Kept equal to the app version in the root Cargo.toml (tests/version.rs checks).
+version = "0.24.0"
+edition = "2021"
+description = "JAIT Terminal Host: owns terminal sessions outside the GUI process"
+publish = false
+
+[lib]
+name = "jait_host"
+path = "src/lib.rs"
+
+[[bin]]
+name = "jait-host"
+path = "src/main.rs"
+
+[dependencies]
+jait-proto = { path = "../jait-proto" }
