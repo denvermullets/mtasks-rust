@@ -156,7 +156,7 @@ pub async fn serve<S>(
     let mut admitted = None;
     let mut new_secret = None;
     if matches!(answer, HelloAnswer::Accepted { .. }) {
-        match auth::admit(&ctx, &hello, &origin) {
+        match auth::admit(&ctx, &hello, &origin).await {
             Ok(Verdict::Admitted(a)) => admitted = Some(a),
             Ok(Verdict::Approval(req)) => match wait_for_approval(&ctx, &mut ws, &mut stop, req).await {
                 Ok(Some((a, secret))) => {

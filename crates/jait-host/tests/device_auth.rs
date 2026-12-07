@@ -127,6 +127,16 @@ async fn a_paired_device_with_its_secret_gets_the_roster_and_last_seen() {
     host.shutdown().await;
 }
 
+/// Admission asks the Tailscale CLI on the blocking pool, so a current-thread
+/// runtime works too (`block_in_place` would panic here).
+#[tokio::test]
+async fn admission_works_on_a_current_thread_runtime() {
+    let (host, port) = start().await;
+    let (a, _) = connect(port, "100.64.0.7", Some("s3cret"), ClientKind::Device).await;
+    assert!(matches!(a, HelloAnswer::Accepted { .. }), "{a:?}");
+    host.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn bad_credentials_are_closed_with_a_reason() {
     let (host, port) = start().await;

@@ -9,6 +9,7 @@ use jait_proto::hello::Hello;
 
 use crate::admission::{self, Decision, Inputs, Presented, RefuseReason, StoredDevice, WhoIs};
 use crate::host::Ctx;
+use crate::locked;
 use crate::store::devices;
 use crate::tailnet::Origin;
 
@@ -44,24 +45,28 @@ pub enum Verdict {
 /// owner-only socket; `Tailnet(who)` came through `tailscale serve`. A tailnet
 /// peer is admitted only as a Device: a known secret from the StableID it was
 /// paired from, on the Mac's own login.
-pub fn admit(ctx: &Ctx, hello: &Hello, origin: &Origin) -> Result<Verdict, String> {
+pub async fn admit(ctx: &Ctx, hello: &Hello, origin: &Origin) -> Result<Verdict, String> {
     match origin {
         Origin::Local => {
             Ok(Verdict::Admitted(Admitted { kind: hello.client, device_name: None, device_id: None }))
         }
-        Origin::Tailnet(who) => admit_tailnet(ctx, hello, who),
+        Origin::Tailnet(who) => admit_tailnet(ctx, hello, who).await,
     }
 }
 
-fn admit_tailnet(ctx: &Ctx, hello: &Hello, who: &WhoIs) -> Result<Verdict, String> {
+async fn admit_tailnet(ctx: &Ctx, hello: &Hello, who: &WhoIs) -> Result<Verdict, String> {
     // The desktop is the local socket only.
     if hello.client != ClientKind::Device {
         return Err("only a paired device may connect over the tailnet".to_string());
     }
-    // The status CLI blocks; the Host runs a multi-thread runtime.
-    let mac_login = tokio::task::block_in_place(|| {
-        ctx.tailnet.backend().and_then(|b| b.status()).and_then(|s| s.login)
+    // The status CLI blocks: run it on the blocking pool, as tailnet.rs does.
+    let backend = ctx.tailnet.backend();
+    let mac_login = tokio::task::spawn_blocking(move || {
+        backend.and_then(|b| b.status()).and_then(|s| s.login)
     })
+    .await
+    .ok()
+    .flatten()
     .ok_or_else(|| "the Mac's Tailscale login is unknown".to_string())?;
 
     // A login change since pairing voids every device (JRST-859).
@@ -76,7 +81,7 @@ fn admit_tailnet(ctx: &Ctx, hello: &Hello, who: &WhoIs) -> Result<Verdict, Strin
     };
     let now = ctx.pairing.now();
     let live = ctx.pairing.live();
-    let db = ctx.db.lock().unwrap();
+    let db = locked(&ctx.db);
     let rows = devices::list(&db).map_err(|_| "the device list is unavailable".to_string())?;
     let stored: Vec<StoredDevice> = rows
         .iter()

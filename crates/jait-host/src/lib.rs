@@ -4,6 +4,14 @@
 /// The Host's version: the app's root `[package]` version (see build.rs).
 pub const VERSION: &str = env!("JAIT_APP_VERSION");
 
+use std::sync::{Mutex, MutexGuard};
+
+/// Lock `m`, ignoring poison: one panicked request must not take the db (or any
+/// other shared state) away from every other connection.
+pub(crate) fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 pub mod admission;
 pub mod device_sessions;
 pub mod backlog;

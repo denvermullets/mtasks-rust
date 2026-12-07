@@ -4,6 +4,7 @@
 use jait_proto::control::{BeginPairingResult, ClientKind, ErrorCode, RequestId, Response};
 
 use crate::host::Ctx;
+use crate::locked;
 use crate::pairing::TOKEN_TTL_SECS;
 use crate::session::Session;
 use crate::store::rails;
@@ -14,7 +15,7 @@ pub async fn handle(ctx: &Ctx, session: &Session, id: RequestId) -> Response {
     }
     let token = ctx.pairing.begin();
     let host_id = {
-        let db = ctx.db.lock().unwrap();
+        let db = locked(&ctx.db);
         rails::get(&db).ok().flatten().map(|r| r.host_id)
     };
     // The address lookup runs the Tailscale CLI; keep it off the async threads.

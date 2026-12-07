@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::oneshot;
 
 use crate::admission::LiveToken;
+use crate::locked;
 
 /// How long a pairing token lasts.
 pub const TOKEN_TTL_SECS: u64 = 5 * 60;
@@ -62,12 +63,12 @@ impl Pairing {
 
     /// How long a pending device waits for Approve.
     pub fn approval_timeout(&self) -> Duration {
-        *self.approval_timeout.lock().unwrap()
+        *locked(&self.approval_timeout)
     }
 
     /// Replace the Approve timeout (tests).
     pub fn set_approval_timeout(&self, t: Duration) {
-        *self.approval_timeout.lock().unwrap() = t;
+        *locked(&self.approval_timeout) = t;
     }
 
     /// Hold a device for Approve. The receiver yields `true` on Approve and
@@ -88,7 +89,7 @@ impl Pairing {
 
     /// Approve or Deny the waiting device. False if there is none under this id.
     pub fn resolve(&self, pairing_id: &str, approve: bool) -> bool {
-        match self.waiting.lock().unwrap().remove(pairing_id) {
+        match locked(&self.waiting).remove(pairing_id) {
             Some(w) => w.decide.send(approve).is_ok(),
             None => false,
         }
@@ -96,22 +97,22 @@ impl Pairing {
 
     /// Forget a waiting device (it left, timed out or was decided).
     pub fn release(&self, pairing_id: &str) {
-        self.waiting.lock().unwrap().remove(pairing_id);
+        locked(&self.waiting).remove(pairing_id);
     }
 
     /// Devices waiting for Approve now (a desktop that connects late shows them).
     pub fn pending(&self) -> Vec<PendingInfo> {
-        self.waiting.lock().unwrap().values().map(|w| w.info.clone()).collect()
+        locked(&self.waiting).values().map(|w| w.info.clone()).collect()
     }
 
     /// Replace how the Host finds its own tailnet address (tests).
     pub fn set_address_source(&self, source: AddressSource) {
-        *self.address.lock().unwrap() = source;
+        *locked(&self.address) = source;
     }
 
     /// The Host's tailnet address, if Tailscale is up. Blocking (runs the CLI).
     pub fn address(&self) -> Option<String> {
-        let source = self.address.lock().unwrap().clone();
+        let source = locked(&self.address).clone();
         source()
     }
 
@@ -123,24 +124,24 @@ impl Pairing {
     pub fn begin(&self) -> LiveToken {
         let token =
             LiveToken { token: random_token(), expires_at: self.now() + TOKEN_TTL_SECS, used: false };
-        *self.live.lock().unwrap() = Some(token.clone());
+        *locked(&self.live) = Some(token.clone());
         token
     }
 
     /// Void the live token (the "Pair a phone" window closed). True if there was one.
     pub fn void(&self) -> bool {
-        self.live.lock().unwrap().take().is_some()
+        locked(&self.live).take().is_some()
     }
 
     /// The current token, if any (it may be expired or used; `admission` judges that).
     pub fn live(&self) -> Option<LiveToken> {
-        self.live.lock().unwrap().clone()
+        locked(&self.live).clone()
     }
 
     /// Mark the live token spent if `token` is it and still good. True on success.
     pub fn spend(&self, token: &str) -> bool {
         let now = self.now();
-        let mut live = self.live.lock().unwrap();
+        let mut live = locked(&self.live);
         match live.as_mut() {
             Some(t) if t.token == token && !t.used && now < t.expires_at => {
                 t.used = true;
