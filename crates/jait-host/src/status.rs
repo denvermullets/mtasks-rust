@@ -12,15 +12,15 @@
 //! clears Needs you, JRST-805); notify events (JRST-806) can read the signals
 //! and need changes in [`tick`]. [`tick`] is public so tests drive a fake clock.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use jait_proto::control::TerminalState;
+use jait_proto::control::{Event, TerminalState};
 use jait_term::activity::ActivityProbe;
 use jait_term::attention::{self, Need};
 use jait_term::engine::Foreground;
-use jait_term::status::{Bucket, ReportedState, StatusEntry, StatusInputs};
+use jait_term::status::{notify, Bucket, ReportedState, StatusEntry, StatusInputs};
 use jait_term::{Signal, TerminalId};
 use tokio::sync::Notify;
 
@@ -41,6 +41,7 @@ struct Inner {
     next: u64,
     probe: ActivityProbe,
     terms: HashMap<String, Term>,
+    watched: HashSet<String>,
 }
 
 /// Per-Terminal status memory and the sampler's wake-up.
@@ -56,9 +57,22 @@ impl Status {
         self.wake.notify_one();
     }
 
+    /// Placeholder seam for focus (JRST-801/805): mark a Terminal as one some
+    /// client is looking at (and the app focused), which silences notify
+    /// events for it. Nothing calls this until clients report focus.
+    pub fn set_watched(&self, id: &str, watched: bool) {
+        let mut g = self.lock();
+        if watched {
+            g.watched.insert(id.to_string());
+        } else {
+            g.watched.remove(id);
+        }
+    }
+
     /// Forget a Terminal that stopped (its need and clocks).
     pub fn forget(&self, id: &str) {
         let mut g = self.lock();
+        g.watched.remove(id);
         g.terms.remove(id);
         if let Some(tid) = g.ids.remove(id) {
             g.probe.retain_terminals(|t| t != tid);
@@ -110,6 +124,7 @@ pub fn tick(ctx: &Ctx, now: Instant) {
         .collect();
 
     let mut updates: Vec<(String, TerminalState, bool)> = Vec::new();
+    let mut banners: Vec<Event> = Vec::new();
     {
         let mut g = ctx.status.lock();
         let inner = &mut *g;
@@ -129,8 +144,15 @@ pub fn tick(ctx: &Ctx, now: Instant) {
             let tid = inner.ids[id];
             let term = inner.terms.entry(id.clone()).or_default();
             // Unattached by default: nobody is "watching" (focus is JRST-805).
+            // Focus has no client input yet: `watched` is the placeholder seam.
+            let watched = inner.watched.contains(id);
+            let name = ctx.roster.get(id).map(|e| e.name).unwrap_or_default();
             for s in signals {
-                term.need = attention::fold(term.need, s, false);
+                let prev = term.need;
+                term.need = attention::fold(prev, s, false);
+                if let Some(n) = notify(prev, term.need, s, &name, watched, watched) {
+                    banners.push(Event::Notify { terminal_id: id.clone(), title: n.title, body: n.body });
+                }
             }
             let act = inner.probe.get(tid);
             let inputs = StatusInputs {
@@ -145,6 +167,9 @@ pub fn tick(ctx: &Ctx, now: Instant) {
             term.entry = Some(entry);
             updates.push((id.clone(), state_of(entry.bucket), fg.busy));
         }
+    }
+    for b in banners {
+        ctx.broadcast(b);
     }
     if updates.is_empty() {
         return;

@@ -350,7 +350,7 @@ pub enum Event {
     /// The Tab list changed (after `set_tabs`).
     Tabs { tabs: Vec<TabInfo> },
     /// A Terminal needs attention; each client shows its own banner.
-    Notify { revision: Revision, terminal_id: String, name: String, message: String },
+    Notify { terminal_id: String, title: String, body: String },
     /// Git bar data for a Terminal some client is showing.
     Git {
         terminal_id: String,
@@ -748,10 +748,9 @@ mod tests {
             removed: vec!["t-2".into()],
         });
         roundtrip_event(Event::Notify {
-            revision: 3,
             terminal_id: "t-1".into(),
-            name: "build".into(),
-            message: "needs you".into(),
+            title: "build".into(),
+            body: "needs you".into(),
         });
         roundtrip_event(Event::Git {
             terminal_id: "t-1".into(),
