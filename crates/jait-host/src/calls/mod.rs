@@ -35,6 +35,9 @@ use crate::session::Session;
 pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
     match req.call {
         Call::Attach { terminal_id } => attach::handle(ctx, session, req.id, terminal_id).await,
+        Call::Resume { terminal_id, last_seq } => {
+            attach::resume(ctx, session, req.id, terminal_id, last_seq).await
+        }
         Call::Detach { terminal_id } => detach::handle(ctx, session, req.id, terminal_id).await,
         Call::Key { terminal_id, key } => key::handle(ctx, session, req.id, terminal_id, key).await,
         Call::Paste { terminal_id, text } => paste::handle(ctx, session, req.id, terminal_id, text).await,

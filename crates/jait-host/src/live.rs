@@ -32,6 +32,7 @@ use jait_term::{SpawnConfig, TermTheme};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::host::Ctx;
+use crate::ring::Ring;
 use crate::session::{Session, Sink};
 use crate::store::terminals;
 
@@ -57,6 +58,8 @@ pub struct Stream {
     /// The seq of the last frame sent (0 before any). Counts every Output frame.
     pub seq: u64,
     pub sessions: Vec<Attached>,
+    /// The most recent encoded frames (JRST-802), every client's catch-up.
+    pub ring: Ring,
 }
 
 impl Stream {
@@ -77,6 +80,7 @@ pub struct Running {
 pub struct Live {
     terminals: Mutex<HashMap<String, Running>>,
     program: Mutex<Option<(String, Vec<String>)>>,
+    ring_bytes: std::sync::atomic::AtomicUsize,
     exits: mpsc::UnboundedSender<String>,
 }
 
@@ -85,12 +89,17 @@ impl Live {
     /// to [`spawn_reaper`]).
     pub fn new() -> (Live, mpsc::UnboundedReceiver<String>) {
         let (exits, rx) = mpsc::unbounded_channel();
-        (Live { terminals: Mutex::new(HashMap::new()), program: Mutex::new(None), exits }, rx)
+        (Live { terminals: Mutex::new(HashMap::new()), program: Mutex::new(None), ring_bytes: crate::ring::RING_BYTES.into(), exits }, rx)
     }
 
     /// The program to run in new Terminals; `None` (default) is the login shell.
     pub fn set_program(&self, program: Option<(String, Vec<String>)>) {
         *self.program.lock().unwrap_or_else(|p| p.into_inner()) = program;
+    }
+
+    /// Ring size for Terminals opened from now on (tests; default 1 MiB).
+    pub fn set_ring_bytes(&self, bytes: usize) {
+        self.ring_bytes.store(bytes, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn is_open(&self, id: &str) -> bool {
@@ -148,7 +157,7 @@ impl Live {
             cwd: cwd.map(PathBuf::from),
             program: self.program.lock().unwrap_or_else(|p| p.into_inner()).clone(),
         };
-        let stream = Arc::new(Mutex::new(Stream { seq: 0, sessions: Vec::new() }));
+        let stream = Arc::new(Mutex::new(Stream { seq: 0, sessions: Vec::new(), ring: Ring::with_capacity(self.ring_bytes.load(std::sync::atomic::Ordering::Relaxed)) }));
         let tap = StreamTap { id: id.to_string(), stream: stream.clone(), exits: self.exits.clone() };
         // The Host draws nothing: no wake-ups, and `Visible(false)` stops the
         // owner thread building frames nobody reads.
@@ -185,21 +194,24 @@ impl Tap for StreamTap {
         let mut s = self.stream.lock().unwrap_or_else(|p| p.into_inner());
         let Ok(frames) = split_output(&self.id, s.seq + 1, bytes) else { return };
         s.seq += frames.len() as u64;
-        if s.sessions.is_empty() {
-            return;
+        // Every frame goes in the ring, attached or not: a later resume needs it.
+        let mut encoded = Vec::with_capacity(frames.len());
+        for f in &frames {
+            if let Ok(bytes) = f.encode() {
+                s.ring.push(f.seq, bytes.clone());
+                encoded.push(bytes);
+            }
         }
-        let encoded: Vec<Vec<u8>> = frames.iter().filter_map(|f| f.encode().ok()).collect();
         s.push(&encoded);
     }
 
     fn resized(&mut self, cols: u16, rows: u16, cell_w: u16, cell_h: u16) {
         let mut s = self.stream.lock().unwrap_or_else(|p| p.into_inner());
         s.seq += 1;
-        if s.sessions.is_empty() {
-            return;
-        }
         let frame = Frame::new(&self.id, s.seq, Body::Resize(Size { cols, rows, cell_w, cell_h }));
         if let Ok(f) = frame.encode() {
+            let seq = s.seq;
+            s.ring.push(seq, f.clone());
             s.push(&[f]);
         }
     }
@@ -286,6 +298,39 @@ impl Ctx {
             Ok(Ok(seq)) => Ok(seq),
             Ok(Err(m)) => Err(AttachError::Internal(m)),
             Err(_) => Err(AttachError::Internal("the Terminal stopped".into())),
+        }
+    }
+
+    /// Resume streaming an Open Terminal to `session` from `last_seq` (JRST-802).
+    /// If the ring still holds every frame after `last_seq`, exactly those are
+    /// sent (no snapshot) and the result is `(seq, true)`; otherwise the session
+    /// gets a fresh snapshot like [`Ctx::attach`] and `(seq, false)`. Replay and
+    /// joining happen under the stream lock, so nothing is missed or repeated.
+    /// A Terminal that is not Open is `NotFound` here (resume never starts one).
+    pub async fn resume(
+        &self,
+        session: &Session,
+        id: &str,
+        last_seq: u64,
+    ) -> Result<(u64, bool), AttachError> {
+        let sink = session.sink();
+        let session_id = session.id;
+        let replayed = self
+            .live
+            .with_running(id, |run| {
+                let mut s = run.stream.lock().unwrap_or_else(|p| p.into_inner());
+                let frames = s.ring.since(last_seq)?;
+                let ok = frames.iter().all(|f| sink.send_binary(f.to_vec()));
+                let seq = s.seq;
+                if ok && !s.sessions.iter().any(|a| a.session_id == session_id) {
+                    s.sessions.push(Attached { session_id, sink: sink.clone() });
+                }
+                Some(seq)
+            })
+            .ok_or(AttachError::NotFound)?;
+        match replayed {
+            Some(seq) => Ok((seq, true)),
+            None => self.attach(session, id).await.map(|seq| (seq, false)),
         }
     }
 

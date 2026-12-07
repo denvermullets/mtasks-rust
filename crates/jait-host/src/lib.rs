@@ -15,6 +15,7 @@ pub mod calls;
 pub mod host;
 pub mod input;
 pub mod live;
+pub mod ring;
 pub mod pairing;
 pub mod session;
 pub mod status;

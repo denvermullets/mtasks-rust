@@ -114,6 +114,11 @@ pub enum Call {
     /// Stop streaming a Terminal to this client. The Terminal keeps running;
     /// detaching one that is not attached (or is Stopped) is fine.
     Detach { terminal_id: String },
+    /// Attach an Open Terminal from the last seq this client saw (ADR 0011).
+    /// If the Host's replay ring still holds every frame after `last_seq`, it
+    /// sends exactly those (no snapshot); otherwise a snapshot, then the live
+    /// stream. A Stopped Terminal is `NotFound` (use `Attach` to start it).
+    Resume { terminal_id: String, last_seq: u64 },
     /// A logical key press for a Terminal. The Host encodes it with the
     /// Terminal's current emulator modes (ADR 0007) and writes it to the PTY;
     /// answers `Done {}`. Stopped Terminals answer `Refused`.
@@ -251,6 +256,15 @@ pub struct CreateResult {
 pub struct AttachResult {
     pub seq: u64,
 }
+/// Result of [`Call::Resume`]. `replayed`: the frames after `last_seq` were
+/// sent as-is (keep your Emulator, apply them in order). Otherwise a snapshot
+/// (all parts at `seq`) was sent: rebuild the Emulator from it. Either way the
+/// next live frame is `seq + 1`. Frames may arrive before this response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResumeResult {
+    pub seq: u64,
+    pub replayed: bool,
+}
 /// Result of [`Call::Close`] and [`Call::Rename`]: nothing beyond success.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Done {}
@@ -362,7 +376,7 @@ pub enum Event {
     /// The Tab list changed (after `set_tabs`).
     Tabs { tabs: Vec<TabInfo> },
     /// A Terminal needs attention; each client shows its own banner.
-    Notify { revision: Revision, terminal_id: String, name: String, message: String },
+    Notify { terminal_id: String, title: String, body: String },
     /// Git bar data for a Terminal some client is showing.
     Git {
         terminal_id: String,
@@ -658,6 +672,17 @@ mod tests {
     }
 
     #[test]
+    fn resume_roundtrips() {
+        let call = Call::Resume { terminal_id: "x".into(), last_seq: 12 };
+        let text = Request::new(6, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "resume");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(6, call)));
+        let r = ResumeResult { seq: 9, replayed: true };
+        assert_eq!(Response::ok(6, &r).result_as::<ResumeResult>(), Some(r));
+    }
+
+    #[test]
     fn key_roundtrips() {
         let key = KeyEvent {
             key: Key::F(5),
@@ -824,10 +849,9 @@ mod tests {
             removed: vec!["t-2".into()],
         });
         roundtrip_event(Event::Notify {
-            revision: 3,
             terminal_id: "t-1".into(),
-            name: "build".into(),
-            message: "needs you".into(),
+            title: "build".into(),
+            body: "needs you".into(),
         });
         roundtrip_event(Event::Git {
             terminal_id: "t-1".into(),
