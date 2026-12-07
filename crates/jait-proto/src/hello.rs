@@ -16,9 +16,9 @@ pub const PROTOCOL_MAJOR: u32 = 1;
 /// Protocol minor version this build speaks. Minors only add things.
 pub const PROTOCOL_MINOR: u32 = 0;
 
-/// Snapshot formats this build reads, oldest first. Empty until a binary snapshot format exists;
-/// VT re-emit is always available and needs no entry.
-pub const SNAPSHOT_FORMATS: &[u32] = &[];
+/// Snapshot formats this build reads, oldest first. Format 1 is libghostty's snapshot stream
+/// (`jait_term::snapshot`, docs/adr/0009). VT re-emit is always available and needs no entry.
+pub const SNAPSHOT_FORMATS: &[u32] = &[1];
 
 /// A protocol version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -15,7 +15,7 @@ async fn hello_is_accepted() {
         answer,
         HelloAnswer::Accepted {
             host_version: ProtocolVersion::CURRENT,
-            snapshot_format: SnapshotFormat::VtReemit,
+            snapshot_format: SnapshotFormat::Versioned(1),
         }
     );
     host.shutdown().await;
