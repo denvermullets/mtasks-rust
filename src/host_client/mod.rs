@@ -17,6 +17,7 @@
 
 pub mod attach;
 mod connection;
+pub mod crash_loop;
 pub mod import;
 mod link;
 pub mod report;

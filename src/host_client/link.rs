@@ -3,9 +3,11 @@
 //! Plain (no I/O beyond queueing a call on the handle), so it is unit-tested.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use jait_proto::control::{Call, Event as Wire, RequestId, Response, RosterResult};
 
+use super::crash_loop;
 use super::roster::{Applied, HostRoster};
 use super::{Event, Handle};
 
@@ -65,6 +67,11 @@ pub struct HostState {
     /// The roster was replaced in full on this connection (JRST-821: attach
     /// decisions wait for it; the stored roster may be stale).
     synced: bool,
+    /// When the connection died after having been up (JRST-846). Pruned to the
+    /// crash-loop window; cleared by Retry.
+    crashes: Vec<Instant>,
+    /// The crash-loop rule tripped: no reconnecting until Retry.
+    failing: bool,
 }
 
 // The reads below are the API later Host tickets (818-833) build on.
@@ -81,6 +88,8 @@ impl HostState {
             answers: Vec::new(),
             import_tried: false,
             synced: false,
+            crashes: Vec::new(),
+            failing: false,
         }
     }
 
@@ -104,6 +113,18 @@ impl HostState {
         }
     }
 
+    /// The crash-loop rule tripped (JRST-846): show "Terminals keep failing"
+    /// and do not reconnect until [`retry`](Self::retry).
+    pub fn keeps_failing(&self) -> bool {
+        self.failing
+    }
+
+    /// Whether anything may start a new connection on its own. False once the
+    /// crash loop tripped; Retry is the only way out.
+    pub fn may_reconnect(&self) -> bool {
+        !self.failing
+    }
+
     /// The Host's Terminals as last heard. Kept (stale) while the Host is
     /// down; check [`is_up`](Self::is_up) before trusting it as current.
     pub fn roster(&self) -> &HostRoster {
@@ -124,6 +145,22 @@ impl HostState {
     /// (and does nothing) unless the Host is down.
     pub fn retry(&mut self) -> bool {
         if !matches!(self.link, Link::Down { .. }) {
+            return false;
+        }
+        self.attempt += 1;
+        self.crashes.clear();
+        self.failing = false;
+        self.link = Link::Connecting;
+        self.handle = None;
+        self.reset_connection();
+        true
+    }
+
+    /// Reconnect on our own after a crash (JRST-846): like Retry, but keeps the
+    /// crash count, and does nothing once the loop rule tripped (or unless the
+    /// Host is down).
+    pub fn reconnect(&mut self) -> bool {
+        if self.failing || !matches!(self.link, Link::Down { .. }) {
             return false;
         }
         self.attempt += 1;
@@ -182,6 +219,11 @@ impl HostState {
     /// Fold in one connection event. Returns whether anything the UI shows
     /// changed.
     pub fn on_event(&mut self, event: Event) -> bool {
+        self.on_event_at(event, Instant::now())
+    }
+
+    /// [`on_event`](Self::on_event) with the clock passed in (tests).
+    pub fn on_event_at(&mut self, event: Event, now: Instant) -> bool {
         match event {
             Event::Connected(handle) => {
                 self.reset_connection();
@@ -189,8 +231,8 @@ impl HostState {
                 self.link = Link::Up;
                 true
             }
-            Event::Failed(why) => self.down(why),
-            Event::Disconnected => self.down("The Terminal Host closed the connection.".to_string()),
+            Event::Failed(why) => self.down(why, now),
+            Event::Disconnected => self.down("The Terminal Host closed the connection.".to_string(), now),
             Event::Response(r) => {
                 let Some(pending) = self.pending.remove(&r.id) else {
                     return false;
@@ -226,9 +268,25 @@ impl HostState {
         }
     }
 
-    fn down(&mut self, why: String) -> bool {
+    /// The connection ended. One that was up counts as a crash; the third in
+    /// five minutes replaces the reason with the crash-loop error (once: later
+    /// events find the link already down with it).
+    fn down(&mut self, why: String, now: Instant) -> bool {
+        if self.failing {
+            return false;
+        }
+        let was_up = self.link == Link::Up;
         self.handle = None;
         self.reset_connection();
+        let mut why = why;
+        if was_up {
+            crash_loop::prune(&mut self.crashes, now);
+            self.crashes.push(now);
+            if crash_loop::is_loop(&self.crashes, now) {
+                self.failing = true;
+                why = crash_loop::DETAIL.to_string();
+            }
+        }
         let next = Link::Down { why };
         let changed = self.link != next;
         self.link = next;
@@ -364,6 +422,78 @@ mod tests {
         s.on_event(Event::Connected(Handle::new(tx)));
         assert!(!s.import_tried());
         assert!(s.send_import(vec![]));
+    }
+
+    fn crash(s: &mut HostState, at: Instant) -> bool {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        s.on_event_at(Event::Connected(Handle::new(tx)), at);
+        s.on_event_at(Event::Disconnected, at)
+    }
+
+    fn after(t0: Instant, secs: u64) -> Instant {
+        t0 + std::time::Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn three_crashes_in_five_minutes_stop_reconnecting_until_retry() {
+        let t0 = Instant::now();
+        let mut s = HostState::new(true);
+        assert!(crash(&mut s, t0));
+        assert!(s.may_reconnect());
+        s.retry();
+        // retry clears the count by design, so model auto-reconnects
+        // (which do not clear it) by connecting directly.
+        let mut s = HostState::new(true);
+        crash(&mut s, t0);
+        crash(&mut s, after(t0, 60));
+        assert!(!s.keeps_failing(), "two crashes do not trigger it");
+        assert!(crash(&mut s, after(t0, 120)));
+        assert!(s.keeps_failing());
+        assert!(!s.may_reconnect());
+        assert_eq!(s.down_reason(), Some(crash_loop::DETAIL));
+        // Shown once: a stray event while parked changes nothing.
+        assert!(!s.on_event_at(Event::Disconnected, after(t0, 121)));
+        assert!(s.retry());
+        assert!(s.may_reconnect());
+        assert!(!s.keeps_failing());
+        // Retry cleared the count: it takes three more.
+        crash(&mut s, after(t0, 130));
+        assert!(!s.keeps_failing());
+    }
+
+    #[test]
+    fn crashes_spread_over_more_than_five_minutes_do_not_trigger() {
+        let t0 = Instant::now();
+        let mut s = HostState::new(true);
+        for i in 0..4u64 {
+            crash(&mut s, after(t0, i * 200));
+            assert!(!s.keeps_failing());
+        }
+    }
+
+    #[test]
+    fn reconnect_keeps_the_count_and_stops_once_failing() {
+        let t0 = Instant::now();
+        let mut s = HostState::new(true);
+        for i in 0..2u64 {
+            crash(&mut s, after(t0, i));
+            assert!(s.reconnect());
+            assert_eq!(*s.link(), Link::Connecting);
+        }
+        crash(&mut s, after(t0, 2));
+        assert!(!s.reconnect(), "third crash: no reconnecting");
+        assert!(s.retry());
+        assert_eq!(*s.link(), Link::Connecting);
+    }
+
+    #[test]
+    fn failing_to_connect_is_not_a_crash() {
+        let t0 = Instant::now();
+        let mut s = HostState::new(true);
+        for _ in 0..4 {
+            s.on_event_at(Event::Failed("no socket".into()), t0);
+            assert!(!s.keeps_failing());
+        }
     }
 
     #[test]

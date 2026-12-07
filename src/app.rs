@@ -8992,7 +8992,13 @@ impl App {
                 if connected {
                     self.host_resumes.clear();
                 }
-                let changed = self.host.on_event(event);
+                let was_up = self.host.is_up();
+                let mut changed = self.host.on_event(event);
+                // A connection that dropped after being up is a crash (JRST-846):
+                // reconnect once, unless it was the third in five minutes.
+                if lost && was_up && self.host.reconnect() {
+                    changed = true;
+                }
                 if changed || reconnect {
                     // Only a roster/link change recomputes the list's Host facts.
                     let facts = (self.host.is_up() && self.host.roster().is_loaded())
@@ -10148,10 +10154,15 @@ impl App {
         // Terminal state and its Pane layouts are left exactly as they are.
         let mut terminal_panel = match self.host.link() {
             crate::host_client::Link::Down { why } => {
-                self.terminals.host_down_view(panel_scope.as_ref(), why, false)
+                let title = if self.host.keeps_failing() {
+                    crate::host_client::crash_loop::MESSAGE
+                } else {
+                    "Terminal Host not reachable"
+                };
+                self.terminals.host_down_view(panel_scope.as_ref(), title, why, false)
             }
             crate::host_client::Link::Connecting => {
-                self.terminals.host_down_view(panel_scope.as_ref(), "Connecting to the Host.", true)
+                self.terminals.host_down_view(panel_scope.as_ref(), "Terminal Host not reachable", "Connecting to the Host.", true)
             }
             _ => self.terminals.panel_view(panel_scope.as_ref(), &self.tab_titles(), claude_feed),
         };
