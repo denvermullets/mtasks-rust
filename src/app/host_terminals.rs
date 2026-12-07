@@ -60,11 +60,10 @@ impl App {
         terminals::stop_targets(&self.terminals.record_names(), &tab.to_string(), self.host.roster().entries())
     }
 
-    /// Names of the Terminals in a Tab with a program running, local or Host.
+    /// Names of the Terminals in a Tab with a program running, from the
+    /// Host's roster (none while the link is down).
     pub(super) fn tab_busy_names(&self, tab: crate::tabs::TabId) -> Vec<String> {
-        let mut names = self.terminals.busy_names(tab);
-        names.extend(self.host_stop_targets(tab).into_iter().filter(|t| t.busy).map(|t| t.name));
-        names
+        self.terminals.busy_names(tab)
     }
 
     /// JRST-870: the Tab is closing but may come back, so its Host Terminals

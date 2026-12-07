@@ -39,7 +39,7 @@ use crate::db::panel_states::StoredPanel;
 use crate::tabs::TabId;
 use crate::window_arrangement::{arrange, Arrangement, Inputs, SidebarSide};
 use super::{
-    active_term_theme, Closing, MouseAction, MouseInput, Scope, TerminalId, Terminals,
+    active_term_theme, MouseAction, MouseInput, Scope, TerminalId, Terminals,
     WheelInput,
 };
 /// How often the activity tick runs (JRST-640).
@@ -370,8 +370,6 @@ pub struct TerminalState {
     terminals: Terminals,
     roster: Roster,
     renaming: Option<(TerminalId, String)>,
-    /// Closes in flight; quit waits for them.
-    closing: Vec<Closing>,
     shutting_down: bool,
     /// Each team's starting directory; unset means home.
     team_dirs: HashMap<String, std::path::PathBuf>,
@@ -496,7 +494,6 @@ impl TerminalState {
             pointer: None,
             roster: Roster::default(),
             renaming: None,
-            closing: Vec::new(),
             shutting_down: false,
             team_dirs: HashMap::new(),
             project_dirs: HashMap::new(),
@@ -1471,12 +1468,12 @@ impl TerminalState {
         self.roster
             .records()
             .iter()
-            .filter(|r| r.shell || host_pids.contains_key(&r.key))
+            .filter(|r| host_pids.contains_key(&r.key))
             .map(|r| TerminalFg {
                 tab: r.tab.uuid(),
                 terminal: r.id.0,
-                // A local engine first; a Host Terminal's pid comes from the Host.
-                foreground_pid: self.terminals.foreground_pgid(r.id).or_else(|| host_pids.get(&r.key).copied()),
+                // A Host Terminal's pid comes from the Host.
+                foreground_pid: host_pids.get(&r.key).copied(),
                 focused_in_tab: self.claude_focus.get(&r.tab) == Some(&r.id),
             })
             .collect()
@@ -1549,8 +1546,7 @@ impl TerminalState {
                     offer: if contents[slot].is_empty() { offer.clone() } else { Vec::new() },
                     notice: id.and_then(|id| {
                         let dead = self.terminals.frame(id).is_some_and(|f| f.dead);
-                        let exited = self.roster.get(id).is_some_and(|r| r.shell) && self.terminals.is_exited(id)
-                            || self.roster.key_of(id).is_some_and(|k| self.host_exited.contains(&k));
+                        let exited = self.is_exited(id);
                         let crashed = self.roster.key_of(id).is_some_and(|k| self.host_ended.contains(&k));
                         panel::pane_notice(exited, dead, crashed).map(|n| (id, n))
                     }),
@@ -1591,9 +1587,7 @@ impl TerminalState {
                     close: g.focused,
                     name: r.name.clone(),
                     active: g.showing,
-                    exited: g.members.iter().all(|id| {
-                        self.roster.get(*id).is_some_and(|r| r.shell) && self.terminals.is_exited(*id)
-                    }),
+                    exited: g.members.iter().all(|id| self.is_exited(*id)),
                     need: g.members.iter().find_map(|id| self.need_of(*id)),
                     dragging: self.dragged_chip() == Some(first),
                     editing: self
@@ -1752,7 +1746,8 @@ impl TerminalState {
         if self.chip.is_some() {
             subs.push(event::listen_with(|e, _status, _id| chip_event(&e)));
         }
-        if self.any_open() {
+        // The in-app sampler only reads local engines (none run any more; S6 deletes it).
+        if !self.terminals.ids().is_empty() {
             subs.push(
                 iced::time::every(ACTIVITY_INTERVAL).map(|_| Message::Terminal(TerminalMessage::ActivityTick)),
             );
@@ -1994,28 +1989,49 @@ impl TerminalState {
         std::mem::take(&mut self.notices)
     }
 
-    /// Whether any Terminal, on any team and shown or hidden, is busy.
+    /// The Host roster's fact for a Terminal: present while the Host is up
+    /// and the Terminal is Open (not Stopped).
+    fn fact_of(&self, id: TerminalId) -> Option<&crate::terminal_list::HostFact> {
+        let key = self.roster.key_of(id)?;
+        self.host_facts.as_ref()?.get(&key)
+    }
+
+    /// The Terminal has a live shell on the Host.
+    fn is_open(&self, id: TerminalId) -> bool {
+        self.fact_of(id).is_some()
+    }
+
+    /// A program other than the shell is in the foreground, as the Host says.
+    fn is_busy(&self, id: TerminalId) -> bool {
+        self.fact_of(id).is_some_and(|f| f.busy)
+    }
+
+    /// The Pane or chip shows "exited": the Host reports the shell ended by
+    /// itself, or this is a restored placeholder the Host has no shell for.
+    fn is_exited(&self, id: TerminalId) -> bool {
+        self.roster.key_of(id).is_some_and(|k| self.host_exited.contains(&k))
+            || (self.roster.get(id).is_some_and(|r| r.shell) && !self.is_open(id))
+    }
+
+    /// Whether any Terminal, on any team and shown or hidden, is busy (the
+    /// Host's roster; nothing while the link is down).
     pub fn any_busy(&self) -> bool {
-        self.terminals.any_busy()
+        self.host_facts.as_ref().is_some_and(|f| f.values().any(|f| f.busy))
     }
 
     pub fn quit_plan(&self, host_busy: bool, fate: crate::host_client::quit::Fate, confirmed: bool) -> panel::QuitPlan {
-        crate::host_client::quit::plan(self.any_busy(), host_busy, fate, confirmed, self.shutting_down)
+        crate::host_client::quit::plan(host_busy, fate, confirmed, self.shutting_down)
     }
 
-    /// Close every Terminal for quitting, and hand back every close in flight
-    /// (earlier closes included) for the caller to wait on.
-    pub fn begin_shutdown(&mut self) -> Vec<Closing> {
+    /// A quit is under way: a second request is ignored and the keyboard is released.
+    pub fn begin_quit(&mut self) {
         self.shutting_down = true;
         self.focused = false;
-        let mut all = std::mem::take(&mut self.closing);
-        all.extend(self.terminals.close_all());
-        all
     }
 
     /// Closing a busy Terminal asks first; an idle or exited one doesn't.
     pub fn close_needs_confirm(&self, id: TerminalId) -> bool {
-        self.terminals.is_busy(id)
+        self.is_busy(id)
     }
 
     /// The Terminal's name, for the ask.
@@ -2027,7 +2043,7 @@ impl TerminalState {
     pub fn busy_names(&self, tab: TabId) -> Vec<String> {
         self.roster
             .of_tab(tab)
-            .filter(|r| self.terminals.is_busy(r.id))
+            .filter(|r| self.is_busy(r.id))
             .map(|r| r.name.clone())
             .collect()
     }
@@ -2054,10 +2070,6 @@ impl TerminalState {
                 self.renaming = None;
             }
             self.panel.replace_id(id, new);
-            if let Some(closing) = self.terminals.close(id) {
-                self.closing.retain(|c| !c.is_done());
-                self.closing.push(closing);
-            }
         }
         for pane in &mut self.panes {
             pane.reset();
@@ -2085,10 +2097,6 @@ impl TerminalState {
         // rule), and a parked split it was in shrinks or breaks up.
         self.panel.remove_terminal(id);
         self.panel.leave_groups(id);
-        if let Some(closing) = self.terminals.close(id) {
-            self.closing.retain(|c| !c.is_done());
-            self.closing.push(closing);
-        }
         self.reshow_panes();
     }
 
@@ -2142,8 +2150,8 @@ impl TerminalState {
                     .map(|r| terminal_panel::MoveItem {
                         id: r.id,
                         name: r.name.clone(),
-                        busy: self.terminals.is_busy(r.id),
-                        exited: r.shell && self.terminals.is_exited(r.id),
+                        busy: self.is_busy(r.id),
+                        exited: self.is_exited(r.id),
                     })
                     .collect();
                 (!items.is_empty()).then(|| terminal_panel::MoveGroup { title: title.clone(), items })
@@ -2162,14 +2170,14 @@ impl TerminalState {
     pub fn tab_open_count(&self, tab: TabId) -> usize {
         self.roster
             .of_tab(tab)
-            .filter(|r| r.shell && !self.terminals.is_exited(r.id))
+            .filter(|r| self.is_open(r.id))
             .count()
     }
 
     /// Paste `text` into the focused pane's Terminal (no Enter) and give it the
     /// keyboard. False when the panel is hidden or the pane is empty or exited.
     pub fn type_into_focused(&mut self, text: String) -> bool {
-        let Some(id) = self.focused_terminal().filter(|&id| self.panel.visible && !self.terminals.is_exited(id))
+        let Some(id) = self.focused_terminal().filter(|&id| self.panel.visible && self.is_open(id))
         else {
             return false;
         };
@@ -2197,7 +2205,7 @@ impl TerminalState {
 
     /// Some Terminal is Open (a live shell), shown or not.
     pub fn any_open(&self) -> bool {
-        self.terminals.ids().into_iter().any(|id| !self.terminals.is_exited(id))
+        self.host_facts.as_ref().is_some_and(|f| !f.is_empty())
     }
 
     /// One activity tick (see `ActivityProbe::sample`).
@@ -4220,6 +4228,67 @@ mod tests {
         )
     }
 
+    /// Facts for hosted Terminals: (key, busy), all Open.
+    fn busy_facts(rows: &[(&str, bool)]) -> Option<std::collections::HashMap<String, crate::terminal_list::HostFact>> {
+        use crate::terminal_list::{Bucket, HostFact};
+        Some(
+            rows.iter()
+                .enumerate()
+                .map(|(i, (k, busy))| {
+                    let fact = HostFact {
+                        bucket: if *busy { Bucket::Working } else { Bucket::Idle },
+                        busy: *busy,
+                        name: k.to_string(),
+                        position: i as u32,
+                        need: None,
+                    };
+                    (k.to_string(), fact)
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn busy_open_and_movable_read_the_hosts_roster() {
+        let mut t = TerminalState::new();
+        t.host_adopt("h1", "one", Scope::tab_n(1));
+        t.host_adopt("h2", "two", Scope::tab_n(1));
+        t.host_adopt("h3", "three", Scope::tab_n(2));
+        let (h1, h2, h3) = (t.id_of_key("h1").unwrap(), t.id_of_key("h2").unwrap(), t.id_of_key("h3").unwrap());
+        // No roster (link down): nothing is Open or Busy.
+        assert!(!t.any_busy() && !t.any_open());
+        assert_eq!((t.tab_open_count(Scope::tab_n(1)), t.busy_names(Scope::tab_n(1))), (0, vec![]));
+        // h2 is Stopped (no fact), h1 runs a program, h3 is idle.
+        t.set_host_facts(busy_facts(&[("h1", true), ("h3", false)]));
+        assert!(t.any_busy() && t.any_open());
+        assert_eq!(t.busy_names(Scope::tab_n(1)), vec!["one".to_string()]);
+        assert!(t.busy_names(Scope::tab_n(2)).is_empty());
+        assert_eq!((t.tab_open_count(Scope::tab_n(1)), t.tab_open_count(Scope::tab_n(2))), (1, 1));
+        assert!(t.close_needs_confirm(h1) && !t.close_needs_confirm(h2) && !t.close_needs_confirm(h3));
+        let titles = [(Scope::tab_n(1), "A".to_string()), (Scope::tab_n(2), "B".to_string())];
+        let groups = t.movable(Scope::tab_n(1), &titles);
+        assert_eq!(groups.len(), 1);
+        assert_eq!((groups[0].items[0].busy, groups[0].items[0].exited), (false, false));
+        let groups = t.movable(Scope::tab_n(2), &titles);
+        let busy: Vec<_> = groups[0].items.iter().map(|i| (i.id, i.busy)).collect();
+        assert_eq!(busy, vec![(h1, true), (h2, false)]);
+        // Nothing busy once the program ends.
+        t.set_host_facts(busy_facts(&[("h1", false)]));
+        assert!(!t.any_busy());
+    }
+
+    #[test]
+    fn typing_into_the_focused_terminal_needs_an_open_host_terminal() {
+        let mut t = TerminalState::new();
+        t.host_adopt("h1", "one", Scope::tab_n(1));
+        let id = t.id_of_key("h1").unwrap();
+        t.panel.visible = true;
+        t.place(0, id);
+        assert!(!t.type_into_focused("hi".into()), "Stopped or link down: no");
+        t.set_host_facts(busy_facts(&[("h1", false)]));
+        assert!(t.type_into_focused("hi".into()));
+    }
+
     /// What Cmd+P does: reveal the top Needs-you row of the list. The Host
     /// clears the need once the person looks (JRST-805); `still` is what it
     /// then reports as waiting.
@@ -4280,7 +4349,7 @@ mod tests {
     }
 
     fn finish(t: &mut TerminalState) {
-        for c in t.begin_shutdown() {
+        for c in t.terminals.close_all() {
             let _ = c.wait();
         }
     }
@@ -4339,9 +4408,9 @@ mod tests {
     #[test]
     fn the_activity_tick_reads_names_for_every_open_terminal_but_samples_only_busy_ones() {
         let mut t = TerminalState::new();
-        assert!(!t.any_open());
+        assert!(t.terminals.ids().is_empty());
         let id = open_sh(&mut t, 1);
-        assert!(t.any_open());
+        assert!(!t.terminals.ids().is_empty());
         assert!(!t.terminals.is_busy(id), "a shell at its prompt is not Busy");
         let now = std::time::Instant::now();
         // The fresh shell may still be named for the process that forked it;
