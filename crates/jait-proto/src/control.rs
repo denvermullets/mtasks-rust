@@ -72,6 +72,9 @@ pub enum Call {
     List,
     /// Open the "Pair a phone" window: mint a one-time pairing token (local socket only).
     BeginPairing,
+    /// One-time import of the app's existing Terminal records (local socket
+    /// only; refused once the Host holds any record).
+    Import { terminals: Vec<ImportTerminal> },
     /// A call from a newer client. Never sent; decodes to "ignore".
     #[serde(other)]
     Unknown,
@@ -82,6 +85,28 @@ pub enum Call {
 pub struct RosterResult {
     pub revision: Revision,
     pub terminals: Vec<RosterEntry>,
+}
+
+/// One Terminal record sent by [`Call::Import`], in the app's order.
+/// `key` becomes the Host Terminal id unchanged; `team_id` / `project_id`
+/// become the start label.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportTerminal {
+    pub key: String,
+    pub name: String,
+    pub tab_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+}
+
+/// Result of [`Call::Import`]: how many records were stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportResult {
+    pub imported: usize,
 }
 
 /// Result of [`Call::BeginPairing`]: what the QR code holds.
@@ -341,6 +366,26 @@ mod tests {
         };
         let resp = Response::ok(3, &r);
         assert_eq!(resp.result_as::<BeginPairingResult>(), Some(r));
+    }
+
+    #[test]
+    fn import_roundtrips() {
+        let call = Call::Import {
+            terminals: vec![ImportTerminal {
+                key: "k1".into(),
+                name: "build".into(),
+                tab_id: "tab-1".into(),
+                cwd: Some("/tmp".into()),
+                team_id: Some("team".into()),
+                project_id: None,
+            }],
+        };
+        let text = Request::new(4, call.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "import");
+        assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(4, call)));
+        let resp = Response::ok(4, &ImportResult { imported: 1 });
+        assert_eq!(resp.result_as::<ImportResult>(), Some(ImportResult { imported: 1 }));
     }
 
     #[test]
