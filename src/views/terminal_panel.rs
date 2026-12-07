@@ -1018,7 +1018,6 @@ fn exited_bar<'a>(id: TerminalId, kind: PaneNotice) -> Element<'a, Message> {
     let (message, restart) = match kind {
         PaneNotice::Exited => ("Shell exited", true),
         PaneNotice::HostCrashed => (crate::host_client::ended::MESSAGE, true),
-        PaneNotice::Dead => ("This Terminal stopped working. Close it and open a new one", false),
     };
     let mut actions = row![text(message).size(12).color(t::text_primary())]
         .spacing(10)

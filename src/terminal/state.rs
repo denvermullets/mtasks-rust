@@ -36,7 +36,7 @@ use crate::db::panel_states::StoredPanel;
 use crate::tabs::TabId;
 use crate::window_arrangement::{arrange, Arrangement, Inputs, SidebarSide};
 use super::{
-    active_term_theme, MouseAction, MouseInput, Scope, TerminalId, Terminals,
+    active_term_theme, MouseAction, MouseInput, Scope, TerminalId,
     WheelInput,
 };
 
@@ -318,7 +318,6 @@ pub struct TerminalState {
     /// The Dock a finished move left, for the app to store (`take_dock_to_save`).
     dock_to_save: Option<Dock>,
     pointer: Option<(f32, f32)>,
-    terminals: Terminals,
     roster: Roster,
     renaming: Option<(TerminalId, String)>,
     shutting_down: bool,
@@ -426,7 +425,6 @@ pub struct TerminalAlert {
 impl TerminalState {
     pub fn new() -> Self {
         TerminalState {
-            terminals: Terminals::new(|| {}),
             drag: None,
             grip: None,
             chip: None,
@@ -1456,10 +1454,9 @@ impl TerminalState {
                     too_small,
                     offer: if contents[slot].is_empty() { offer.clone() } else { Vec::new() },
                     notice: id.and_then(|id| {
-                        let dead = self.terminals.frame(id).is_some_and(|f| f.dead);
                         let exited = self.is_exited(id);
                         let crashed = self.roster.key_of(id).is_some_and(|k| self.host_ended.contains(&k));
-                        panel::pane_notice(exited, dead, crashed).map(|n| (id, n))
+                        panel::pane_notice(exited, crashed).map(|n| (id, n))
                     }),
                     held: id.and_then(|id| self.held_badge(id)).cloned(),
                     git: self.bar_folder(slot).filter(|_| !too_small).map(|folder| {
@@ -2834,7 +2831,6 @@ mod tests {
         assert_eq!(t.shown[slot], Some(id));
         // Showing it never starts a local shell.
         t.sync(Some(&scope));
-        assert!(t.terminals.ids().is_empty());
         // The Host closing it removes it from strip and pane.
         t.host_closed("h1");
         assert!(t.id_of_key("h1").is_none());
