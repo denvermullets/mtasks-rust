@@ -5,14 +5,33 @@
 //! a Host restart voids it. Admission reads it through [`Pairing::live`] and
 //! marks it spent with [`Pairing::spend`]. The clock is injectable for tests.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tokio::sync::oneshot;
 
 use crate::admission::LiveToken;
 
 /// How long a pairing token lasts.
 pub const TOKEN_TTL_SECS: u64 = 5 * 60;
+
+/// How long a device waits for the owner to click Approve (ADR 0010).
+pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// A device waiting for Approve (JRST-853).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingInfo {
+    pub pairing_id: String,
+    pub node_name: String,
+    pub login: String,
+}
+
+struct Waiting {
+    info: PendingInfo,
+    decide: oneshot::Sender<bool>,
+}
 
 type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 type AddressSource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
@@ -21,6 +40,9 @@ pub struct Pairing {
     live: Mutex<Option<LiveToken>>,
     clock: Clock,
     address: Mutex<AddressSource>,
+    /// Devices holding a valid token and waiting for Approve, by pairing id.
+    waiting: Mutex<HashMap<String, Waiting>>,
+    approval_timeout: Mutex<Duration>,
 }
 
 impl Default for Pairing {
@@ -32,7 +54,54 @@ impl Default for Pairing {
 impl Pairing {
     /// Use `clock` (unix seconds) instead of the system clock.
     pub fn with_clock(clock: Clock) -> Self {
-        Pairing { live: Mutex::new(None), clock, address: Mutex::new(Arc::new(tailnet_address)) }
+        Pairing { live: Mutex::new(None), clock, address: Mutex::new(Arc::new(tailnet_address)),
+            waiting: Mutex::new(HashMap::new()),
+            approval_timeout: Mutex::new(APPROVAL_TIMEOUT),
+        }
+    }
+
+    /// How long a pending device waits for Approve.
+    pub fn approval_timeout(&self) -> Duration {
+        *self.approval_timeout.lock().unwrap()
+    }
+
+    /// Replace the Approve timeout (tests).
+    pub fn set_approval_timeout(&self, t: Duration) {
+        *self.approval_timeout.lock().unwrap() = t;
+    }
+
+    /// Hold a device for Approve. The receiver yields `true` on Approve and
+    /// `false` on Deny; a dropped sender (release) reads as Deny.
+    pub fn hold(&self, node_name: &str, login: &str) -> (PendingInfo, oneshot::Receiver<bool>) {
+        let info = PendingInfo {
+            pairing_id: random_token()[..16].to_string(),
+            node_name: node_name.to_string(),
+            login: login.to_string(),
+        };
+        let (tx, rx) = oneshot::channel();
+        self.waiting
+            .lock()
+            .unwrap()
+            .insert(info.pairing_id.clone(), Waiting { info: info.clone(), decide: tx });
+        (info, rx)
+    }
+
+    /// Approve or Deny the waiting device. False if there is none under this id.
+    pub fn resolve(&self, pairing_id: &str, approve: bool) -> bool {
+        match self.waiting.lock().unwrap().remove(pairing_id) {
+            Some(w) => w.decide.send(approve).is_ok(),
+            None => false,
+        }
+    }
+
+    /// Forget a waiting device (it left, timed out or was decided).
+    pub fn release(&self, pairing_id: &str) {
+        self.waiting.lock().unwrap().remove(pairing_id);
+    }
+
+    /// Devices waiting for Approve now (a desktop that connects late shows them).
+    pub fn pending(&self) -> Vec<PendingInfo> {
+        self.waiting.lock().unwrap().values().map(|w| w.info.clone()).collect()
     }
 
     /// Replace how the Host finds its own tailnet address (tests).
@@ -87,7 +156,7 @@ fn unix_now() -> u64 {
 }
 
 /// 32 random bytes from the OS, hex encoded.
-fn random_token() -> String {
+pub(crate) fn random_token() -> String {
     let mut bytes = [0u8; 32];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut bytes))
@@ -148,6 +217,27 @@ mod tests {
         assert_ne!(a.token, b.token);
         assert!(!p.spend(&a.token));
         assert!(p.spend(&b.token));
+    }
+
+    #[test]
+    fn resolve_answers_the_waiting_device_once() {
+        let (p, _) = pairing();
+        let (info, mut rx) = p.hold("phone", "me@x.com");
+        assert_eq!(p.pending(), vec![info.clone()]);
+        assert!(p.resolve(&info.pairing_id, true));
+        assert_eq!(rx.try_recv(), Ok(true));
+        assert!(!p.resolve(&info.pairing_id, true), "already decided");
+        assert!(p.pending().is_empty());
+        assert!(!p.resolve("nope", false));
+    }
+
+    #[test]
+    fn release_reads_as_deny() {
+        let (p, _) = pairing();
+        let (info, mut rx) = p.hold("phone", "me@x.com");
+        p.release(&info.pairing_id);
+        assert!(rx.try_recv().is_err());
+        assert!(!p.resolve(&info.pairing_id, true));
     }
 
     #[test]

@@ -18,6 +18,8 @@ pub struct WhoIs {
     pub tagged: bool,
     /// The node was shared in from another tailnet.
     pub shared_in: bool,
+    /// The node's name (short hostname), shown in the Approve dialog.
+    pub node_name: String,
 }
 
 /// What the client presented at hello.
@@ -144,7 +146,7 @@ mod tests {
     const NOW: u64 = 1_000;
 
     fn whois() -> WhoIs {
-        WhoIs { login: "me@x.com".into(), stable_id: "nPhone".into(), tagged: false, shared_in: false }
+        WhoIs { login: "me@x.com".into(), stable_id: "nPhone".into(), tagged: false, shared_in: false, node_name: "phone".into() }
     }
     fn dev(login: &str, stable: &str) -> StoredDevice {
         StoredDevice { device_id: "d1".into(), stable_id: stable.into(), login: login.into(), secret_hash: "h1".into() }

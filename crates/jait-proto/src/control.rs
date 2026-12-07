@@ -123,6 +123,13 @@ pub enum Call {
     /// Close the "Pair a phone" window: void the live pairing token (local
     /// socket only). Harmless when there is none.
     EndPairing,
+    /// Approve the device waiting under `pairing_id` (from [`Event::Pairing`]);
+    /// the Host issues it a device secret and admits it (local socket only).
+    /// `NotFound` if that pairing is gone (denied, timed out, device left).
+    ApprovePairing { pairing_id: String },
+    /// Deny the device waiting under `pairing_id`: it is closed and its token
+    /// stays spent (local socket only).
+    DenyPairing { pairing_id: String },
     /// List the Paired devices (local socket only). The Host replies with [`DevicesResult`].
     ListDevices,
     /// Ask whether the Host is reachable from the tailnet (local socket only).
@@ -587,6 +594,9 @@ pub enum Event {
     UpdateWaiting { waiting: bool },
     /// A device is asking to pair (local socket only); the desktop shows Approve.
     Pairing { pairing_id: String, node_name: String, login: String },
+    /// A pending pairing is over (approved, denied, timed out or the device
+    /// left): the desktop closes its Approve dialog for `pairing_id`.
+    PairingEnded { pairing_id: String },
     /// An event from a newer Host. Never sent; decodes to "ignore".
     #[serde(other)]
     Unknown,
@@ -1203,6 +1213,14 @@ mod tests {
         roundtrip_event(Event::Tailnet {
             state: TailnetState::Ready { address: "mac.tail1.ts.net".into(), port: 47821 },
         });
+        roundtrip_event(Event::PairingEnded { pairing_id: "p".into() });
+        for call in [
+            Call::ApprovePairing { pairing_id: "p".into() },
+            Call::DenyPairing { pairing_id: "p".into() },
+        ] {
+            let text = Request::new(5, call.clone()).encode();
+            assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(5, call)));
+        }
         roundtrip_event(Event::Pairing {
             pairing_id: "p".into(),
             node_name: "phone".into(),

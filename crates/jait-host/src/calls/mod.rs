@@ -12,6 +12,7 @@
 use jait_proto::control::{Call, ClientKind, ErrorCode, Request, Response};
 use jait_proto::envelope::Size;
 
+mod approve_pairing;
 mod attach;
 mod begin_pairing;
 mod end_pairing;
@@ -58,6 +59,8 @@ pub fn is_local_only(call: &Call) -> bool {
             | Call::RestartToUpdate { .. }
             | Call::BeginPairing
             | Call::EndPairing
+            | Call::ApprovePairing { .. }
+            | Call::DenyPairing { .. }
             | Call::ListDevices
             | Call::Tailnet
             | Call::SetTheme { .. }
@@ -88,6 +91,8 @@ pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
             report_size::handle(ctx, session, req.id, terminal_id, Size { cols, rows, cell_w, cell_h }).await
         }
         Call::BeginPairing => begin_pairing::handle(ctx, session, req.id).await,
+        Call::ApprovePairing { pairing_id } => approve_pairing::handle(ctx, session, req.id, pairing_id, true).await,
+        Call::DenyPairing { pairing_id } => approve_pairing::handle(ctx, session, req.id, pairing_id, false).await,
         Call::EndPairing => end_pairing::handle(ctx, session, req.id).await,
         Call::ListDevices => list_devices::handle(ctx, req.id).await,
         Call::Create { tab_id, name, cwd, team_id, project_id } => {

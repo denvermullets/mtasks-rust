@@ -44,7 +44,7 @@ impl Tailscale for Fake {
 fn phone() -> (IpAddr, WhoIs) {
     (
         "100.64.0.7".parse().unwrap(),
-        WhoIs { login: "me@example.com".into(), stable_id: "nPHONE".into(), tagged: false, shared_in: false },
+        WhoIs { login: "me@example.com".into(), stable_id: "nPHONE".into(), tagged: false, shared_in: false, node_name: "phone".into() },
     )
 }
 
