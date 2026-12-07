@@ -390,6 +390,9 @@ pub enum Message {
     PairPhoneNew,
     /// One second passed while the sheet shows a code (only then is it subscribed).
     PairPhoneTick,
+    /// The Approve dialog's buttons (JRST-855): let the shown device pair, or not.
+    PairingApprove,
+    PairingDeny,
     /// Settings, Devices, a row's Remove: delete that Paired device and end its
     /// connections (JRST-857). The Host's `DevicesChanged` refreshes the list.
     RemoveDevice(String),
@@ -5523,7 +5526,23 @@ impl App {
     /// JRST-854: the Host's answer to `begin_pairing`. If the sheet was closed
     /// meanwhile, the token it minted is voided at once.
     fn pair_step(&mut self, answers: &[crate::host_client::Answer]) {
-        use crate::host_client::{pair::Sheet, Pending};
+        use crate::host_client::{approve::Resolved, pair::Sheet, Pending};
+        // JRST-855: the Host's answer to Approve / Deny. After Approve the
+        // Pair sheet closes (its token is spent) and the device shows in
+        // Settings, Devices via the Host's `DevicesChanged`.
+        for answer in answers.iter().filter(|a| a.pending == Pending::Approval) {
+            match self.host.approval_resolved(answer) {
+                Some(Resolved::Paired { node_name }) => {
+                    if self.modal == Modal::PairPhone {
+                        self.end_pair_sheet();
+                        self.modal = Modal::None;
+                    }
+                    self.push_toast(format!("{node_name} is paired"), ToastKind::Info, false);
+                }
+                Some(Resolved::Failed(why)) => self.push_toast(why, ToastKind::Error, false),
+                Some(Resolved::Denied | Resolved::AlreadyEnded) | None => {}
+            }
+        }
         for answer in answers.iter().filter(|a| a.pending == Pending::BeginPairing) {
             if self.modal != Modal::PairPhone {
                 self.host.handle().map(|h| h.call(jait_proto::control::Call::EndPairing));
@@ -6503,6 +6522,12 @@ impl App {
             Message::PairPhoneNew => self.begin_pair_sheet(),
             // The tick only re-renders the countdown; nothing to change.
             Message::PairPhoneTick => {}
+            Message::PairingApprove => {
+                self.host.answer_approval(true);
+            }
+            Message::PairingDeny => {
+                self.host.answer_approval(false);
+            }
             Message::RemoveDevice(device_id) => {
                 self.host
                     .handle()
@@ -11282,9 +11307,19 @@ impl App {
         // Always a stack, empty when no modal is open: wrapping `base` only
         // while a modal shows changes the tree's shape, and iced then rebuilds
         // the widget state underneath, scrolling the page back to the top.
+        // The Approve dialog (JRST-855) sits above any modal: a device is waiting.
+        let approve: Element<'_, Message> = match self.host.approvals().current() {
+            Some(req) => iced::widget::opaque(crate::views::approve_pairing::view(
+                req,
+                self.host.approvals().waiting_behind(),
+            ))
+            .into(),
+            None => iced::widget::Space::new().width(0).height(0).into(),
+        };
         let content: Element<'_, Message> = iced::widget::stack![
             base,
-            modal_layer.unwrap_or_else(|| iced::widget::Space::new().width(0).height(0).into())
+            modal_layer.unwrap_or_else(|| iced::widget::Space::new().width(0).height(0).into()),
+            approve
         ]
         .into();
 
