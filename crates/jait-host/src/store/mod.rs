@@ -10,6 +10,8 @@
 //! The app's own data dir is `<data_local_dir>/{mtasks-rusty|JAIT}`, so the
 //! Host directories never overlap with it.
 
+pub mod tabs;
+
 use rusqlite::Connection;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -132,11 +134,14 @@ struct Migration {
 /// Append new migrations here with the next free version (strictly
 /// increasing; never edit an applied one). Submodules may export their SQL
 /// as a `pub(super) const` and be referenced from an entry.
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "host_meta",
-    up: "CREATE TABLE host_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "host_meta",
+        up: "CREATE TABLE host_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    },
+    Migration { version: 3, name: "tabs", up: tabs::MIGRATION_SQL },
+];
 
 /// Open (creating the directory and file) and migrate the Host database.
 pub fn open(dir: &DataDir) -> Result<Connection, StoreError> {
@@ -227,7 +232,7 @@ mod tests {
         assert!(dir.db_path().exists());
         assert_ne!(dir.db_path().file_name().unwrap(), "jait.db");
         let first = applied_versions(&conn).unwrap();
-        assert_eq!(first, vec![1]);
+        assert_eq!(first, vec![1, 3]);
         migrate(&conn).unwrap();
         assert_eq!(applied_versions(&conn).unwrap(), first);
         drop(conn);
