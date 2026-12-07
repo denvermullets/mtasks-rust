@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 
 use jait_proto::control::TerminalState;
-use jait_proto::envelope::{split_output, split_snapshot};
+use jait_proto::envelope::{split_output, split_snapshot, Body, Frame, Size};
 use jait_term::engine::{Cmd, Engine, Tap, Wake};
 use jait_term::{SpawnConfig, TermTheme};
 use tokio::sync::{mpsc, oneshot};
@@ -192,6 +192,18 @@ impl Tap for StreamTap {
         s.push(&encoded);
     }
 
+    fn resized(&mut self, cols: u16, rows: u16, cell_w: u16, cell_h: u16) {
+        let mut s = self.stream.lock().unwrap_or_else(|p| p.into_inner());
+        s.seq += 1;
+        if s.sessions.is_empty() {
+            return;
+        }
+        let frame = Frame::new(&self.id, s.seq, Body::Resize(Size { cols, rows, cell_w, cell_h }));
+        if let Ok(f) = frame.encode() {
+            s.push(&[f]);
+        }
+    }
+
     fn exited(&mut self) {
         let _ = self.exits.send(self.id.clone());
     }
@@ -274,6 +286,22 @@ impl Ctx {
             Ok(Err(m)) => Err(AttachError::Internal(m)),
             Err(_) => Err(AttachError::Internal("the Terminal stopped".into())),
         }
+    }
+
+    /// Resize an Open Terminal's PTY and emulator. A `Resize` frame goes out in
+    /// seq order with the output (ADR 0009). Returns false if it is not Open.
+    /// Who may call this (the Input holder) is JRST-800/801.
+    pub fn resize_terminal(&self, id: &str, size: Size) -> bool {
+        self.live
+            .with_running(id, |run| {
+                run.engine.send(Cmd::Resize {
+                    cols: size.cols,
+                    rows: size.rows,
+                    cell_w: size.cell_w as f32,
+                    cell_h: size.cell_h as f32,
+                })
+            })
+            .is_some()
     }
 
     /// End an Open Terminal's shell and mark it Stopped (durable + roster).
