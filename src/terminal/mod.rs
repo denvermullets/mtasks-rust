@@ -31,7 +31,7 @@ pub use jait_term::engine::{self, Foreground, Wake};
 pub use jait_term::links;
 pub use jait_term::pointer;
 pub use palette::active_term_theme;
-pub use state::{TerminalMessage, TerminalState};
+pub use state::{HostOp, TerminalMessage, TerminalState};
 pub use types::*;
 
 use std::collections::HashMap;

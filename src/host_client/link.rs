@@ -29,6 +29,10 @@ pub enum Pending {
     Resync,
     /// JRST-818: the one-time import of the app's Terminal records.
     Import,
+    /// JRST-826: a New Terminal; the app keeps what the answer needs.
+    Create,
+    /// JRST-826: a Close; NeedsConfirm turns into the Busy confirm.
+    Close,
 }
 
 /// A response to a tracked call, left for the app in [`HostState::take_answers`].

@@ -36,6 +36,7 @@ use crate::views::{
 
 mod form_keys;
 mod claude_wiring;
+mod host_terminals;
 mod tab_update;
 mod updater_wiring;
 pub use tab_update::{NewTabTarget, TabMessage};
@@ -1443,6 +1444,10 @@ pub struct App {
     host_import_confirmed: bool,
     /// JRST-828: what the Host was last told about the open Tabs.
     host_tabs: crate::host_client::tabs::TabSync,
+    /// JRST-826: what each tracked New/Close call was for.
+    host_calls: std::collections::HashMap<jait_proto::control::RequestId, host_terminals::HostCall>,
+    /// JRST-826: every Terminal key the Host roster has shown this run.
+    host_seen: std::collections::HashSet<String>,
     /// Claude sessions running on this device now, as the watcher last said.
     claude_live: Vec<crate::claude::watcher::LiveSession>,
     /// The account's Usage as the watcher last read it.
@@ -4646,6 +4651,8 @@ impl App {
             claude_watcher: None,
             host: crate::host_client::HostState::new(host_wanted),
             host_tabs: Default::default(),
+            host_calls: Default::default(),
+            host_seen: Default::default(),
             background_ask_pending: None,
             host_import_confirmed: connection::open()
                 .and_then(|c| crate::db::host_import::is_confirmed(&c))
@@ -5214,6 +5221,7 @@ impl App {
         self.discard_dead_composers();
         let tabs_saved = self.save_tabs();
         self.save_terminal_records(tabs_saved);
+        self.send_host_ops();
         self.send_host_tabs();
         self.save_expanded_teams();
         self.save_panel();
@@ -5347,10 +5355,10 @@ impl App {
     /// JRST-818: take the Host's answer to the import, then send the import if
     /// it is time (see `host_client::import`). Reads the records only when an
     /// import is actually worth considering.
-    fn host_import_step(&mut self) {
+    fn host_import_step(&mut self, answers: &[crate::host_client::Answer]) {
         use crate::host_client::import::{self, Action, Outcome};
         use crate::host_client::Pending;
-        for answer in self.host.take_answers() {
+        for answer in answers {
             if answer.pending != Pending::Import {
                 continue;
             }
@@ -6167,6 +6175,14 @@ impl App {
                     return self.update(Message::Terminal(m));
                 }
             }
+            // JRST-826: with the Host up, it closes (and says when a program runs).
+            Message::Terminal(crate::terminal::TerminalMessage::Close(id)) if self.host_routes(id) => {
+                self.host_close(id, false);
+            }
+            Message::Terminal(crate::terminal::TerminalMessage::CloseConfirmed(id)) if self.host_routes(id) => {
+                self.modal = Modal::None;
+                self.host_close(id, true);
+            }
             Message::Terminal(crate::terminal::TerminalMessage::Close(id))
                 if self.terminals.close_needs_confirm(id) =>
             {
@@ -6213,6 +6229,11 @@ impl App {
             Message::Terminal(m) if self.modal == Modal::None && self.asks_background_first(&m) => {
                 self.background_ask_pending = Some(m);
                 self.modal = Modal::BackgroundTerminalsAsk;
+            }
+            Message::Terminal(
+                m @ (crate::terminal::TerminalMessage::New | crate::terminal::TerminalMessage::NewIn(_)),
+            ) if self.host_routes_new() && self.panel_scope().is_some() => {
+                self.host_new_terminal(m);
             }
             Message::BackgroundTerminalsAnswered(allowed) => {
                 self.modal = Modal::None;
@@ -8916,7 +8937,9 @@ impl App {
                 if self.host.is_enabled() && self.host.roster().is_loaded() {
                     self.terminals.release_held_panel();
                 }
-                self.host_import_step();
+                let answers = self.host.take_answers();
+                self.host_import_step(&answers);
+                self.host_terminals_step(&answers);
                 self.host_attach_step();
             }
             Message::HostRetry => {
