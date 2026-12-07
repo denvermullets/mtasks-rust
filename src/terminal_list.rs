@@ -51,6 +51,40 @@ pub struct TerminalSnapshot {
     /// The foreground program's name (a shell at a prompt: the shell).
     pub program_name: String,
     pub kind: ProgramKind,
+    /// A Host Terminal's bucket, straight from the Host's roster (JRST-830):
+    /// the Host already applied the rules and the linger, so the app does not
+    /// run them again. `None` for a local Terminal.
+    pub fixed: Option<Bucket>,
+}
+
+/// What the Host's roster says about one Open Terminal, as the list needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostFact {
+    pub bucket: Bucket,
+    pub busy: bool,
+    pub name: String,
+    pub position: u32,
+}
+
+/// Map the Host's roster to list facts by Terminal id. A Stopped Terminal is
+/// not Open, so it has no row. Plain, so it is unit-tested.
+pub fn host_facts(entries: &[jait_proto::control::RosterEntry]) -> HashMap<String, HostFact> {
+    use jait_proto::control::TerminalState as S;
+    entries
+        .iter()
+        .filter_map(|e| {
+            let bucket = match e.state {
+                S::NeedsYou => Bucket::NeedsYou,
+                S::Working => Bucket::Working,
+                S::Idle => Bucket::Idle,
+                _ => return None,
+            };
+            Some((
+                e.terminal_id.clone(),
+                HostFact { bucket, busy: e.busy, name: e.name.clone(), position: e.position },
+            ))
+        })
+        .collect()
 }
 
 /// The colour of a row's state dot.
@@ -135,6 +169,15 @@ impl TerminalListState {
     /// `WORKING_LINGER` without an active sample. The clock resets only when
     /// a move takes effect.
     fn commit(&mut self, snap: &TerminalSnapshot, now: Instant) -> TerminalListEntry {
+        if let Some(bucket) = snap.fixed {
+            let entered = match self.entries.get(&snap.id) {
+                Some(e) if e.bucket == bucket => e.entered,
+                _ => now,
+            };
+            let entry = TerminalListEntry { bucket, entered, last_active: None };
+            self.entries.insert(snap.id, entry);
+            return entry;
+        }
         let prev = self.entries.get(&snap.id).map(|e| StatusEntry {
             bucket: e.bucket,
             entered: e.entered,
@@ -267,6 +310,7 @@ mod tests {
             branch_issue: None,
             program_name: "zsh".into(),
             kind: ProgramKind::Generic,
+            fixed: None,
         }
     }
 
@@ -560,5 +604,60 @@ mod tests {
         let empty = state.build(&[], clock.at(1));
         assert!(empty.rows.is_empty());
         assert_eq!(empty.counts, BucketCounts::default());
+    }
+
+    fn roster_entry(id: &str, state: jait_proto::control::TerminalState, busy: bool, position: u32) -> jait_proto::control::RosterEntry {
+        jait_proto::control::RosterEntry {
+            terminal_id: id.into(),
+            name: format!("n-{id}"),
+            tab_id: Some("t".into()),
+            state,
+            busy,
+            input_holder: None,
+            ended: None,
+            position,
+        }
+    }
+
+    #[test]
+    fn host_facts_map_state_busy_name_and_position_and_skip_stopped() {
+        use jait_proto::control::TerminalState as S;
+        let facts = host_facts(&[
+            roster_entry("a", S::NeedsYou, false, 0),
+            roster_entry("b", S::Working, true, 1),
+            roster_entry("c", S::Idle, false, 2),
+            roster_entry("d", S::Stopped, false, 3),
+        ]);
+        assert_eq!(facts.len(), 3);
+        assert_eq!(facts["a"].bucket, Bucket::NeedsYou);
+        assert_eq!((facts["b"].bucket, facts["b"].busy, facts["b"].position), (Bucket::Working, true, 1));
+        assert_eq!(facts["c"].name, "n-c");
+        assert!(!facts.contains_key("d"));
+    }
+
+    #[test]
+    fn a_host_bucket_is_taken_as_is_and_time_in_bucket_resets_only_on_a_move() {
+        let mut state = TerminalListState::default();
+        let t0 = Instant::now();
+        let s = |b| TerminalSnapshot { fixed: Some(b), ..snap() };
+        let l = state.build(&[s(Bucket::Working)], t0);
+        assert_eq!(l.rows[0].bucket, Bucket::Working);
+        assert_eq!(l.rows[0].dot, Dot::Working);
+        let later = t0 + Duration::from_secs(5);
+        assert_eq!(state.build(&[s(Bucket::Working)], later).rows[0].entered, t0);
+        // No linger: the Host already decided.
+        let l = state.build(&[s(Bucket::Idle)], later);
+        assert_eq!((l.rows[0].bucket, l.rows[0].entered), (Bucket::Idle, later));
+    }
+
+    #[test]
+    fn host_rows_keep_their_order_when_a_state_changes() {
+        let mut state = TerminalListState::default();
+        let now = Instant::now();
+        let mk = |n: u64, b| TerminalSnapshot { id: TerminalId(n), fixed: Some(b), ..snap() };
+        let l = state.build(&[mk(1, Bucket::Idle), mk(2, Bucket::Idle)], now);
+        assert_eq!(l.rows.iter().map(|r| r.id).collect::<Vec<_>>(), [TerminalId(1), TerminalId(2)]);
+        let l = state.build(&[mk(1, Bucket::Idle), mk(2, Bucket::NeedsYou)], now);
+        assert_eq!(l.rows.iter().map(|r| r.id).collect::<Vec<_>>(), [TerminalId(1), TerminalId(2)]);
     }
 }

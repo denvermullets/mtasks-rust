@@ -376,9 +376,44 @@ impl Ctx {
         self.apply_input(terminal_id, effect);
     }
 
-    /// A connection ended: forget its sizes; Terminals it held become unheld.
+    /// `session` looks at `terminal` (JRST-801/805): replaces its previous
+    /// focus, clears Needs you, and, when nobody holds input, becomes the
+    /// holder (the PTY takes its size). False if the Terminal is not in the
+    /// roster.
+    pub fn focus(&self, terminal_id: &str, session: &Session) -> bool {
+        if self.roster.get(terminal_id).is_none() {
+            return false;
+        }
+        let open = self.live.is_open(terminal_id);
+        let (focused, watched_now, left_watched) = {
+            let mut h = self.input.lock().unwrap();
+            let f = h.focus(terminal_id, &who(session), open);
+            let left = f.left.clone().map(|l| (h.is_focused(&l), l));
+            let now = h.is_focused(terminal_id);
+            (f, now, left)
+        };
+        self.status.set_watched(terminal_id, watched_now);
+        if let Some((still, left)) = left_watched {
+            self.status.set_watched(&left, still);
+        }
+        self.apply_input(terminal_id, focused.effect);
+        self.status.clear_need(terminal_id);
+        crate::status::tick(self, std::time::Instant::now());
+        true
+    }
+
+    /// A connection ended: forget its sizes and focus; Terminals it held
+    /// become unheld.
     pub fn release_input(&self, session_id: u64) {
-        let freed = self.input.lock().unwrap().release_session(session_id);
+        let (freed, unfocused) = {
+            let mut h = self.input.lock().unwrap();
+            let freed = h.release_session(session_id);
+            let unfocused = h.release_focus(session_id).map(|t| (h.is_focused(&t), t));
+            (freed, unfocused)
+        };
+        if let Some((still, t)) = unfocused {
+            self.status.set_watched(&t, still);
+        }
         for id in freed {
             self.roster.update(&id, |e| e.input_holder = None);
         }

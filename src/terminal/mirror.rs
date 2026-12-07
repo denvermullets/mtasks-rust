@@ -212,6 +212,29 @@ impl Mirrors {
         self.by_id.get(id).is_some_and(|m| m.emu.is_some())
     }
 
+    /// The program in `id` asked for mouse reports (JRST-823). Pointer events
+    /// go to the Host only then; otherwise they are the app's (selection).
+    pub fn tracks_mouse(&self, id: &str) -> bool {
+        self.by_id.get(id).and_then(|m| m.emu.as_ref()).is_some_and(|e| e.mouse_tracking())
+    }
+
+    /// The wheel belongs to the program in `id`: it tracks the mouse, or is a
+    /// full-screen program that takes arrow keys. Otherwise the wheel scrolls
+    /// the mirror's own history ([`Mirrors::scroll_local`]).
+    pub fn wheel_to_host(&self, id: &str) -> bool {
+        self.by_id.get(id).and_then(|m| m.emu.as_ref()).is_some_and(|e| e.mouse_tracking() || e.alt_screen())
+    }
+
+    /// Scroll the mirror's history (the Host's own view is not moved). True
+    /// when the picture changed.
+    pub fn scroll_local(&mut self, id: &str, w: jait_term::WheelInput) -> bool {
+        let Some(m) = self.by_id.get_mut(id) else { return false };
+        let Some(e) = m.emu.as_mut() else { return false };
+        e.wheel(w);
+        m.dirty = true;
+        true
+    }
+
     /// The resume point for `id` (JRST-821).
     pub fn last_seq(&self, id: &str) -> Option<u64> {
         self.by_id.get(id)?.follower.last_seq()
