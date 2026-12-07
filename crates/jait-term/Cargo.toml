@@ -1,0 +1,17 @@
+[package]
+name = "jait-term"
+# Not a release version: the app's root [package] version is the product version.
+version = "0.0.0"
+edition = "2021"
+description = "JAIT Terminal core: the PTY engine and the Emulator (no Iced, no app modules)"
+publish = false
+
+[lib]
+name = "jait_term"
+path = "src/lib.rs"
+
+[dependencies]
+# Pins live in the root [workspace.dependencies] (docs/adr/0002).
+libghostty-vt = { workspace = true }
+portable-pty = { workspace = true }
+libc = { workspace = true }

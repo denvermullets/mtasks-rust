@@ -1,0 +1,16 @@
+//! The Terminal core: a PTY engine and the `Emulator`, with no Iced and no app
+//! modules (docs/adr/0002). The app runs it in-process; `jait-host` links it too.
+//!
+//! - `types`: plain data (`Frame`, `TermTheme`, `Signal`, input types, `SpawnConfig`, ...).
+//! - `engine`: `Engine` (PTY + three threads), `Cmd`, `Wake`, `Foreground`.
+//! - `engine::emulator`: `Emulator`, all the libghostty-vt work, fed bytes with no PTY.
+//! - `pointer`: pointer routing rules. `contrast`: the draw-time contrast floor.
+//!
+//! Only `engine.rs` and `engine/` name `libghostty-vt` and `portable-pty`.
+pub mod contrast;
+pub mod engine;
+pub mod links;
+pub mod pointer;
+pub mod types;
+
+pub use types::*;

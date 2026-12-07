@@ -2406,6 +2406,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "jait-term"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "libghostty-vt",
+ "portable-pty",
+]
+
+[[package]]
 name = "jni"
 version = "0.22.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2880,6 +2889,7 @@ dependencies = [
  "dirs",
  "iced",
  "image",
+ "jait-term",
  "libc",
  "libghostty-vt",
  "mac-notification-sys",

@@ -15,7 +15,7 @@ never Homebrew, and is pinned to exactly 0.17.1 in `mise.toml`.
   `mise exec -- cargo build` (or activate mise in your shell and run plain `cargo build`).
 - The first build fetches Ghostty from GitHub, so it needs network access. To build offline, point
   `GHOSTTY_SOURCE_DIR` at a local Ghostty checkout of the pinned commit.
-- The pins move together, on purpose: the `libghostty-vt` commit in `Cargo.toml`, Zig in `mise.toml`
+- The pins move together, on purpose: the `libghostty-vt` commit in the root `Cargo.toml` `[workspace.dependencies]`, Zig in `mise.toml`
   and `portable-pty` (`=0.9.0`). crates.io `libghostty-vt` 0.2.2 only builds on Zig 0.15, so the
   crate comes from git. Never bump one without the others (see `docs/adr/0002-*`).
 - The built app has no Zig, Ghostty or Homebrew runtime dependency.

@@ -5,7 +5,7 @@
 //! puts those in `RowData::links`). Only some are safe to open: see `openable`.
 use std::sync::Arc;
 
-use super::RowData;
+use crate::types::RowData;
 
 /// A link under the pointer, with the cells to underline.
 #[derive(Debug, Clone, PartialEq)]
@@ -121,7 +121,7 @@ fn url_end(chars: &[char], start: usize) -> Option<usize> {
     })
 }
 
-impl super::Frame {
+impl crate::types::Frame {
     /// The link at a cell of this frame, if any.
     pub fn link_at(&self, row: usize, col: u16) -> Option<Link> {
         link_at(&self.rows, self.cols, row, col)
@@ -185,7 +185,7 @@ pub fn link_at(rows: &[Arc<RowData>], cols: u16, row: usize, col: u16) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::{LinkSpan, Run};
+    use crate::types::{LinkSpan, Run};
 
     fn row(text: &str, wrapped: bool) -> Arc<RowData> {
         Arc::new(RowData {

@@ -5,8 +5,9 @@
 //! the program goes to the `reply` sink given at creation; every attention
 //! signal (status report, notification, bell) to the `signal` sink. It holds
 //! `!Send` libghostty state, so it lives on whichever one thread made it.
-use super::super::palette::{min_contrast, CONTRAST_FLOOR};
-use super::super::*;
+use crate::contrast::{min_contrast, CONTRAST_FLOOR};
+use crate::pointer;
+use crate::types::*;
 use libghostty_vt::fmt::Format;
 use libghostty_vt::render::{CellIterator, CursorVisualStyle, Dirty, RowIterator};
 use libghostty_vt::screen::CellWide;
@@ -540,12 +541,12 @@ fn build_frame(
 
 /// How much scrollback a Terminal keeps, in rows. The byte limit is raised so
 /// the default (about 1,100 rows) doesn't cap it first.
-pub(in crate::terminal) const SCROLLBACK_ROWS: usize = 10_000;
+pub const SCROLLBACK_ROWS: usize = 10_000;
 const SCROLLBACK_BYTES: usize = 64 * 1024 * 1024;
 
 /// One Terminal's screen: libghostty-vt state plus everything derived from it
 /// (the frame cache, the selection gesture, key and mouse encoders).
-pub(in crate::terminal) struct Emulator {
+pub struct Emulator {
     term: Terminal<'static, 'static>,
     reply: Rc<dyn Fn(Vec<u8>)>,
     /// (cols, rows, cell width, cell height), shared with the size-report callback.
@@ -576,7 +577,7 @@ impl Emulator {
     /// `reply` gets every byte string the program should receive (answers to its
     /// queries, encoded keys, mouse and paste); `signal` gets each attention
     /// signal it raises. Both are called on the thread that drives the Emulator.
-    pub(in crate::terminal) fn new(
+    pub fn new(
         cols: u16,
         rows: u16,
         scrollback_rows: usize,
@@ -672,14 +673,14 @@ impl Emulator {
     }
 
     /// Parse bytes the program wrote.
-    pub(in crate::terminal) fn feed(&mut self, bytes: &[u8]) {
+    pub fn feed(&mut self, bytes: &[u8]) {
         self.term.vt_write(bytes);
     }
 
     /// Resize the grid; the cell size is in pixels (rounded). Returns the
     /// rounded cell size, for a PTY that wants pixel dimensions. The next frame
     /// is a full one.
-    pub(in crate::terminal) fn resize(&mut self, cols: u16, rows: u16, cell_w: f32, cell_h: f32) -> (u32, u32) {
+    pub fn resize(&mut self, cols: u16, rows: u16, cell_w: f32, cell_h: f32) -> (u32, u32) {
         let (pw, ph) = (cell_w.round() as u32, cell_h.round() as u32);
         let _ = self.term.resize(cols, rows, pw, ph);
         *self.size.lock().unwrap() = (cols, rows, pw, ph);
@@ -688,7 +689,7 @@ impl Emulator {
     }
 
     /// Change the theme. A program that asked for scheme reports (mode 2031) is told.
-    pub(in crate::terminal) fn set_theme(&mut self, t: &TermTheme) {
+    pub fn set_theme(&mut self, t: &TermTheme) {
         apply_theme(&mut self.term, t);
         self.sel_bg = t.selection;
         self.light.store(t.light, Relaxed);
@@ -704,14 +705,14 @@ impl Emulator {
 
     /// Make the next frame a full rebuild (the screen changed in a way the
     /// render state can't see, such as the program exiting).
-    pub(in crate::terminal) fn invalidate(&mut self) {
+    pub fn invalidate(&mut self) {
         self.force_full = true;
     }
 
     /// The next frame, or `None` if nothing visible changed since the last one.
     /// `exited` is stamped on it. A program turning mouse tracking or the
     /// alternate screen on or off changes no cell, so that is checked here too.
-    pub(in crate::terminal) fn frame(&mut self, exited: bool) -> Option<Frame> {
+    pub fn frame(&mut self, exited: bool) -> Option<Frame> {
         let modes = (self.mouse_tracking(), self.alt_screen());
         if modes != self.published_modes {
             self.published_modes = modes;
@@ -735,22 +736,22 @@ impl Emulator {
 
     /// The window title the program set.
     #[allow(dead_code)]
-    pub(in crate::terminal) fn title(&self) -> String {
+    pub fn title(&self) -> String {
         String::from_utf8_lossy(self.term.title().unwrap_or(b"")).into_owned()
     }
 
     /// The program asked to receive mouse events.
-    pub(in crate::terminal) fn mouse_tracking(&self) -> bool {
+    pub fn mouse_tracking(&self) -> bool {
         self.term.is_mouse_tracking().unwrap_or(false)
     }
 
     /// The program is on the alternate screen.
-    pub(in crate::terminal) fn alt_screen(&self) -> bool {
+    pub fn alt_screen(&self) -> bool {
         self.term.mode(Mode::ALT_SCREEN_SAVE).unwrap_or(false)
     }
 
     /// The selected text, trimmed and unwrapped; `None` when nothing is selected.
-    pub(in crate::terminal) fn selection_text(&self) -> Option<String> {
+    pub fn selection_text(&self) -> Option<String> {
         let options = FormatOptions::new().with_emit_format(Format::Plain).with_unwrap(true).with_trim(true);
         self.term
             .format_selection_alloc(None, options)
@@ -761,7 +762,7 @@ impl Emulator {
     }
 
     /// A key press. Scrolls to the bottom and sends the encoded key to `reply`.
-    pub(in crate::terminal) fn key(&mut self, k: &KeyInput) {
+    pub fn key(&mut self, k: &KeyInput) {
         self.term.scroll_viewport(ScrollViewport::Bottom);
         let (code, unshifted) = map_key(k.key);
         let mods = map_mods(k.mods);
@@ -789,7 +790,7 @@ impl Emulator {
     }
 
     /// Pasted text, bracketed if the program asked. Scrolls to the bottom.
-    pub(in crate::terminal) fn paste(&mut self, s: String) {
+    pub fn paste(&mut self, s: String) {
         self.term.scroll_viewport(ScrollViewport::Bottom);
         let bracketed = self.term.mode(Mode::BRACKETED_PASTE).unwrap_or(false);
         if s.is_empty() && !bracketed {
@@ -805,7 +806,7 @@ impl Emulator {
 
     /// A mouse event: reported to the program if it tracks the mouse (and Shift
     /// isn't held), otherwise it drives the selection.
-    pub(in crate::terminal) fn mouse(&mut self, m: MouseInput) {
+    pub fn mouse(&mut self, m: MouseInput) {
         // A gesture belongs to whoever it started with, even if Shift changes.
         let target = match (m.action, self.grab) {
             (MouseAction::Press(_), _) | (_, None) => pointer::route(self.mouse_tracking(), m.mods.shift),
@@ -849,7 +850,7 @@ impl Emulator {
 
     /// A scroll-wheel event: to the program's mouse reporting, to arrow keys on
     /// an alternate screen, or to the scrollback.
-    pub(in crate::terminal) fn wheel(&mut self, w: WheelInput) {
+    pub fn wheel(&mut self, w: WheelInput) {
         let n = self.wheel_acc.push(w.rows);
         if n == 0 {
             return;
@@ -897,12 +898,12 @@ impl Emulator {
 
     /// How long until a drag held outside the pane next needs to scroll it;
     /// `None` when no drag is held there.
-    pub(in crate::terminal) fn autoscroll_wait(&self) -> Option<Duration> {
+    pub fn autoscroll_wait(&self) -> Option<Duration> {
         self.selector.autoscrolling().then(|| AUTOSCROLL.saturating_sub(self.selector.last_tick.elapsed()))
     }
 
     /// Scroll a held drag by a row if one is due. Returns whether it did.
-    pub(in crate::terminal) fn tick_autoscroll(&mut self) -> bool {
+    pub fn tick_autoscroll(&mut self) -> bool {
         if self.selector.autoscrolling() && self.selector.last_tick.elapsed() >= AUTOSCROLL {
             let sz = *self.size.lock().unwrap();
             self.selector.autoscroll(&mut self.term, sz);
@@ -912,8 +913,9 @@ impl Emulator {
         }
     }
 
-    #[cfg(test)]
-    pub(in crate::terminal) fn scroll_top(&mut self) {
+    /// Test hook: show the top of the scrollback.
+    #[doc(hidden)]
+    pub fn scroll_top(&mut self) {
         self.term.scroll_viewport(ScrollViewport::Top);
     }
 }
