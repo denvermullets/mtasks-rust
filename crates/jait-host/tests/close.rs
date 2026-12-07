@@ -101,3 +101,41 @@ async fn closing_an_unknown_terminal_is_not_found() {
     assert!(stored(&host));
     host.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_an_open_terminal_ends_its_shell_after_the_last_bytes() {
+    use jait_proto::control::AttachResult;
+    use jait_proto::envelope::{Body, Frame};
+    let host = seeded();
+    let ctx = host.host().ctx();
+    ctx.live.set_program(Some(("/bin/sh".into(), vec!["-c".into(), "echo last-bytes; sleep 60".into()])));
+    let mut c = client(&host).await;
+    c.call(Call::Attach { terminal_id: "t".into() }).await.result_as::<AttachResult>().unwrap();
+    let pid = ctx.live.with_running("t", |r| r.engine.pid()).unwrap() as i32;
+    // Let the shell print before closing.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(matches!(c.call(close("t", true)).await.outcome, Outcome::Ok(_)));
+    assert!(!ctx.live.is_open("t"));
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "shell process is gone");
+    // The removal delta arrives after the last stream bytes: by the time it is
+    // read, those frames are already queued.
+    loop {
+        match c.next_event().await {
+            Event::RosterDelta { removed, .. } if !removed.is_empty() => {
+                assert_eq!(removed, ["t"]);
+                break;
+            }
+            Event::RosterDelta { .. } => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    let mut text = Vec::new();
+    while let Ok(b) = tokio::time::timeout(Duration::from_millis(50), c.next_binary()).await {
+        if let Ok(Frame { body: Body::Output(o), .. }) = Frame::decode(&b) {
+            text.extend(o);
+        }
+    }
+    assert!(String::from_utf8_lossy(&text).contains("last-bytes"), "attached client saw the final bytes");
+    assert!(!stored(&host));
+    host.shutdown().await;
+}
