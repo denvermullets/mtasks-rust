@@ -9018,6 +9018,11 @@ impl App {
                 self.host_import_step(&answers);
                 self.host_terminals_step(&answers);
                 self.host_attach_step(&answers);
+                // The Host decided these banners (JRST-806/831); post them.
+                for b in self.host.take_notifies() {
+                    self.terminals.host_notify(&b.terminal_id, b.title, b.body);
+                }
+                self.post_terminal_alerts();
                 // The watcher hears of a roster change or a new pid; a no-op
                 // when neither moved the list it was last sent.
                 let pids_changed = self.host_foreground_step(&answers);

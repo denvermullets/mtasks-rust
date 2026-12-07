@@ -9,7 +9,7 @@
 //!
 //! Handlers run inline on the connection task, in request order per connection.
 
-use jait_proto::control::{Call, ErrorCode, Request, Response};
+use jait_proto::control::{Call, ClientKind, ErrorCode, Request, Response};
 use jait_proto::envelope::Size;
 
 mod attach;
@@ -35,8 +35,28 @@ mod stop_all;
 use crate::host::Ctx;
 use crate::session::Session;
 
+/// Calls that exist only on the local socket (ADR 0011): a device-kind client
+/// is refused with `LocalOnly`. THE one list: later tickets (pairing management,
+/// Rails registration, restart-to-update) add their `Call` variant here.
+pub fn is_local_only(call: &Call) -> bool {
+    matches!(
+        call,
+        Call::SetTabs { .. }
+            | Call::ForegroundPid { .. }
+            | Call::Import { .. }
+            | Call::Retarget { .. }
+            | Call::Reorder { .. }
+            | Call::MoveToTab { .. }
+            | Call::StopAll
+            | Call::BeginPairing
+    )
+}
+
 /// Answer one request. Every request gets exactly one response with its id.
 pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
+    if session.client == ClientKind::Device && is_local_only(&req.call) {
+        return Response::err(req.id, ErrorCode::LocalOnly, "not allowed from a device");
+    }
     match req.call {
         Call::Attach { terminal_id } => attach::handle(ctx, session, req.id, terminal_id).await,
         Call::Resume { terminal_id, last_seq } => {

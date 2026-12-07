@@ -37,7 +37,7 @@ use tokio::sync::mpsc;
 pub use connection::stream;
 pub use spawn::stop_owned;
 #[allow(unused_imports)]
-pub use link::{Answer, HostState, Link, Pending};
+pub use link::{Answer, Banner, HostState, Link, Pending};
 #[allow(unused_imports)]
 pub use roster::{Applied, HostRoster};
 
