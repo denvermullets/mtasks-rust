@@ -1,5 +1,5 @@
 pub mod activity;
-pub mod banner;
+pub mod notifier;
 pub mod cursor;
 pub mod engine;
 pub mod notif_poll;
