@@ -18,15 +18,15 @@ path = "src/main.rs"
 [dependencies]
 jait-proto = { path = "../jait-proto" }
 jait-term = { path = "../jait-term" }
-# Same version/features as the app (the lockfile shares one build).
-rusqlite = { version = "0.32", features = ["bundled"] }
+# Workspace pins; tokio and uuid stay local (different feature sets).
+rusqlite = { workspace = true }
 dirs = "5"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal"] }
 serde_json = "1"
 tokio-tungstenite = "0.26"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
-libc = "0.2"
-serde = { version = "1", features = ["derive"] }
+libc = { workspace = true }
+serde = { workspace = true }
 sha2 = "0.10"
 subtle = "2"
 uuid = { version = "1", features = ["v4"] }
