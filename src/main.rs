@@ -8,6 +8,7 @@ mod config;
 mod csv_io;
 mod dashboard_eval;
 mod dashboard_session;
+mod desktop_banner;
 mod db;
 mod dep_connectors;
 mod dep_graph;
