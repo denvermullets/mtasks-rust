@@ -8,7 +8,6 @@ pub mod home_page;
 pub mod migrations;
 pub mod models;
 pub mod notifications;
-pub mod open_tabs;
 pub mod panel_states;
 pub mod queries;
 pub mod recurring_issues;

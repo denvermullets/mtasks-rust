@@ -52,11 +52,6 @@ mod layering {
             if path.extension().is_none_or(|e| e != "rs") {
                 continue;
             }
-            // open_tabs stores the desktop-only Tab set; it moves with the
-            // desktop tables, not with jait-data.
-            if path.ends_with("open_tabs.rs") {
-                continue;
-            }
             let text = std::fs::read_to_string(&path).unwrap();
             for (n, line) in text.lines().enumerate() {
                 let code = line.split("//").next().unwrap_or("");
@@ -68,11 +63,12 @@ mod layering {
     }
 
     #[test]
-    fn db_and_api_import_no_ui_modules() {
+    fn db_api_and_sync_import_no_ui_modules() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut hits = Vec::new();
         scan(&root.join("db"), &mut hits);
         scan(&root.join("api"), &mut hits);
+        scan(&root.join("sync"), &mut hits);
         assert!(hits.is_empty(), "UI imports in the data layer:\n{}", hits.join("\n"));
     }
 }

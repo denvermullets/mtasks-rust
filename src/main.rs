@@ -42,6 +42,7 @@ mod shortcuts;
 mod sidebar_layout;
 mod sync;
 mod tab_state;
+mod open_tabs_store;
 mod tab_id;
 mod tabs;
 mod terminal;

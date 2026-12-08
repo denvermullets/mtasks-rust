@@ -391,7 +391,7 @@ impl App {
             return true;
         }
         let conn = self.db();
-        if crate::db::open_tabs::save(&conn, &set, &pages).is_ok() {
+        if crate::open_tabs_store::save(&conn, &set, &pages).is_ok() {
             self.saved_tabs = Some((set, pages));
             // A Tab may be on another team's project: its label needs the name.
             self.reload_tab_projects(&conn);
@@ -466,7 +466,7 @@ impl App {
         }
         let conn = self.db();
         let fallback = self.fallback_tab_key();
-        let stored = crate::db::open_tabs::load(&conn, &fallback).ok().flatten();
+        let stored = crate::open_tabs_store::load(&conn, &fallback).ok().flatten();
         let relaunch = stored.is_some();
         let (stored_set, pages) = match stored {
             Some(s) => (Some(s.tabs), s.pages),
