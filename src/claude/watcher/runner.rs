@@ -33,7 +33,7 @@ pub enum Output {
 /// It records every session in the Session archive (the app's database).
 pub fn stream() -> impl Stream<Item = Output> {
     run_with(|| {
-        Watcher::new(WatcherConfig::production()).with_archive(std::sync::Arc::new(crate::db::connection::open))
+        Watcher::new(WatcherConfig::production()).with_archive(std::sync::Arc::new(crate::config::open_db))
     })
 }
 

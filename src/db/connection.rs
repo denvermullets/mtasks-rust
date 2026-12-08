@@ -1,40 +1,18 @@
 use rusqlite::{Connection, Result};
-use std::path::PathBuf;
+use std::path::Path;
 
 use super::migrations;
 
-/// The directory holding the database. Test builds never reach the real one:
-/// they use `MTASKS_TEST_DATA_DIR` when set (live checks), else a temp directory
-/// for this test process.
-#[cfg(test)]
-fn data_dir() -> PathBuf {
-    std::env::var_os("MTASKS_TEST_DATA_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join(format!("mtasks-test-{}", std::process::id())))
-}
-
-#[cfg(not(test))]
-fn data_dir() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(crate::config::APP_DIR)
-}
-
-pub fn db_path() -> PathBuf {
-    let data_dir = data_dir();
-    std::fs::create_dir_all(&data_dir).expect("Failed to create data directory");
-    data_dir.join("jait.db")
-}
-
-pub fn open() -> Result<Connection> {
+/// Open (creating and migrating) the database at `path`. The caller owns
+/// path resolution; the db layer never looks one up.
+pub fn open_at(path: &Path) -> Result<Connection> {
     // Parallel tests share one fresh database, so migrate one at a time.
     #[cfg(test)]
     static MIGRATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     #[cfg(test)]
     let _migrating = MIGRATING.lock().unwrap_or_else(|e| e.into_inner());
 
-    let path = db_path();
-    let conn = Connection::open(&path)?;
+    let conn = Connection::open(path)?;
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
     migrations::run(&conn)?;
     Ok(conn)
@@ -77,8 +55,13 @@ mod path_tests {
     use super::*;
 
     #[test]
-    fn test_builds_never_use_the_real_data_directory() {
-        let real = dirs::data_local_dir().unwrap().join(crate::config::APP_DIR);
-        assert!(!db_path().starts_with(real));
+    fn open_at_creates_and_migrates_a_database_at_the_given_path() {
+        let dir = std::env::temp_dir().join(format!("mtasks-open-at-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("custom.db");
+        let conn = open_at(&path).unwrap();
+        assert!(path.exists());
+        let n: i32 = conn.query_row("SELECT COUNT(*) FROM teams", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
     }
 }

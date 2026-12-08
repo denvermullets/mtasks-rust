@@ -1725,7 +1725,7 @@ impl App {
 
     /// The app's data folder (where the Usage script and Usage file live).
     fn app_data_dir() -> std::path::PathBuf {
-        connection::db_path().parent().map(|p| p.to_path_buf()).unwrap_or_default()
+        crate::config::db_path().parent().map(|p| p.to_path_buf()).unwrap_or_default()
     }
 
     /// Re-read whether the Usage script is installed, for the Settings page.
@@ -1737,7 +1737,7 @@ impl App {
     }
 
     fn db(&self) -> rusqlite::Connection {
-        connection::open().expect("Failed to open database")
+        crate::config::open_db().expect("Failed to open database")
     }
 
     /// Queue a toast for display. Error messages are de-duped so a repeatedly
@@ -4496,7 +4496,7 @@ impl App {
             crate::updater::install::InstallContext::SelfInstall { .. }
         ));
 
-        let conn = connection::open().expect("Failed to open database");
+        let conn = crate::config::open_db().expect("Failed to open database");
         // Skip the local "My Project" seed when the user has configured an API
         // token — the first sync will populate teams from Rails. Dev builds keep
         // the seed without a token so they stay usable offline; release builds
@@ -4658,13 +4658,13 @@ impl App {
             text_undo: Default::default(),
             terminals: {
                 let mut terminals = crate::terminal::TerminalState::new();
-                if let Ok(dirs) = connection::open().and_then(|c| crate::db::terminal_dirs::all(&c)) {
+                if let Ok(dirs) = crate::config::open_db().and_then(|c| crate::db::terminal_dirs::all(&c)) {
                     terminals.set_team_dirs(dirs);
                 }
-                if let Ok(dirs) = connection::open().and_then(|c| crate::db::terminal_dirs::all_projects(&c)) {
+                if let Ok(dirs) = crate::config::open_db().and_then(|c| crate::db::terminal_dirs::all_projects(&c)) {
                     terminals.set_project_dirs(dirs);
                 }
-                match connection::open().and_then(|c| {
+                match crate::config::open_db().and_then(|c| {
                     crate::db::terminal_records::purge_closed_tabs(&c)?;
                     crate::db::terminal_records::all(&c)
                 }) {
@@ -4704,7 +4704,7 @@ impl App {
             pending_new: None,
             pair_sheet: Default::default(),
             background_switching: false,
-            host_import_confirmed: connection::open()
+            host_import_confirmed: crate::config::open_db()
                 .and_then(|c| crate::db::host_import::is_confirmed(&c))
                 .unwrap_or(false),
             claude_live: Vec::new(),

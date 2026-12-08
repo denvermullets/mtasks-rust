@@ -117,7 +117,7 @@ fn db_err(e: impl std::fmt::Display) -> PollOutcome {
 
 /// Run one Notification poll against the real DB and Rails.
 pub async fn poll(client: &ApiClient) -> PollOutcome {
-    let req = match connection::open()
+    let req = match crate::config::open_db()
         .map_err(db_err)
         .and_then(|c| plan(&c).map_err(db_err))
     {
@@ -131,7 +131,7 @@ pub async fn poll(client: &ApiClient) -> PollOutcome {
         Err(e) => return PollOutcome::from_error(&e),
     };
     let now = chrono::Utc::now().format(TS_FORMAT).to_string();
-    match connection::open()
+    match crate::config::open_db()
         .map_err(db_err)
         .and_then(|c| apply_response(&c, resp, req.backfill, &now).map_err(db_err))
     {
