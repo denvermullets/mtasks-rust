@@ -2393,6 +2393,16 @@ impl TerminalState {
         self.expected.push((key, scope, slot));
     }
 
+    /// A record already in the strip (restored at launch) that the Host's
+    /// roster has: it is a Host Terminal, so it gets a list row and a need.
+    /// A record with a local shell is left alone.
+    pub fn host_claim(&mut self, key: &str) {
+        let Some(id) = self.roster.id_of_key(key) else { return };
+        if self.roster.get(id).is_some_and(|r| !r.shell) {
+            self.hosted.insert(key.to_string());
+        }
+    }
+
     /// JRST-826: put a Host Terminal in the strip. Its team and project come
     /// from the Tab's other Terminals (or the ask that made it).
     pub fn host_adopt(&mut self, key: &str, name: &str, tab: TabId) {
@@ -3953,6 +3963,19 @@ mod tests {
         t.set_host_facts(host_rows(still));
         t.refresh_list(&tabs, Some(Scope::tab_n(1)), now + std::time::Duration::from_millis(1));
         Some(id)
+    }
+
+    #[test]
+    fn a_terminal_restored_at_launch_that_the_host_has_gets_a_row() {
+        let mut t = TerminalState::new();
+        t.restore_records(vec![record("k1", "a"), record("k2", "a")]);
+        t.host_adopt("h1", "h1", Scope::tab_n(1));
+        t.host_claim("k1");
+        t.host_claim("k2");
+        t.set_host_facts(busy_facts(&[("k1", false), ("k2", false), ("h1", false)]));
+        let tabs = [(Scope::tab_n(1), "t".to_string())];
+        t.refresh_list(&tabs, Some(Scope::tab_n(1)), std::time::Instant::now());
+        assert_eq!(t.list().rows.len(), 3, "restored Terminals the Host has are listed");
     }
 
     #[test]

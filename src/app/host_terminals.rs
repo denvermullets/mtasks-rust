@@ -203,12 +203,18 @@ impl App {
             .iter()
             .filter_map(|e| Some((e.terminal_id.clone(), e.name.clone(), e.tab_id.clone()?)))
             .collect();
+        // Records restored at launch are never adopted (the strip already has
+        // them), so claim every one the Host has, or the list skips it.
+        let claim: Vec<String> = roster.entries().iter().map(|e| e.terminal_id.clone()).collect();
         let (remove, rename, retab, order) = (plan.remove, plan.rename, plan.retab, plan.order);
         self.host_seen.extend(roster.entries().iter().map(|e| e.terminal_id.clone()));
         for (key, name, tab) in adopt {
             if let Some(tab) = crate::tabs::TabId::parse(&tab) {
                 self.terminals.host_adopt(&key, &name, tab);
             }
+        }
+        for key in &claim {
+            self.terminals.host_claim(key);
         }
         for key in remove {
             self.terminals.host_closed(&key);
