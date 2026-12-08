@@ -696,7 +696,7 @@ fn burndown<'a>(project: &'a Project, issues: &'a [Issue]) -> Element<'a, Messag
         project.progress_percentage,
         project.velocity_score,
     );
-    let data = progress_chart::compute(project, issues, progress_chart::today());
+    let data = jait_core::progress_chart::compute(project, issues, jait_core::progress_chart::today());
     let behind = data.behind;
     let body: Element<'a, Message> = if data.snapshots.is_empty() {
         text("No data yet").size(type_scale::XS).color(t::text_muted()).into()

@@ -564,7 +564,7 @@ fn project_row<'a>(
     issues: &'a [Issue],
     cols: Columns,
 ) -> Element<'a, Message> {
-    let behind = progress_chart::behind_schedule(project, issues, progress_chart::today());
+    let behind = jait_core::progress_chart::behind_schedule(project, issues, jait_core::progress_chart::today());
     let (health_color, health_label) = project_health(project, behind);
     let priority = project.priority_enum();
 
@@ -609,7 +609,7 @@ fn project_row<'a>(
         container(lead_avatar(project.lead_id.as_deref(), members)).width(Length::Fixed(COL_LEAD));
 
     let trend_cell = cols.trend.then(|| {
-        let trend_data = progress_chart::compute(project, issues, progress_chart::today());
+        let trend_data = jait_core::progress_chart::compute(project, issues, jait_core::progress_chart::today());
         container(if trend_data.snapshots.is_empty() {
             text("\u{2014}")
                 .size(type_scale::XS)

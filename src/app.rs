@@ -302,7 +302,7 @@ pub enum Message {
     /// The pointer entered (`Some`) or left (`None`) a row that anchors a hover
     /// card, with the row's window rectangle (`views::row_hover`). The id is
     /// the row widget's owner id.
-    RowHover(u64, Option<(crate::body_hover::Anchor, iced::Rectangle)>),
+    RowHover(u64, Option<(crate::card_content::Anchor, iced::Rectangle)>),
     /// A hover-card timer elapsed (see `hover_card::Effect`).
     HoverTimer(u64),
     /// The pointer entered or left the hover card itself.
@@ -1455,7 +1455,7 @@ pub struct App {
     body_hover: crate::body_hover::BodyHover,
     /// The open hover card's content, read from the local database when the
     /// card opened (never on the view path). `None` content = no card.
-    hover_content: Option<(crate::body_hover::Anchor, Option<crate::body_hover::CardContent>)>,
+    hover_content: Option<(crate::card_content::Anchor, Option<crate::card_content::CardContent>)>,
     /// Monotonic id source for toasts (so dismiss/retry target the right one).
     next_toast_id: u64,
     /// Set when sync hit a 401; pauses the sync timer until the user saves a
@@ -7688,7 +7688,7 @@ impl App {
             }
             Message::BodyHover(owner, hover) => {
                 let span = hover.map(|h| {
-                    let anchor = h.link.as_ref().and_then(crate::body_hover::Anchor::from_link);
+                    let anchor = h.link.as_ref().and_then(crate::card_content::Anchor::from_link);
                     // The widget saw no pointer move yet (fresh after a rebuild):
                     // fall back to the content-space rectangle.
                     let rect = h.window_bounds.unwrap_or(h.bounds);
@@ -10360,26 +10360,26 @@ impl App {
         }
         let anchor = anchor.clone();
         let content = match &anchor {
-            crate::body_hover::Anchor::Issue(id) => {
+            crate::card_content::Anchor::Issue(id) => {
                 let conn = self.db();
                 crate::db::queries::card_records(&conn, id)
                     .ok()
-                    .and_then(|r| crate::body_hover::content_for(&anchor, &r.records()))
+                    .and_then(|r| crate::card_content::content_for(&anchor, &r.records()))
             }
-            crate::body_hover::Anchor::Project(id) => {
+            crate::card_content::Anchor::Project(id) => {
                 let conn = self.db();
                 crate::db::queries::project_card_records(&conn, id)
                     .ok()
-                    .and_then(|r| crate::body_hover::content_for(&anchor, &r.records()))
+                    .and_then(|r| crate::card_content::content_for(&anchor, &r.records()))
             }
             // A mention resolves on the body's team, whichever team is
             // selected: that team's members and issues, read once as the
             // card opens.
-            crate::body_hover::Anchor::Mention(_) => self.detail_team_id().and_then(|team_id| {
+            crate::card_content::Anchor::Mention(_) => self.detail_team_id().and_then(|team_id| {
                 let conn = self.db();
                 crate::db::queries::mention_records(&conn, team_id)
                     .ok()
-                    .and_then(|r| crate::body_hover::content_for(&anchor, &r.records()))
+                    .and_then(|r| crate::card_content::content_for(&anchor, &r.records()))
             }),
         };
         self.hover_content = Some((anchor, content));

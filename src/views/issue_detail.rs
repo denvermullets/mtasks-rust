@@ -473,7 +473,7 @@ fn properties<'a>(
         match &issue.project_id {
             Some(id) => crate::views::row_hover::row_hover(
                 select,
-                crate::body_hover::Anchor::Project(id.clone()),
+                crate::card_content::Anchor::Project(id.clone()),
                 Message::RowHover,
             )
             .dismiss_on_press()
@@ -1354,7 +1354,7 @@ fn issue_row_anchor<'a>(
 ) -> Element<'a, Message> {
     crate::views::row_hover::row_hover(
         row,
-        crate::body_hover::Anchor::Issue(issue_id.to_string()),
+        crate::card_content::Anchor::Issue(issue_id.to_string()),
         Message::RowHover,
     )
     .into()

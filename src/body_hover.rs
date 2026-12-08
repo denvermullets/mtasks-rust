@@ -19,9 +19,9 @@ use iced::Rectangle;
 
 use crate::hover_card::{Effect, Event, HoverCard};
 
-// The card content moved to `card_content` (UI-free); re-exported so the
-// view layer keeps one import path.
-pub use crate::card_content::*;
+// The card content lives in `card_content` (UI-free); this module only keeps the
+// hover state.
+use crate::card_content::*;
 
 /// Card state plus the bookkeeping that body widgets need.
 #[derive(Debug, Default)]

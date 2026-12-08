@@ -2,7 +2,7 @@
 //! stack, hung just under the span it describes.
 //!
 //! Add a field: draw it in `issue_card` (the data comes from
-//! `body_hover::content_for`). Placement is `card_placement::place`, called from
+//! `card_content::content_for`). Placement is `card_placement::place`, called from
 //! `overlay`; keep `estimated_height` in step with the card's rows.
 
 use iced::widget::{column, container, row};
@@ -10,7 +10,7 @@ use crate::views::text;
 use iced::{alignment, Border, Element, Length, Padding, Rectangle, Size, Theme};
 
 use crate::app::Message;
-use crate::body_hover::{CardContent, IssueCard, MemberCard, ProjectCard};
+use crate::card_content::{CardContent, IssueCard, MemberCard, ProjectCard};
 use crate::card_placement::{self, Vertical};
 use crate::theme as t;
 
@@ -328,7 +328,7 @@ fn initials_badge<'a>(name: &str) -> Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::body_hover::LaneInfo;
+    use crate::card_content::LaneInfo;
     use jait_core::models::Priority;
     use crate::lane_icon::LaneIcon;
 

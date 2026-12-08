@@ -13,7 +13,7 @@ use crate::app::Message;
 use crate::theme as t;
 
 // The series math is pure and lives in jait-core; this module draws it.
-pub use jait_core::progress_chart::*;
+use jait_core::progress_chart::*;
 
 /// Add a smooth (monotone cubic) curve through `pts` to the path builder.
 fn smooth_to(b: &mut canvas::path::Builder, pts: &[(f32, f32)]) {
