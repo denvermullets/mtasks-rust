@@ -55,7 +55,10 @@ mod layering {
             let text = std::fs::read_to_string(&path).unwrap();
             for (n, line) in text.lines().enumerate() {
                 let code = line.split("//").next().unwrap_or("");
-                if code.contains("crate::tabs") || code.contains("crate::body_hover") || code.contains("iced::") {
+                if code.contains("crate::tabs")
+                    || code.contains("crate::body_hover")
+                    || code.contains("iced::")
+                {
                     hits.push(format!("{}:{}: {}", path.display(), n + 1, line.trim()));
                 }
             }
@@ -69,6 +72,10 @@ mod layering {
         scan(&root.join("db"), &mut hits);
         scan(&root.join("api"), &mut hits);
         scan(&root.join("sync"), &mut hits);
-        assert!(hits.is_empty(), "UI imports in the data layer:\n{}", hits.join("\n"));
+        assert!(
+            hits.is_empty(),
+            "UI imports in the data layer:\n{}",
+            hits.join("\n")
+        );
     }
 }

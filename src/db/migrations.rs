@@ -223,18 +223,30 @@ mod tests {
     #[test]
     fn each_list_keeps_to_its_range_apart_from_its_own_historical_versions() {
         assert_eq!(
-            range_violations(shared::SHARED, &shared_historical(), HISTORICAL_MAX + 1..SHARED_MAX + 1),
+            range_violations(
+                shared::SHARED,
+                &shared_historical(),
+                HISTORICAL_MAX + 1..SHARED_MAX + 1
+            ),
             Vec::<u32>::new()
         );
         assert_eq!(
-            range_violations(desktop::DESKTOP, &desktop_historical(), DESKTOP_MIN..ANDROID_MIN),
+            range_violations(
+                desktop::DESKTOP,
+                &desktop_historical(),
+                DESKTOP_MIN..ANDROID_MIN
+            ),
             Vec::<u32>::new()
         );
     }
 
     #[test]
     fn a_shared_migration_numbered_40_is_out_of_range() {
-        let m = [Migration { version: 40, name: "x", up: "" }];
+        let m = [Migration {
+            version: 40,
+            name: "x",
+            up: "",
+        }];
         assert_eq!(
             range_violations(&m, &shared_historical(), HISTORICAL_MAX + 1..SHARED_MAX + 1),
             vec![40]
@@ -243,7 +255,11 @@ mod tests {
 
     #[test]
     fn a_desktop_migration_numbered_43_is_out_of_range() {
-        let m = [Migration { version: 43, name: "x", up: "" }];
+        let m = [Migration {
+            version: 43,
+            name: "x",
+            up: "",
+        }];
         assert_eq!(
             range_violations(&m, &desktop_historical(), DESKTOP_MIN..ANDROID_MIN),
             vec![43]

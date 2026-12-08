@@ -26,7 +26,10 @@ fn channel() -> &'static ClickChannel {
     static CHANNEL: OnceLock<ClickChannel> = OnceLock::new();
     CHANNEL.get_or_init(|| {
         let (tx, rx) = mpsc::unbounded();
-        ClickChannel { tx, rx: Mutex::new(Some(rx)) }
+        ClickChannel {
+            tx,
+            rx: Mutex::new(Some(rx)),
+        }
     })
 }
 
@@ -54,7 +57,9 @@ pub fn is_bundled_path(exe: &Path) -> bool {
 }
 
 fn is_bundled() -> bool {
-    std::env::current_exe().map(|p| is_bundled_path(&p)).unwrap_or(false)
+    std::env::current_exe()
+        .map(|p| is_bundled_path(&p))
+        .unwrap_or(false)
 }
 
 /// The desktop's notifier: native macOS banners.
@@ -96,7 +101,9 @@ mod tests {
 
     #[test]
     fn detects_bundled_executable() {
-        assert!(is_bundled_path(Path::new("/Applications/JAIT.app/Contents/MacOS/JAIT")));
+        assert!(is_bundled_path(Path::new(
+            "/Applications/JAIT.app/Contents/MacOS/JAIT"
+        )));
         assert!(!is_bundled_path(Path::new("/repo/target/debug/JAIT")));
     }
 }
