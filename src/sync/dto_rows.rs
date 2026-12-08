@@ -279,10 +279,10 @@ mod tests {
     use super::*;
     use crate::api::dto::tests::ISSUE_FIXTURE;
     use crate::api::dto::{
-        require_remote, IssueRef, LabelRef, ParentIssueRef, ProjectRef, RecordRef, TeamDto,
+        require_remote, AttachmentDto, IssueRef, LabelRef, ParentIssueRef, ProjectRef, RecordRef, TeamDto,
         TeamKeyRef,
     };
-    use crate::db::models::Team;
+    use crate::db::models::{ProjectStatus, RoadmapCommitment, Team};
     use crate::db::migrations;
     use rusqlite::Connection;
 
