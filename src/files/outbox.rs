@@ -15,11 +15,6 @@ pub struct OutboxEntry {
     pub checksum: String,
 }
 
-/// Default root: `<data_local_dir>/<APP_DIR>/files/outbox`.
-pub fn default_root() -> PathBuf {
-    super::outbox_dir(&super::default_root())
-}
-
 /// Active Storage checksum: base64 of the raw MD5 digest.
 pub fn checksum_base64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(Md5::digest(bytes))

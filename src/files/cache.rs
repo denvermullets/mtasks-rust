@@ -34,11 +34,6 @@ impl FileCache {
         Self { root: root.into(), cap: CACHE_CAP_BYTES }
     }
 
-    /// Cache under the real `data_local_dir()` files root.
-    pub fn at_default_root() -> Self {
-        Self::new(super::default_root())
-    }
-
     #[cfg(test)]
     pub fn with_cap(mut self, cap: u64) -> Self {
         self.cap = cap;

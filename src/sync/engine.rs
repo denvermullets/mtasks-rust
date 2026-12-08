@@ -11,6 +11,7 @@
 //! happens in short synchronous helpers that open and drop their own
 //! connections; async dispatchers only hold owned data across awaits.
 
+use std::path::Path;
 use rusqlite::Connection;
 
 use crate::api::{ApiClient, ApiError, MeDto, users};
@@ -177,12 +178,12 @@ impl SyncEngine {
     /// half (entries stay pending, [`PushPause::ReadOnly`]); the pull still
     /// runs. A 401 on the push half pauses the whole cycle (the pull is
     /// skipped).
-    pub async fn full_cycle(client: &ApiClient) -> FullSyncReport {
+    pub async fn full_cycle(client: &ApiClient, files_root: &Path) -> FullSyncReport {
         let ctx = CycleCtx::fetch(client).await;
         run_cycle(
             ctx.can_write(),
             Self::drain_if_writable(client, &ctx),
-            || Self::pull(client, &ctx),
+            || Self::pull(client, &ctx, files_root),
         )
         .await
     }
