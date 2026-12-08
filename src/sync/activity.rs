@@ -277,7 +277,7 @@ pub fn commit(
 
 /// Fetch one issue's Activity into the local cache (production entry point).
 pub async fn fetch(client: &ApiClient, issue_id: &str) -> FetchOutcome {
-    fetch_with(client, issue_id, MAX_LIMIT, connection::open).await
+    fetch_with(client, issue_id, MAX_LIMIT, crate::config::open_db).await
 }
 
 /// [`fetch`] with an explicit page size (tests force paging with a small one)

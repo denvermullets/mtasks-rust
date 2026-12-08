@@ -944,3 +944,40 @@ mod tests {
         assert_eq!(old.display_for(&BoardScope::MyIssues), &old.display);
     }
 }
+
+/// The directory holding the database. Test builds never reach the real one:
+/// they use `MTASKS_TEST_DATA_DIR` when set (live checks), else a temp directory
+/// for this test process.
+#[cfg(test)]
+fn data_dir() -> std::path::PathBuf {
+    std::env::var_os("MTASKS_TEST_DATA_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("mtasks-test-{}", std::process::id())))
+}
+
+#[cfg(not(test))]
+fn data_dir() -> std::path::PathBuf {
+    dirs::data_local_dir().unwrap_or_else(|| std::path::PathBuf::from(".")).join(APP_DIR)
+}
+
+/// The desktop's database file. This is the one place the path is resolved;
+/// the db layer is handed it (`db::connection::open_at`).
+pub fn db_path() -> std::path::PathBuf {
+    let dir = data_dir();
+    std::fs::create_dir_all(&dir).expect("Failed to create data directory");
+    dir.join("jait.db")
+}
+
+/// Open the desktop database at its resolved path.
+pub fn open_db() -> rusqlite::Result<rusqlite::Connection> {
+    crate::db::connection::open_at(&db_path())
+}
+
+#[cfg(test)]
+mod db_path_tests {
+    #[test]
+    fn test_builds_never_use_the_real_data_directory() {
+        let real = dirs::data_local_dir().unwrap().join(super::APP_DIR);
+        assert!(!super::db_path().starts_with(real));
+    }
+}

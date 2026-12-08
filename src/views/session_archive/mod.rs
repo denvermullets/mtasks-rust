@@ -223,7 +223,7 @@ impl SessionArchiveState {
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
-                    let conn = crate::db::connection::open().map_err(|e| e.to_string())?;
+                    let conn = crate::config::open_db().map_err(|e| e.to_string())?;
                     load_overview(&conn, &query, with_daily).map(Box::new).map_err(|e| e.to_string())
                 })
                 .await
@@ -245,7 +245,7 @@ impl SessionArchiveState {
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
-                    let conn = crate::db::connection::open().map_err(|e| e.to_string())?;
+                    let conn = crate::config::open_db().map_err(|e| e.to_string())?;
                     q::session_detail(&conn, &session_id).map(|d| d.map(Box::new)).map_err(|e| e.to_string())
                 })
                 .await
@@ -391,7 +391,7 @@ impl SessionArchiveState {
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
-                            let conn = crate::db::connection::open().map_err(|e| e.to_string())?;
+                            let conn = crate::config::open_db().map_err(|e| e.to_string())?;
                             q::session_list(&conn, &query).map_err(|e| e.to_string())
                         })
                         .await

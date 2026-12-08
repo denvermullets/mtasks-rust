@@ -207,7 +207,7 @@ impl App {
         Task::batch(checks.chain(wanted.into_iter().map(|id| {
             Task::perform(
                 async move {
-                    let row = crate::db::connection::open()
+                    let row = crate::config::open_db()
                         .and_then(|c| crate::db::claude_archive::get_session(&c, &id))
                         .ok()
                         .flatten();

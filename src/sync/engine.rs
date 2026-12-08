@@ -303,7 +303,7 @@ pub(super) fn phase_scope(phase: &str, team_remote_id: Option<i64>) -> String {
 // ── Synchronous DB helpers (each opens its own short-lived connection) ────
 
 pub(super) fn open() -> Result<Connection, String> {
-    connection::open().map_err(|e| format!("db open: {e}"))
+    crate::config::open_db().map_err(|e| format!("db open: {e}"))
 }
 
 #[cfg(test)]
