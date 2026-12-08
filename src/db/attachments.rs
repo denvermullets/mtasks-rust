@@ -646,7 +646,7 @@ pub fn settle_inline_images(
         .ok()
         .flatten();
     if let Some(text) = current {
-        let rewritten = crate::mentions::rewrite_placeholders(&text, resolved).body;
+        let rewritten = jait_core::mentions::rewrite_placeholders(&text, resolved).body;
         if rewritten != text {
             conn.execute(
                 &format!("UPDATE {table} SET {column} = ?1 WHERE id = ?2"),
@@ -686,7 +686,7 @@ pub fn strip_inline_placeholder(
         .ok()
         .flatten();
     let Some(text) = current else { return Ok(None) };
-    let stripped = crate::mentions::strip_placeholder(&text, uuid);
+    let stripped = jait_core::mentions::strip_placeholder(&text, uuid);
     if stripped == text {
         return Ok(None);
     }

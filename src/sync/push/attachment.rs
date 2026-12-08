@@ -20,7 +20,7 @@ pub(super) type InlineImages = std::collections::HashMap<String, (String, String
 /// (an upload still running, or a FAILED one, which stays blocking until the
 /// user retries or removes it). Reused by comment/project body writers.
 fn rewrite_body_or_wait(body: &str, resolved: &InlineImages) -> Result<String, Outcome> {
-    let rw = crate::mentions::rewrite_placeholders(body, resolved);
+    let rw = jait_core::mentions::rewrite_placeholders(body, resolved);
     if rw.unresolved.is_empty() {
         Ok(rw.body)
     } else {
@@ -41,7 +41,7 @@ pub(super) fn prepare_body(
     body: Option<String>,
 ) -> Result<(Option<String>, InlineImages), Outcome> {
     let Some(text) = body else { return Ok((None, InlineImages::new())) };
-    if !text.contains(crate::mentions::PENDING_SCHEME) {
+    if !text.contains(jait_core::mentions::PENDING_SCHEME) {
         return Ok((Some(text), InlineImages::new()));
     }
     let resolved = attachments::inline_resolutions(conn, kind, owner_id)

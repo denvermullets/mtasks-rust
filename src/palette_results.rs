@@ -7,7 +7,7 @@
 use crate::app::View;
 use jait_core::models::Team;
 use crate::db::queries::{SearchableIssue, SearchableProject};
-use crate::issue_match::IssueQuery;
+use jait_core::issue_match::IssueQuery;
 use crate::terminal_list::{Dot, ProgramKind};
 
 /// Where choosing a row goes; also says what kind of row it is.

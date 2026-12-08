@@ -456,7 +456,7 @@ fn row_from(conn: &Connection, r: &RecurringIssue) -> Result<RecurringIssueRow> 
         id: r.id.clone(),
         title: r.title.clone(),
         active: r.active,
-        schedule: crate::schedule_summary::schedule_summary(
+        schedule: jait_core::schedule_summary::schedule_summary(
             &r.frequency,
             r.interval,
             r.weekday,

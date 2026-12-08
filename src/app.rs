@@ -129,13 +129,13 @@ pub enum Message {
     /// Move a dashboard group (local id) up or down.
     MoveDashboardGroup(String, crate::db::dashboards::MoveDirection),
     /// Pick a dashboard filter tab (Today / Week / Hot / Open).
-    SetDashboardFilter(crate::dashboard_eval::Filter),
-    SetDashboardSort(crate::dashboard_eval::Sort),
+    SetDashboardFilter(jait_core::dashboard_eval::Filter),
+    SetDashboardSort(jait_core::dashboard_eval::Sort),
     /// Local team id, or None for all teams.
     SetDashboardTeam(Option<String>),
     SetDashboardStatus(Option<String>),
     /// Dashboard header: pick an assignee (or Unassigned); None clears it.
-    SetDashboardAssignee(Option<crate::dashboard_eval::AssigneeFilter>),
+    SetDashboardAssignee(Option<jait_core::dashboard_eval::AssigneeFilter>),
     SetDashboardLabel(Option<String>),
 
     // Team menu (sidebar kebab)
@@ -294,11 +294,11 @@ pub enum Message {
     /// `NavigateToView(View::IssueDetail(_))` which only swaps the view.
     OpenIssueDetail(String),
     /// Click on a link in rendered body text, carrying its typed target.
-    OpenBodyLink(crate::mentions::LinkTarget),
+    OpenBodyLink(jait_core::mentions::LinkTarget),
     /// The hovered body span changed (`None` = pointer left). JRST-299 consumes it.
     /// A body paragraph's hovered span changed. The id is the reporting
     /// widget's owner id (see `hover_rich::HoverRich::on_hover`).
-    BodyHover(u64, Option<crate::views::hover_rich::Hover<crate::mentions::LinkTarget>>),
+    BodyHover(u64, Option<crate::views::hover_rich::Hover<jait_core::mentions::LinkTarget>>),
     /// The pointer entered (`Some`) or left (`None`) a row that anchors a hover
     /// card, with the row's window rectangle (`views::row_hover`). The id is
     /// the row widget's owner id.
@@ -540,8 +540,8 @@ pub enum Message {
     GroupNameChanged(String),
     GroupDescriptionChanged(String),
     GroupColorPicked(String),
-    GroupToggleSource(crate::db::dashboards::SourceType, i64),
-    GroupSetIncludeAll(crate::db::dashboards::SourceType, i64, bool),
+    GroupToggleSource(jait_core::dashboard::SourceType, i64),
+    GroupSetIncludeAll(jait_core::dashboard::SourceType, i64, bool),
     GroupSubmit,
     /// Inert click target (swallows clicks inside a popover).
     Noop,
@@ -849,7 +849,7 @@ struct CommentDrafts<'a> {
     comment: &'a mut crate::undo_editor::UndoableContent,
     reply_to: &'a mut Option<String>,
     reply: &'a mut crate::undo_editor::UndoableContent,
-    suggest: &'a mut Option<crate::mentions::SuggestState>,
+    suggest: &'a mut Option<jait_core::mentions::SuggestState>,
     files: &'a mut crate::views::issue_detail::ComposerFiles,
 }
 
@@ -1220,9 +1220,9 @@ pub struct App {
     /// State of the dashboard "Add group" modal.
     group_form: GroupForm,
     /// The open dashboard's groups with their sources (reloaded with the mirror).
-    dashboard_groups: Vec<crate::dashboard_eval::GroupConfig>,
+    dashboard_groups: Vec<jait_core::dashboard_eval::GroupConfig>,
     /// Header state of the open dashboard. Per-dashboard memory is a later ticket.
-    dashboard_header: crate::dashboard_eval::Header,
+    dashboard_header: jait_core::dashboard_eval::Header,
     /// Collapsed group ids per dashboard, for the session.
     collapsed_dashboard_groups: crate::views::dashboard::CollapsedGroups,
     /// Header state and focus parked per dashboard (session only).
@@ -1360,7 +1360,7 @@ pub struct App {
     detail_comment_attachments:
         std::collections::HashMap<String, Vec<crate::db::attachments::Attachment>>,
     /// Issues whose description/comments mention the open detail issue ("Referenced In").
-    detail_references: Vec<crate::mentions::Reference>,
+    detail_references: Vec<jait_core::mentions::Reference>,
     /// Title of the recurring issue that spawned the open issue detail, if any.
     detail_origin: Option<String>,
     /// Search + direction state for the open issue-dependency picker modal.
@@ -2013,7 +2013,7 @@ impl App {
             View::Dashboard(id) => dashboards::groups_for(conn, id)
                 .unwrap_or_default()
                 .into_iter()
-                .map(|group| crate::dashboard_eval::GroupConfig {
+                .map(|group| jait_core::dashboard_eval::GroupConfig {
                     sources: dashboards::sources_for(conn, &group.id).unwrap_or_default(),
                     group,
                 })
@@ -2023,10 +2023,10 @@ impl App {
     }
 
     /// The open dashboard evaluated over the loaded cross-team data.
-    fn dashboard_evaluation(&self) -> crate::dashboard_eval::Evaluation<'_> {
-        crate::dashboard_eval::evaluate(&crate::dashboard_eval::Input {
+    fn dashboard_evaluation(&self) -> jait_core::dashboard_eval::Evaluation<'_> {
+        jait_core::dashboard_eval::evaluate(&jait_core::dashboard_eval::Input {
             groups: &self.dashboard_groups,
-            mirror: crate::dashboard_eval::Mirror {
+            mirror: jait_core::dashboard_eval::Mirror {
                 teams: &self.teams,
                 projects: &self.projects,
                 labels: &self.labels,
@@ -2037,7 +2037,7 @@ impl App {
             },
             current_user_remote_id: self.config.current_user_remote_id,
             today: chrono::Local::now().date_naive(),
-            header: crate::dashboard_eval::Header {
+            header: jait_core::dashboard_eval::Header {
                 search: self.active_search().to_string(),
                 ..self.dashboard_header.clone()
             },
@@ -2136,7 +2136,7 @@ impl App {
             return;
         };
         let session = crate::dashboard_session::Session {
-            header: crate::dashboard_eval::Header {
+            header: jait_core::dashboard_eval::Header {
                 search: self.active_search().to_string(),
                 ..self.dashboard_header.clone()
             },
@@ -2347,7 +2347,7 @@ impl App {
         &self,
         conn: &rusqlite::Connection,
         issue_id: &str,
-    ) -> Vec<crate::mentions::Reference> {
+    ) -> Vec<jait_core::mentions::Reference> {
         let Ok(Some(target)) = queries::get_issue(conn, issue_id) else {
             return Vec::new();
         };
@@ -2355,12 +2355,12 @@ impl App {
             return Vec::new();
         };
         let comments = queries::comments_for_team(conn, &target.team_id).unwrap_or_default();
-        crate::mentions::referenced_in(&target, &team.identifier, &self.issues, &comments)
+        jait_core::mentions::referenced_in(&target, &team.identifier, &self.issues, &comments)
     }
 
     /// Recompute the `@`/`#` suggestion list for `target` from its cursor.
-    fn refresh_suggestions(&mut self, target: crate::mentions::EditorTarget) {
-        use crate::mentions::{self as m, EditorTarget};
+    fn refresh_suggestions(&mut self, target: jait_core::mentions::EditorTarget) {
+        use jait_core::mentions::{self as m, EditorTarget};
         self.composer_focused = matches!(target, EditorTarget::Comment);
         // On project detail only the comment composers exist; the id excluded
         // from `#` suggestions is the project's, which matches no issue.
@@ -2398,7 +2398,7 @@ impl App {
 
     /// Same for the issue form's description (new/edit modal).
     fn refresh_form_suggestions(&mut self) {
-        use crate::mentions::{self as m, EditorTarget};
+        use jait_core::mentions::{self as m, EditorTarget};
         let Some(form) = &self.issue_form else { return };
         let (line, col) = form.description.cursor_position();
         let team = self.selected_team();
@@ -2423,7 +2423,7 @@ impl App {
     /// highlighted one).
     fn insert_suggestion(
         content: &mut crate::undo_editor::UndoableContent,
-        s: &crate::mentions::SuggestState,
+        s: &jait_core::mentions::SuggestState,
         idx: Option<usize>,
     ) {
         use iced::widget::text_editor::{Action, Edit};
@@ -2437,7 +2437,7 @@ impl App {
 
     /// The open suggestion list: the form's while its modal is up, else the
     /// detail view's.
-    fn open_suggest_mut(&mut self) -> Option<&mut Option<crate::mentions::SuggestState>> {
+    fn open_suggest_mut(&mut self) -> Option<&mut Option<jait_core::mentions::SuggestState>> {
         if self.modal == Modal::IssueForm {
             return self.issue_form.as_mut().map(|f| &mut f.suggest);
         }
@@ -2512,7 +2512,7 @@ impl App {
     }
 
     fn pick_suggestion(&mut self, idx: Option<usize>) {
-        use crate::mentions::EditorTarget;
+        use jait_core::mentions::EditorTarget;
         if self.modal == Modal::IssueForm {
             if let Some(form) = &mut self.issue_form {
                 if let Some(s) = form.suggest.take() {
@@ -2920,7 +2920,7 @@ impl App {
         let ids = display::my_member_ids(&self.members, self.config.current_user_remote_id);
         let visible: usize = self.board_columns().iter().map(|c| c.issues.len()).sum();
         let narrowed = self.board_filters().count() > self.board_filters().assignees.len()
-            || !crate::search_match::needle(self.active_search()).is_empty();
+            || !jait_core::search_match::needle(self.active_search()).is_empty();
         display::my_issues_empty_message(!ids.is_empty(), visible, narrowed)
     }
 
@@ -2991,7 +2991,7 @@ impl App {
                 .collect();
         }
         let data = self.board_data();
-        let needle = crate::search_match::needle(self.active_search());
+        let needle = jait_core::search_match::needle(self.active_search());
         if self.view == View::MyIssues {
             let ids = display::my_member_ids(&self.members, self.config.current_user_remote_id);
             let filters = display::my_issues_filters(self.board_filters(), &ids, &self.lanes);
@@ -3069,7 +3069,7 @@ impl App {
                 // Rails' "Show: Active" drops completed and canceled issues.
                 .filter(|i| {
                     self.project_issue_filter == display::ProjectIssueFilter::All
-                        || crate::dep_graph::is_active(i, lanes)
+                        || jait_core::dep_graph::is_active(i, lanes)
                 }),
             &data,
             &display_opts,
@@ -3404,7 +3404,7 @@ impl App {
             _ => 0,
         };
         self.board_filters().count() - ignored
-            + usize::from(!crate::search_match::needle(self.active_search()).is_empty())
+            + usize::from(!jait_core::search_match::needle(self.active_search()).is_empty())
     }
 
     /// The header's view actions on an open view on the Board: Update view, Save
@@ -7385,7 +7385,7 @@ impl App {
                 if let Some(d) = &mut self.issue_detail {
                     d.description.apply(action);
                 }
-                self.refresh_suggestions(crate::mentions::EditorTarget::Description);
+                self.refresh_suggestions(jait_core::mentions::EditorTarget::Description);
             }
 
             Message::StopEditingIssueDescription => {
@@ -7423,7 +7423,7 @@ impl App {
                 if let Some(d) = self.comment_drafts_mut() {
                     d.comment.apply(action);
                 }
-                self.refresh_suggestions(crate::mentions::EditorTarget::Comment);
+                self.refresh_suggestions(jait_core::mentions::EditorTarget::Comment);
             }
             Message::PickSuggestion(idx) => self.pick_suggestion(Some(idx)),
             Message::AcceptSuggestion => self.pick_suggestion(None),
@@ -7486,7 +7486,7 @@ impl App {
                 if let Some(d) = self.comment_drafts_mut() {
                     d.reply.apply(action);
                 }
-                self.refresh_suggestions(crate::mentions::EditorTarget::Reply);
+                self.refresh_suggestions(jait_core::mentions::EditorTarget::Reply);
             }
             Message::SubmitReply => {
                 let (body, parent) = match self.comment_drafts_mut() {
@@ -7719,10 +7719,10 @@ impl App {
                 // A click ends the hover: close the card, cancel a pending one.
                 self.body_hover.event(crate::hover_card::Event::Clicked);
                 match target {
-                    crate::mentions::LinkTarget::Issue(id) => {
+                    jait_core::mentions::LinkTarget::Issue(id) => {
                         return self.update(Message::OpenIssueDetail(id));
                     }
-                    crate::mentions::LinkTarget::External(url) => {
+                    jait_core::mentions::LinkTarget::External(url) => {
                         // Defence in depth: the document module already filters.
                         if crate::document::is_openable_link(&url) {
                             if let Err(e) = std::process::Command::new("open").arg(url.trim()).spawn() {
@@ -7731,7 +7731,7 @@ impl App {
                         }
                     }
                     // A later ticket fills this.
-                    crate::mentions::LinkTarget::Mention(_) => {}
+                    jait_core::mentions::LinkTarget::Mention(_) => {}
                 }
             }
             Message::OpenIssueDetail(issue_id) => {
@@ -10437,7 +10437,7 @@ impl App {
         ];
 
         let search = self.active_search();
-        let needle = crate::search_match::needle(search);
+        let needle = jait_core::search_match::needle(search);
         let header = if let View::Dashboard(id) = &self.view {
             let dashboard = self.dashboards.iter().find(|d| d.id == *id);
             header::dashboard_bar(
@@ -12037,7 +12037,7 @@ mod tests {
     fn issue_search_matches_title_or_identifier() {
         let jait = team("JAIT", false);
         let i = issue("i1", "Header bar — Search", 184);
-        let m = |q: &str| crate::search_match::issue_matches(&i, Some(&jait), &crate::search_match::needle(q));
+        let m = |q: &str| jait_core::search_match::issue_matches(&i, Some(&jait), &jait_core::search_match::needle(q));
         assert!(m(""));
         assert!(m("  HEADER "));
         assert!(m("jait-184"));

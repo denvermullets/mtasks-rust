@@ -12,7 +12,7 @@
 
 use jait_core::models::{Issue, Lane, Member, Priority, Project, ProjectStatus, Team};
 use crate::lane_icon::{icon_for, LaneIcon};
-use crate::mentions::LinkTarget;
+use jait_core::mentions::LinkTarget;
 
 /// What a hover card is about.
 #[derive(Debug, Clone, PartialEq, Eq)]

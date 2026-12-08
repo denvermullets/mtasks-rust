@@ -13,8 +13,8 @@ use iced::{Alignment, Border, Color, Element, Length, Theme};
 use crate::app::{DependencyMapTab, Message, MAX_DEPENDENCY_DEPTH};
 use jait_core::models::{Issue, IssueDependency, Label, Lane, Member, Team};
 use crate::dep_connectors::{ConnectorKind, DrawOptions, EdgeSpec};
-use crate::dep_graph::{self, IssueGraph};
-use crate::hierarchy::{Hierarchy, Tree, MAX_DEPTH};
+use jait_core::dep_graph::{self, IssueGraph};
+use jait_core::hierarchy::{Hierarchy, Tree, MAX_DEPTH};
 use crate::scroll::{track, ScrollKey};
 use crate::theme::{self as t, radius, space, type_scale};
 use crate::views::dep_map_canvas::{self, NodeCard};
@@ -692,7 +692,7 @@ fn placeholder<'a>(label: String) -> Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dep_graph::Edge;
+    use jait_core::dep_graph::Edge;
     use std::collections::BTreeMap;
 
     fn issue(id: &str) -> Issue {
@@ -730,7 +730,7 @@ mod tests {
             focus: issue("f"),
             upstream,
             downstream,
-            related: vec![crate::dep_graph::RelatedEntry {
+            related: vec![jait_core::dep_graph::RelatedEntry {
                 issue: issue("r"),
                 kind: "relates".into(),
                 direction: "relates".into(),
@@ -767,7 +767,7 @@ mod tests {
     #[test]
     fn related_stubs_carry_their_duplicate_tags_in_focus_column_order() {
         let mut g = graph();
-        g.related.push(crate::dep_graph::RelatedEntry {
+        g.related.push(jait_core::dep_graph::RelatedEntry {
             issue: issue("r2"),
             kind: "duplicates".into(),
             direction: "duplicated_by".into(),

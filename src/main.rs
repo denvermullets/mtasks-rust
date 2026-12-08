@@ -52,11 +52,6 @@ mod window_effects;
 
 use iced::{window, Size};
 
-// Pure logic that lives in jait-core, re-rooted so `crate::<module>` paths keep working.
-pub(crate) use jait_core::{
-    dashboard_eval, dep_graph, hierarchy, issue_match, mentions, schedule_summary, search_match,
-};
-
 fn main() -> iced::Result {
     highlight::preload();
     let cfg = config::load().0;

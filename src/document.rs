@@ -14,7 +14,7 @@
 //! containers) lands in the frame's blocks through `push_block` with no
 //! further work. Add the `Block` variant and one renderer arm too.
 
-use crate::mentions::{classify_image_src, find_issue_tokens, find_mentions, ImageKind as MentionKind};
+use jait_core::mentions::{classify_image_src, find_issue_tokens, find_mentions, ImageKind as MentionKind};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 /// A parsed body.

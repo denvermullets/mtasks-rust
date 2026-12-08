@@ -48,7 +48,7 @@ pub struct IssueFormState {
     /// a server 422 routed back after a failed background push). `None` = valid.
     pub error: Option<String>,
     /// Open `@`/`#` autocomplete list under the description.
-    pub suggest: Option<crate::mentions::SuggestState>,
+    pub suggest: Option<jait_core::mentions::SuggestState>,
     /// The property chip whose dropdown is open.
     pub open_menu: Option<FormMenu>,
     /// The keyboard's chip and menu cursor (Tab, arrows).

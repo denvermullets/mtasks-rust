@@ -888,7 +888,7 @@ pub fn visible_from<'a>(
                 .unwrap_or(&[]);
             filters.matches(i, labels)
         })
-        .filter(|i| crate::search_match::issue_matches(i, data.team_of(i), needle))
+        .filter(|i| jait_core::search_match::issue_matches(i, data.team_of(i), needle))
         .collect();
     order_issues(&mut out, opts.order_by);
     out

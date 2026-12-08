@@ -172,7 +172,7 @@ pub fn hierarchy_excluded<'a>(
     if mode == PickerMode::Dependency {
         return HashSet::new();
     }
-    let hierarchy = crate::hierarchy::Hierarchy::new(issues, lanes);
+    let hierarchy = jait_core::hierarchy::Hierarchy::new(issues, lanes);
     let ok: HashSet<&str> = match issues.iter().find(|i| i.id == open_id) {
         Some(open) if mode == PickerMode::Parent => hierarchy.parent_candidates(open),
         Some(open) => hierarchy.child_candidates(open),

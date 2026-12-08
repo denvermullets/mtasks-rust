@@ -16,7 +16,7 @@
 //!
 //! Pure: no iced, no SQLite.
 
-use crate::mentions::{body_segments, BodySegment, ImageBlock, ImageKind, PENDING_SCHEME};
+use jait_core::mentions::{body_segments, BodySegment, ImageBlock, ImageKind, PENDING_SCHEME};
 
 const OPEN: &str = "[image ";
 
@@ -147,7 +147,7 @@ impl ImageTokens {
             }
             None => None,
         };
-        removed.unwrap_or_else(|| crate::mentions::strip_placeholder(text, uuid))
+        removed.unwrap_or_else(|| jait_core::mentions::strip_placeholder(text, uuid))
     }
 }
 

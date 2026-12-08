@@ -30,7 +30,7 @@ pub struct Dashboard {
     pub updated_at: String,
 }
 
-pub use jait_core::dashboard::{DashboardGroup, GroupSource, SourceType};
+use jait_core::dashboard::{DashboardGroup, GroupSource, SourceType};
 
 /// One group of a `GET /api/v1/dashboards` entry.
 #[derive(Debug, Clone, Deserialize)]

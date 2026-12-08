@@ -431,7 +431,7 @@ impl DepLines {
         S: AsRef<str>,
     {
         use crate::dep_connectors::{ConnectorKind, EdgeSpec};
-        let be = crate::dep_graph::board_edges(visible_ids, deps);
+        let be = jait_core::dep_graph::board_edges(visible_ids, deps);
         let edges = be
             .edges
             .iter()

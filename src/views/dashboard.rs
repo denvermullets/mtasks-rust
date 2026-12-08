@@ -14,7 +14,7 @@ use iced::{Alignment, Border, Color, Element, Length, Padding, Theme};
 
 use crate::app::Message;
 use crate::scroll::{track, ScrollKey};
-use crate::dashboard_eval::{self, AssigneeFilter, Evaluation, Filter, GroupResult, Header, Sort};
+use jait_core::dashboard_eval::{self, AssigneeFilter, Evaluation, Filter, GroupResult, Header, Sort};
 use crate::db::dashboards::{Dashboard, MoveDirection};
 use jait_core::models::Issue;
 use crate::fonts;

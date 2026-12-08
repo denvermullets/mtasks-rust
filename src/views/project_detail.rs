@@ -37,7 +37,7 @@ pub struct ProjectDetailState {
     /// Reply composer state and the mention list (as on issue detail).
     pub reply_to: Option<String>,
     pub reply_composer: crate::undo_editor::UndoableContent,
-    pub suggest: Option<crate::mentions::SuggestState>,
+    pub suggest: Option<jait_core::mentions::SuggestState>,
     /// Files staged on the new-comment composer.
     pub composer_files: crate::views::issue_detail::ComposerFiles,
     /// The buffered fields as last loaded or committed. Only fields that differ

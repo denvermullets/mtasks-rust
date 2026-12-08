@@ -419,7 +419,7 @@ impl RecurringFormState {
             Frequency::Weekly => (Some(self.weekday), None),
             Frequency::Monthly => (None, Some(self.day_of_month.trim().parse::<i64>().ok()?)),
         };
-        Some(crate::schedule_summary::schedule_summary(
+        Some(jait_core::schedule_summary::schedule_summary(
             self.frequency.as_str(),
             interval,
             weekday,

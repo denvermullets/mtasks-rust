@@ -11,7 +11,7 @@ use iced::{Alignment, Border, Element, Length, Theme};
 use crate::app::Message;
 use jait_core::models::{Issue, IssueDependency, Label, Lane, Member, Project};
 use crate::dep_connectors::{ConnectorKind, DrawOptions, EdgeSpec};
-use crate::dep_graph::project_graph;
+use jait_core::dep_graph::project_graph;
 use crate::theme::{self as t, space, type_scale};
 use crate::views::dep_map_canvas::{self, NodeCard};
 use crate::views::text;

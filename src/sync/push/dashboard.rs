@@ -119,7 +119,7 @@ struct DashboardGroupCreatePrep {
     name: String,
     description: String,
     color: String,
-    sources: Vec<dashboards::GroupSource>,
+    sources: Vec<jait_core::dashboard::GroupSource>,
 }
 
 /// The group's dashboard's server id, or the outcome that ends the prep: wait
@@ -128,7 +128,7 @@ struct DashboardGroupCreatePrep {
 fn group_parent_remote_id(
     conn: &Connection,
     entity_id: &str,
-    group: &dashboards::DashboardGroup,
+    group: &jait_core::dashboard::DashboardGroup,
 ) -> Result<i64, Outcome> {
     match dashboards::get(conn, &group.dashboard_id) {
         Ok(Some(d)) => d
@@ -245,7 +245,7 @@ struct DashboardGroupUpdatePrep {
     name: String,
     description: String,
     color: String,
-    sources: Vec<dashboards::GroupSource>,
+    sources: Vec<jait_core::dashboard::GroupSource>,
 }
 
 /// Re-read the group, its parent and its sources. Waits (`LeavePending`) while
@@ -455,7 +455,7 @@ mod tests {
         crate::db::migrations::run(&conn).unwrap();
         let d = dashboards::create_local(&conn, "D", "").unwrap();
         let mut draft = dashboards::GroupDraft { name: "G".into(), ..Default::default() };
-        draft.toggle_source(dashboards::SourceType::Team, 3);
+        draft.toggle_source(jait_core::dashboard::SourceType::Team, 3);
         let g = dashboards::create_group_local(&conn, &d.id, &draft).unwrap();
         (conn, d.id, g.id)
     }
@@ -494,8 +494,8 @@ mod tests {
         conn.execute("UPDATE dashboards SET remote_id = 9 WHERE id = ?1", [&did]).unwrap();
         conn.execute("UPDATE dashboard_groups SET remote_id = 41 WHERE id = ?1", [&gid]).unwrap();
         let mut draft = dashboards::group_draft(&conn, &gid).unwrap().unwrap();
-        draft.toggle_source(dashboards::SourceType::Team, 4);
-        draft.toggle_source(dashboards::SourceType::Team, 5);
+        draft.toggle_source(jait_core::dashboard::SourceType::Team, 4);
+        draft.toggle_source(jait_core::dashboard::SourceType::Team, 5);
         dashboards::update_group_local(&conn, &gid, &draft).unwrap();
         // The server dropped team 5.
         let dto: crate::api::dashboards::GroupDto = serde_json::from_value(serde_json::json!({

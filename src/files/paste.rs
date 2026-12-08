@@ -9,7 +9,7 @@ use rusqlite::Connection;
 use crate::db::attachments::{self, NewPending, OwnerKind, UploadKind};
 use crate::files::outbox;
 use crate::files::validate::{validate_upload, Validation};
-use crate::mentions::PENDING_SCHEME;
+use jait_core::mentions::PENDING_SCHEME;
 
 /// What the clipboard holds, as far as paste cares.
 pub enum ClipboardPaste {

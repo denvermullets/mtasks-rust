@@ -258,7 +258,7 @@ pub fn filter_view<'a>(
     } else {
         0
     };
-    let count = filters.count() - hidden + usize::from(!crate::search_match::needle(search).is_empty());
+    let count = filters.count() - hidden + usize::from(!jait_core::search_match::needle(search).is_empty());
 
     let mut assignees: Vec<(String, String)> = data
         .members

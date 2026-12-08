@@ -788,7 +788,7 @@ pub const CLEAR_PARENT_KEY: &str = "clear_parent";
 #[derive(Debug)]
 pub enum SetParentError {
     /// The parent breaks a Rails rule; nothing was written.
-    Invalid(crate::hierarchy::ParentError),
+    Invalid(jait_core::hierarchy::ParentError),
     /// No such (live) issue.
     UnknownIssue,
     Db(rusqlite::Error),
@@ -834,7 +834,7 @@ pub fn set_issue_parent_queued(
             issues.extend(get_issue(conn, p)?);
         }
     }
-    crate::hierarchy::Hierarchy::new(&issues, &[])
+    jait_core::hierarchy::Hierarchy::new(&issues, &[])
         .validate_parent(&issue, parent_id)
         .map_err(SetParentError::Invalid)?;
 
@@ -3945,7 +3945,7 @@ mod tests {
         let err = set_issue_parent_queued(&conn, "a", Some("c")).unwrap_err();
         assert!(matches!(
             err,
-            SetParentError::Invalid(crate::hierarchy::ParentError::Circular)
+            SetParentError::Invalid(jait_core::hierarchy::ParentError::Circular)
         ));
         assert_eq!(err.to_string(), "Parent issue would create a circular sub-issue chain");
         assert_eq!(issue_row(&conn, "a").parent_issue_id, None);
@@ -3953,7 +3953,7 @@ mod tests {
         assert_eq!(event_count(&conn), events);
         assert!(matches!(
             set_issue_parent_queued(&conn, "a", Some("a")),
-            Err(SetParentError::Invalid(crate::hierarchy::ParentError::SelfParent))
+            Err(SetParentError::Invalid(jait_core::hierarchy::ParentError::SelfParent))
         ));
     }
 
@@ -3971,11 +3971,11 @@ mod tests {
         .unwrap();
         assert!(matches!(
             set_issue_parent_queued(&conn, "a", Some("x")),
-            Err(SetParentError::Invalid(crate::hierarchy::ParentError::DifferentTeam))
+            Err(SetParentError::Invalid(jait_core::hierarchy::ParentError::DifferentTeam))
         ));
         assert!(matches!(
             set_issue_parent_queued(&conn, "a", Some("nope")),
-            Err(SetParentError::Invalid(crate::hierarchy::ParentError::DoesNotExist))
+            Err(SetParentError::Invalid(jait_core::hierarchy::ParentError::DoesNotExist))
         ));
         assert!(matches!(
             set_issue_parent_queued(&conn, "ghost", None),

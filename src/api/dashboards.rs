@@ -3,7 +3,7 @@
 
 use super::{ApiClient, ApiError};
 
-use crate::db::dashboards::{GroupSource, SourceType};
+use jait_core::dashboard::{GroupSource, SourceType};
 
 pub use crate::db::dashboards::DashboardIn as DashboardDto;
 pub use crate::db::dashboards::GroupIn as GroupDto;

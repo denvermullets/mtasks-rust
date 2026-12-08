@@ -25,7 +25,7 @@ use crate::files::images::{ImageState, ImageStore};
 use crate::files::inline;
 use crate::fonts;
 use crate::document::Inline;
-use crate::mentions::{self, LinkTarget};
+use jait_core::mentions::{self, LinkTarget};
 use crate::theme as t;
 use crate::views::hover_rich::hover_rich;
 
