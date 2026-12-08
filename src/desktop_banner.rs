@@ -1,4 +1,5 @@
-//! Native macOS banners for new Notifications (JRST-96).
+//! Native macOS banners for new Notifications (JRST-96): the desktop's
+//! `sync::notifier::Notifier`.
 //!
 //! The decision lives in `db::notifications::banners_to_fire`; this module
 //! only posts. Banners work only when launched from the `.app` bundle
@@ -54,6 +55,15 @@ pub fn is_bundled_path(exe: &Path) -> bool {
 
 fn is_bundled() -> bool {
     std::env::current_exe().map(|p| is_bundled_path(&p)).unwrap_or(false)
+}
+
+/// The desktop's notifier: native macOS banners.
+pub struct MacBanners;
+
+impl crate::sync::notifier::Notifier for MacBanners {
+    fn post(&self, banners: Vec<Banner>) {
+        post(banners);
+    }
 }
 
 /// Post each banner on its own background thread, which waits for a click

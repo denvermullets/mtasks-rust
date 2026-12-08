@@ -1,7 +1,6 @@
 # The repo root is both the desktop app package and the workspace root. Later
 # crates (Terminal Host protocol/core, jait-host) go under crates/ and are added
-# to `members`. Dependency pins stay in the app package until a second crate
-# needs to share them. Shared build output stays in the root target/.
+# to `members`. Shared dependency pins live in [workspace.dependencies]. Shared build output stays in the root target/.
 [workspace]
 members = [".", "crates/jait-proto", "crates/jait-host", "crates/jait-term"]
 # Plain `cargo build` / `cargo test` cover the app and the Host (jait-proto comes in as its dependency).
@@ -9,6 +8,15 @@ default-members = [".", "crates/jait-host", "crates/jait-term"]
 resolver = "2"
 
 [workspace.dependencies]
+# Shared versions (JRAN-28): declared once here, inherited by the desktop crate and
+# by the shared crates carved out of it.
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "sync", "process"] }
+
 # Terminal engine (docs/adr/0002). Pinned and upgraded together, on purpose:
 # libghostty-vt commit + Zig 0.17.1 (mise.toml) + portable-pty. crates.io 0.2.2
 # only builds on Zig 0.15, so it is not usable. Only the engine in
@@ -31,14 +39,14 @@ path = "src/main.rs"
 
 [dependencies]
 iced = { version = "0.14", features = ["tokio", "canvas", "lazy", "image", "advanced", "svg"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { workspace = true }
 memchr = "2"
-serde = { version = "1", features = ["derive"] }
+serde = { workspace = true }
 serde_json = { version = "1", features = ["preserve_order"] }
-chrono = { version = "0.4", features = ["serde"] }
-uuid = { version = "1", features = ["v4", "serde"] }
-reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "sync", "process"] }
+chrono = { workspace = true }
+uuid = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true }
 # Terminal Host client (src/host_client): protocol types, DataDir, and the Host
 # library for in-process tests.
 jait-proto = { path = "crates/jait-proto" }
