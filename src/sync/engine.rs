@@ -15,7 +15,6 @@ use std::path::Path;
 use rusqlite::Connection;
 
 use crate::api::{ApiClient, ApiError, MeDto, users};
-use crate::db::connection;
 use crate::sync::pull::PullOutcome;
 
 #[derive(Debug, Default, Clone)]

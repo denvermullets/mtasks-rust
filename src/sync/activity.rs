@@ -23,7 +23,6 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::api::activity::{self as api, ActivityEntry, ActivityPage, ActivityParams, MAX_LIMIT};
 use crate::api::{ApiClient, ApiError};
 use crate::db::activity::{self as store, FetchState};
-use crate::db::connection;
 use crate::sync::cursor::since_with_overlap;
 
 /// Everything needed to fetch one issue, resolved from the local DB.

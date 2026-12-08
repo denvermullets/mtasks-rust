@@ -10,7 +10,7 @@ use rusqlite::Connection;
 use crate::api::notifications::{self as notif_api, NotificationsEnvelope};
 use crate::api::{ApiClient, ApiError, Conditional};
 use crate::db::notifications::{self as mirror, Notification};
-use crate::db::{connection, TS_FORMAT};
+use crate::db::TS_FORMAT;
 use crate::sync::cursor::since_with_overlap;
 
 /// What a completed poll hands to `App`.
