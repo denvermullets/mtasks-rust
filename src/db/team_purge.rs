@@ -379,7 +379,7 @@ mod tests {
         team(&c, "kept", 2);
         let rec = |k: &str, t: &str| Stored {
             key: k.into(),
-            tab_id: crate::tabs::TabId::parse("00000000000000000000000000000001").unwrap(),
+            tab_id: crate::tab_id::TabId::parse("00000000000000000000000000000001").unwrap(),
             team_id: t.into(),
             project_id: None,
             name: k.into(),

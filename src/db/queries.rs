@@ -876,8 +876,8 @@ pub fn get_issue(conn: &Connection, issue_id: &str) -> Result<Option<Issue>> {
 /// database: the issue and the team, lane, assignee and project it points at,
 /// whichever team they belong to. Anything missing is left out, and an unknown
 /// issue gives empty records. Local only, never the network.
-pub fn card_records(conn: &Connection, issue_id: &str) -> Result<crate::body_hover::OwnedRecords> {
-    let mut out = crate::body_hover::OwnedRecords::default();
+pub fn card_records(conn: &Connection, issue_id: &str) -> Result<crate::card_content::OwnedRecords> {
+    let mut out = crate::card_content::OwnedRecords::default();
     let Some(issue) = get_issue(conn, issue_id)? else { return Ok(out) };
     out.teams = all_teams(conn)?.into_iter().filter(|t| t.id == issue.team_id).collect();
     out.lanes = lanes_for_team(conn, &issue.team_id)?.into_iter().filter(|l| l.id == issue.lane_id).collect();
@@ -893,8 +893,8 @@ pub fn card_records(conn: &Connection, issue_id: &str) -> Result<crate::body_hov
 
 /// Everything a project's hover card shows: the project and its lead. An
 /// unknown project gives empty records. Local only, never the network.
-pub fn project_card_records(conn: &Connection, project_id: &str) -> Result<crate::body_hover::OwnedRecords> {
-    let mut out = crate::body_hover::OwnedRecords::default();
+pub fn project_card_records(conn: &Connection, project_id: &str) -> Result<crate::card_content::OwnedRecords> {
+    let mut out = crate::card_content::OwnedRecords::default();
     let Some(project) = get_project(conn, project_id)? else { return Ok(out) };
     if let Some(id) = &project.lead_id {
         out.members = members_for_team(conn, &project.team_id)?.into_iter().filter(|m| m.id == *id).collect();
@@ -906,8 +906,8 @@ pub fn project_card_records(conn: &Connection, project_id: &str) -> Result<crate
 /// Records for a mention card in a body that belongs to `team_id`: that team's
 /// members and issues (the issues give the open count). The body's team, not
 /// the selected one, so a body opened from My Issues resolves its own people.
-pub fn mention_records(conn: &Connection, team_id: &str) -> Result<crate::body_hover::OwnedRecords> {
-    Ok(crate::body_hover::OwnedRecords {
+pub fn mention_records(conn: &Connection, team_id: &str) -> Result<crate::card_content::OwnedRecords> {
+    Ok(crate::card_content::OwnedRecords {
         members: members_for_team(conn, team_id)?,
         issues: issues_for_team(conn, team_id)?,
         ..Default::default()
@@ -2467,11 +2467,11 @@ mod tests {
         }
         let card = |team: &str| {
             let rec = mention_records(&conn, team).unwrap();
-            match crate::body_hover::content_for(
-                &crate::body_hover::Anchor::Mention("@Ann".into()),
+            match crate::card_content::content_for(
+                &crate::card_content::Anchor::Mention("@Ann".into()),
                 &rec.records(),
             ) {
-                Some(crate::body_hover::CardContent::Member(m)) => (m.email, m.open_issues),
+                Some(crate::card_content::CardContent::Member(m)) => (m.email, m.open_issues),
                 other => panic!("{other:?}"),
             }
         };
@@ -2485,8 +2485,8 @@ mod tests {
         )
         .unwrap();
         let rec = mention_records(&conn, "t3").unwrap();
-        assert!(crate::body_hover::content_for(
-            &crate::body_hover::Anchor::Mention("@Ann".into()),
+        assert!(crate::card_content::content_for(
+            &crate::card_content::Anchor::Mention("@Ann".into()),
             &rec.records()
         )
         .is_none());
@@ -2505,11 +2505,11 @@ mod tests {
         }
         let rec = project_card_records(&conn, "p2").unwrap();
         assert_eq!(rec.members.len(), 1);
-        let card = crate::body_hover::content_for(
-            &crate::body_hover::Anchor::Project("p2".into()),
+        let card = crate::card_content::content_for(
+            &crate::card_content::Anchor::Project("p2".into()),
             &rec.records(),
         );
-        let Some(crate::body_hover::CardContent::Project(card)) = card else { panic!("card expected") };
+        let Some(crate::card_content::CardContent::Project(card)) = card else { panic!("card expected") };
         assert_eq!(card.name, "Proj");
         assert_eq!(card.lead.as_deref(), Some("Ann"));
         assert!(project_card_records(&conn, "nope").unwrap().projects.is_empty());
@@ -2534,11 +2534,11 @@ mod tests {
         assert_eq!(rec.lanes[0].name, "Doing");
         assert_eq!(rec.members[0].name, "Ann");
         assert_eq!(rec.projects[0].name, "Proj");
-        let card = crate::body_hover::content_for(
-            &crate::body_hover::Anchor::Issue("x1".into()),
+        let card = crate::card_content::content_for(
+            &crate::card_content::Anchor::Issue("x1".into()),
             &rec.records(),
         );
-        let Some(crate::body_hover::CardContent::Issue(card)) = card else { panic!("card expected") };
+        let Some(crate::card_content::CardContent::Issue(card)) = card else { panic!("card expected") };
         assert_eq!(card.identifier, "OTH-5");
         assert_eq!(card.assignee.as_deref(), Some("Ann"));
         assert_eq!(card.project.as_deref(), Some("Proj"));
@@ -2547,8 +2547,8 @@ mod tests {
         // Unresolved references: no records, no card. Bare issue: no extras.
         let none = card_records(&conn, "nope").unwrap();
         assert!(none.issues.is_empty());
-        assert!(crate::body_hover::content_for(
-            &crate::body_hover::Anchor::Issue("nope".into()),
+        assert!(crate::card_content::content_for(
+            &crate::card_content::Anchor::Issue("nope".into()),
             &none.records()
         )
         .is_none());
