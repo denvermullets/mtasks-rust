@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use rusqlite::{params, Connection, Result};
 
-use crate::tabs::TabId;
+use crate::tab_id::TabId;
 
 /// One stored Terminal.
 #[derive(Debug, Clone, PartialEq)]

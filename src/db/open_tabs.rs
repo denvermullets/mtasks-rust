@@ -6,7 +6,8 @@ use std::collections::HashMap;
 
 use rusqlite::{params, Connection, Result};
 
-use crate::tabs::{Page, Tab, TabId, TabKey, TabSet};
+use crate::tab_id::TabId;
+use crate::tabs::{Page, Tab, TabKey, TabSet};
 
 /// What a launch reads back: the Tabs and the page each one returns to.
 #[derive(Debug, Clone, PartialEq)]
