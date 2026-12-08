@@ -11,8 +11,8 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::NaiveDate;
 
-use crate::db::dashboards::{DashboardGroup, GroupSource, SourceType};
-use crate::db::models::{Issue, Label, Lane, Member, Project, Team};
+use crate::dashboard::{DashboardGroup, GroupSource, SourceType};
+use crate::models::{Issue, Label, Lane, Member, Project, Team};
 
 /// One group with its sources, as stored in the mirror.
 #[derive(Debug, Clone)]

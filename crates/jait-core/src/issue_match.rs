@@ -7,7 +7,7 @@
 //!   whose identifier equals it.
 //! - Anything else is a case-insensitive substring match on the title only.
 
-use crate::db::models::Issue;
+use crate::models::Issue;
 
 /// A parsed query.
 #[derive(Debug, Clone, PartialEq, Eq)]

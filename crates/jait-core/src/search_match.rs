@@ -2,7 +2,7 @@
 //! lowercase needle, then matched against an issue's title or identifier.
 //! (The palette and `#` suggestions use the stricter `issue_match` instead.)
 
-use crate::db::models::{Issue, Team};
+use crate::models::{Issue, Team};
 
 /// Normalize a raw search query into the lowercase needle the matchers expect.
 /// An empty needle matches everything.

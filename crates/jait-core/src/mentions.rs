@@ -12,7 +12,7 @@
 //!
 //! Everything here is pure so it can be unit tested without iced or SQLite.
 
-use crate::db::models::{Comment, Issue, Member, Team};
+use crate::models::{Comment, Issue, Member, Team};
 use crate::issue_match::IssueQuery;
 
 fn is_word(c: char) -> bool {
@@ -180,7 +180,7 @@ fn is_uuid(s: &str) -> bool {
 
 /// Classify an image URL. Only JAIT blob URLs and pending placeholders pass;
 /// `host` is the configured base URL (trailing slash tolerated).
-pub(crate) fn classify_image_src<'a>(src: &'a str, host: &str) -> Option<ImageKind<'a>> {
+pub fn classify_image_src<'a>(src: &'a str, host: &str) -> Option<ImageKind<'a>> {
     if let Some(id) = src.strip_prefix(PENDING_SCHEME) {
         return is_uuid(id).then_some(ImageKind::Pending(id));
     }

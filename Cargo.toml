@@ -2,9 +2,9 @@
 # crates (Terminal Host protocol/core, jait-host) go under crates/ and are added
 # to `members`. Shared dependency pins live in [workspace.dependencies]. Shared build output stays in the root target/.
 [workspace]
-members = [".", "crates/jait-proto", "crates/jait-host", "crates/jait-term"]
+members = [".", "crates/jait-core", "crates/jait-proto", "crates/jait-host", "crates/jait-term"]
 # Plain `cargo build` / `cargo test` cover the app and the Host (jait-proto comes in as its dependency).
-default-members = [".", "crates/jait-host", "crates/jait-term"]
+default-members = [".", "crates/jait-core", "crates/jait-host", "crates/jait-term"]
 resolver = "2"
 
 [workspace.dependencies]
@@ -50,6 +50,8 @@ tokio = { workspace = true }
 # Terminal Host client (src/host_client): protocol types, DataDir, and the Host
 # library for in-process tests.
 jait-proto = { path = "crates/jait-proto" }
+# Models and pure logic (ADR 0017, step 2); the desktop adds the SQLite row mapping.
+jait-core = { path = "crates/jait-core", features = ["rusqlite"] }
 jait-host = { path = "crates/jait-host" }
 tokio-tungstenite = "0.26"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }

@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use crate::db::models::{Issue, Lane};
+use crate::models::{Issue, Lane};
 
 /// Cap on both walks (and the default tree depth), like Rails' `MAX_DEPTH`.
 pub const MAX_DEPTH: usize = 10;

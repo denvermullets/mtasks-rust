@@ -7,12 +7,10 @@ mod card_placement;
 mod claude;
 mod config;
 mod csv_io;
-mod dashboard_eval;
 mod dashboard_session;
 mod desktop_banner;
 mod db;
 mod dep_connectors;
-mod dep_graph;
 mod display;
 mod dock_badge;
 mod emoji_palette;
@@ -20,24 +18,19 @@ mod document;
 mod files;
 mod fonts;
 mod form_focus;
-mod hierarchy;
 mod host_client;
 mod image_tokens;
 mod hover_card;
 mod highlight;
 mod inbox;
-mod issue_match;
 mod keys;
 mod lane_icon;
 mod mcp_prompt;
-mod mentions;
 mod menu_bar;
 mod palette_results;
 mod quit;
 mod saved_view;
-mod schedule_summary;
 mod scroll;
-mod search_match;
 mod shortcuts;
 mod sidebar_layout;
 mod sync;
@@ -58,6 +51,11 @@ mod window_arrangement;
 mod window_effects;
 
 use iced::{window, Size};
+
+// Pure logic that lives in jait-core, re-rooted so `crate::<module>` paths keep working.
+pub(crate) use jait_core::{
+    dashboard_eval, dep_graph, hierarchy, issue_match, mentions, schedule_summary, search_match,
+};
 
 fn main() -> iced::Result {
     highlight::preload();

@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::db::models::{Issue, IssueDependency, Lane};
+use crate::models::{Issue, IssueDependency, Lane};
 
 /// A link between two nodes of a result, oriented blocking -> blocked as stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,7 +242,7 @@ impl ProjectGraph {
 }
 
 /// Not completed or canceled, and not in a completed/canceled lane (Rails `Issue.active`).
-pub(crate) fn is_active(issue: &Issue, lanes: &[Lane]) -> bool {
+pub fn is_active(issue: &Issue, lanes: &[Lane]) -> bool {
     if issue.completed_at.is_some() || issue.canceled_at.is_some() {
         return false;
     }
@@ -259,11 +259,11 @@ type Adjacency<'a> = HashMap<&'a str, Vec<&'a str>>;
 /// nothing blocks (including unlinked ones); outside issues appear only through a surviving
 /// direct link. `projects` is used to name outside issues' projects.
 pub fn project_graph(
-    project: &crate::db::models::Project,
+    project: &crate::models::Project,
     deps: &[IssueDependency],
     issues: &[Issue],
     lanes: &[Lane],
-    projects: &[crate::db::models::Project],
+    projects: &[crate::models::Project],
     active_only: bool,
 ) -> ProjectGraph {
     let positions = lane_positions(lanes);
@@ -386,7 +386,7 @@ pub fn project_graph(
     ProjectGraph { columns, edges, active_only }
 }
 
-fn outside_label(issue: &Issue, projects: &[crate::db::models::Project]) -> String {
+fn outside_label(issue: &Issue, projects: &[crate::models::Project]) -> String {
     issue
         .project_id
         .as_deref()
@@ -741,8 +741,8 @@ mod tests {
         assert_eq!(ids(&g.downstream[&1]), ["c", "b", "a"]);
     }
 
-    fn project(id: &str, name: &str) -> crate::db::models::Project {
-        crate::db::models::Project {
+    fn project(id: &str, name: &str) -> crate::models::Project {
+        crate::models::Project {
             id: id.into(),
             remote_id: None,
             team_id: "t1".into(),

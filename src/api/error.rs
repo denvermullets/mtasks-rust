@@ -29,3 +29,9 @@ pub enum ApiError {
     #[error("enum mapping error: {0}")]
     EnumMapping(String),
 }
+
+impl From<jait_core::models::EnumMappingError> for ApiError {
+    fn from(e: jait_core::models::EnumMappingError) -> Self {
+        ApiError::EnumMapping(e.0)
+    }
+}
