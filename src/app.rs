@@ -5453,7 +5453,8 @@ impl App {
         if alerts.is_empty() || self.scheduler.is_focused() || !self.config.native_notifications {
             return;
         }
-        crate::sync::notifier::post(&crate::desktop_banner::MacBanners,
+        crate::sync::notifier::Notifier::post(
+            &crate::desktop_banner::MacBanners,
             alerts
                 .into_iter()
                 .map(|a| crate::db::notifications::Banner {
@@ -9597,12 +9598,15 @@ impl App {
                     if self.view == View::Inbox {
                         self.reload_inbox();
                     }
-                    crate::sync::notifier::post(&crate::desktop_banner::MacBanners, crate::db::notifications::banners_to_fire(
-                        &report.new_unread,
-                        self.scheduler.is_focused(),
-                        report.backfill,
-                        self.config.native_notifications,
-                    ));
+                    crate::sync::notifier::Notifier::post(
+                        &crate::desktop_banner::MacBanners,
+                        crate::db::notifications::banners_to_fire(
+                            &report.new_unread,
+                            self.scheduler.is_focused(),
+                            report.backfill,
+                            self.config.native_notifications,
+                        ),
+                    );
                     self.last_notif_poll = Some(report);
                 }
                 let finish = self.drive_sync(SchedEvent::CycleFinished {

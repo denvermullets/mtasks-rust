@@ -61,36 +61,32 @@ fn is_bundled() -> bool {
 pub struct MacBanners;
 
 impl crate::sync::notifier::Notifier for MacBanners {
+    /// Post each banner on its own background thread, which waits for a click
+    /// and forwards the banner's target to `clicks()`. No-op for an empty list
+    /// and unbundled; failures are ignored.
     fn post(&self, banners: Vec<Banner>) {
-        post(banners);
-    }
-}
-
-/// Post each banner on its own background thread, which waits for a click
-/// and forwards the banner's target to `clicks()`. No-op unbundled; failures
-/// are ignored.
-pub fn post(banners: Vec<Banner>) {
-    if banners.is_empty() || !is_bundled() {
-        return;
-    }
-    // The crate wants this at most once, before any send.
-    static SET_APP: Once = Once::new();
-    let tx = channel().tx.clone();
-    for b in banners {
-        let tx = tx.clone();
-        std::thread::spawn(move || {
-            SET_APP.call_once(|| {
-                let _ = mac_notification_sys::set_application(BUNDLE_ID);
+        if banners.is_empty() || !is_bundled() {
+            return;
+        }
+        // The crate wants this at most once, before any send.
+        static SET_APP: Once = Once::new();
+        let tx = channel().tx.clone();
+        for b in banners {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                SET_APP.call_once(|| {
+                    let _ = mac_notification_sys::set_application(BUNDLE_ID);
+                });
+                let response = mac_notification_sys::Notification::new()
+                    .title(&b.title)
+                    .message(&b.body)
+                    .wait_for_click(true)
+                    .send();
+                if let Ok(mac_notification_sys::NotificationResponse::Click) = response {
+                    let _ = tx.unbounded_send(b.target);
+                }
             });
-            let response = mac_notification_sys::Notification::new()
-                .title(&b.title)
-                .message(&b.body)
-                .wait_for_click(true)
-                .send();
-            if let Ok(mac_notification_sys::NotificationResponse::Click) = response {
-                let _ = tx.unbounded_send(b.target);
-            }
-        });
+        }
     }
 }
 
