@@ -83,7 +83,7 @@ pub struct TabDrag {
 /// Whether a Tab's team or Dashboard is still in the local mirror.
 /// An archived team still exists.
 fn tab_subject_exists(
-    teams: &[crate::db::models::Team],
+    teams: &[jait_core::models::Team],
     dashboards: &[crate::db::dashboards::Dashboard],
     key: &TabKey,
 ) -> bool {

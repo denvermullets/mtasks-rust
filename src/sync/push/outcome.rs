@@ -131,7 +131,7 @@ pub(super) fn classify(err: &ApiError) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::models::SyncQueueEntry;
+    use jait_core::models::SyncQueueEntry;
     use crate::sync::engine::SyncReport;
     use crate::sync::push::record;
     use crate::sync::push::fixtures::{is_drop, is_retry};

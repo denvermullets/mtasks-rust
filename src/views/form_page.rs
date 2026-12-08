@@ -7,7 +7,7 @@ use iced::widget::{button, column, container, row, svg, text_editor, text_input,
 use iced::{Alignment, Border, Color, Element, Length, Theme};
 
 use crate::app::Message;
-use crate::db::models::Label;
+use jait_core::models::Label;
 use crate::theme::{self as t, radius, space, type_scale};
 use crate::views::text;
 use crate::views::util;

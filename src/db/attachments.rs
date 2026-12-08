@@ -449,7 +449,7 @@ pub struct ParentRef {
 /// The one owner lookup: `None` when the owner (or a comment's parent) is
 /// missing locally.
 pub fn owner_ref(conn: &Connection, a: &Attachment) -> Result<Option<OwnerRef>> {
-    use crate::db::models::CommentOwner;
+    use jait_core::models::CommentOwner;
     use crate::db::queries;
     Ok(match a.owner_kind {
         OwnerKind::Issue => queries::get_issue(conn, &a.owner_id)?.map(|i| OwnerRef {

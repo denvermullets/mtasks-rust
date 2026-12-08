@@ -6,7 +6,7 @@ use chrono::Datelike;
 
 use crate::app::{Message, ProjectSort, SortDir};
 use crate::scroll::{track, ScrollKey};
-use crate::db::models::{Issue, Member, Priority, Project, ProjectStatus, RoadmapCommitment};
+use jait_core::models::{Issue, Member, Priority, Project, ProjectStatus, RoadmapCommitment};
 use crate::theme as t;
 use crate::theme::{radius, space, type_scale};
 use crate::form_focus::{MenuId, Stop};

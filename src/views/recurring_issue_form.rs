@@ -23,7 +23,7 @@ use crate::views::text;
 use iced::{Element, Length};
 
 use crate::app::Message;
-use crate::db::models::{Label, Lane, Member, Priority, Project};
+use jait_core::models::{Label, Lane, Member, Priority, Project};
 use crate::db::recurring_issues::{
     NewRecurringIssue, RecurringEdit, RecurringIssue, ScheduleEdit, FIRST_LANE,
 };

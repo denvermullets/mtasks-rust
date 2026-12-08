@@ -5,7 +5,7 @@
 
 use rusqlite::{params, Connection, OptionalExtension, Result};
 
-use crate::db::models::{Issue, Priority};
+use jait_core::models::{Issue, Priority};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventKind {

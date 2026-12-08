@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::db::models::{Label, Lane, Member, Priority, Project};
+use jait_core::models::{Label, Lane, Member, Priority, Project};
 use crate::display::{
     CardProperty, CompletedFilter, DisplayOptions, Filters, GroupBy, OrderBy, SubGroup, ViewMode,
 };

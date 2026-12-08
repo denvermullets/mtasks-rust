@@ -3,7 +3,7 @@ use crate::views::text;
 use iced::{Border, Color, Element, Length, Theme};
 
 use crate::app::Message;
-use crate::db::models::Label;
+use jait_core::models::Label;
 use crate::theme as t;
 
 /// Palette mirrored from Rails `Label.random_color` so desktop-created labels

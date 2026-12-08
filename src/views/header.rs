@@ -4,7 +4,7 @@ use crate::views::text;
 use iced::{Alignment, Border, Element, Length, Theme};
 
 use crate::app::Message;
-use crate::db::models::Project;
+use jait_core::models::Project;
 use crate::fonts;
 use crate::theme as t;
 use crate::views::display_panel::PANEL_WIDTH as POPOVER_WIDTH;

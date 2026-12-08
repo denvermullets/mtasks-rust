@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::api::dto::{CommentDto, IssueDto, LabelDto, LaneDto, MemberDto, ProjectDto};
 use crate::api::error::ApiError;
-use crate::db::models::{
+use jait_core::models::{
     Comment, CommentOwner, Issue, Label, Lane, Member, Priority, Project,
 };
 
@@ -282,7 +282,7 @@ mod tests {
         require_remote, AttachmentDto, IssueRef, LabelRef, ParentIssueRef, ProjectRef, RecordRef, TeamDto,
         TeamKeyRef,
     };
-    use crate::db::models::{ProjectStatus, RoadmapCommitment, Team};
+    use jait_core::models::{ProjectStatus, RoadmapCommitment, Team};
     use crate::db::migrations;
     use rusqlite::Connection;
 

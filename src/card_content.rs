@@ -10,7 +10,7 @@
 //! [`Anchor`] variant, one arm in [`Anchor::from_link`] and one in
 //! [`content_for`].
 
-use crate::db::models::{Issue, Lane, Member, Priority, Project, ProjectStatus, Team};
+use jait_core::models::{Issue, Lane, Member, Priority, Project, ProjectStatus, Team};
 use crate::lane_icon::{icon_for, LaneIcon};
 use crate::mentions::LinkTarget;
 

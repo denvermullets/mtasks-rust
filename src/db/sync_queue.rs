@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rusqlite::{params, Connection, Result};
 
-use super::models::SyncQueueEntry;
+use jait_core::models::SyncQueueEntry;
 
 static LOCAL_WRITE: AtomicBool = AtomicBool::new(false);
 

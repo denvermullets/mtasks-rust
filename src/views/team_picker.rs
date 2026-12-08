@@ -3,7 +3,7 @@ use crate::views::text;
 use iced::{Border, Element, Length, Theme};
 
 use crate::app::Message;
-use crate::db::models::Team;
+use jait_core::models::Team;
 use crate::theme as t;
 
 /// Teams an issue in `source_team_id` can move to: every other live team.

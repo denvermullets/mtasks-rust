@@ -21,7 +21,7 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::Size;
 
-use crate::db::models::{Issue, Label, Member, Priority};
+use jait_core::models::{Issue, Label, Member, Priority};
 use crate::db::queries::BlockCounts;
 use crate::display::{CardProperty, GroupBy};
 use crate::scroll;

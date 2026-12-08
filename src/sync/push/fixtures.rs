@@ -31,7 +31,7 @@ pub(super) fn project_comment_fixture(project_remote: Option<i64>) -> Connection
              VALUES ('p1', {remote}, 't1', 'P', 'x', 'x')"
         ),
     );
-    let c = crate::db::models::Comment {
+    let c = jait_core::models::Comment {
         id: "pc".into(),
         remote_id: None,
         issue_id: None,

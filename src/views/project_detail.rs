@@ -5,7 +5,7 @@ use iced::{Alignment, Border, Element, Length, Theme};
 use crate::app::Message;
 use crate::views::fade_link::fade_link;
 use crate::scroll::{track, ScrollKey};
-use crate::db::models::{Comment, Issue, Label, Lane, Member, Priority, Project, ProjectStatus, Team};
+use jait_core::models::{Comment, Issue, Label, Lane, Member, Priority, Project, ProjectStatus, Team};
 use crate::views::labels as labels_view;
 use crate::theme::{self as t, radius, space, type_scale};
 use crate::views::issue_detail::{new_comment_composer, push_thread, CommentAttachments, ThreadCtx};

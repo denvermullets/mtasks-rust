@@ -8,7 +8,7 @@ use iced::{event, Element, Length, Subscription, Task, Theme};
 use crate::api::{ApiClient, ApiError, CommentDto, TeamDto};
 use crate::config::{self, Config};
 use crate::csv_io;
-use crate::db::models::{
+use jait_core::models::{
     Comment, Issue, IssueDependency, Label, Lane, Member, Priority, Project, ProjectStatus,
     RoadmapCommitment, Team,
 };
@@ -1314,7 +1314,7 @@ pub struct App {
     /// Hierarchy outline nodes toggled away from their default open state.
     map_flipped: HashSet<String>,
     /// Every stored dependency; feeds the board's dependency lines.
-    board_deps: Vec<crate::db::models::IssueDependency>,
+    board_deps: Vec<jait_core::models::IssueDependency>,
     /// Members of the open detail's own team: what its bodies and comments
     /// resolve mentions against. Not `members`, which is the selected team's
     /// (or every team's in My Issues). Empty outside a detail view.
@@ -7614,7 +7614,7 @@ impl App {
                     let conn = self.db();
                     crate::sync::dto_rows::merge_comment_tree(
                         &conn,
-                        &crate::db::models::CommentOwner::Issue(issue_id),
+                        &jait_core::models::CommentOwner::Issue(issue_id),
                         dtos,
                         None,
                     );
@@ -7628,7 +7628,7 @@ impl App {
                     let conn = self.db();
                     crate::sync::dto_rows::merge_comment_tree(
                         &conn,
-                        &crate::db::models::CommentOwner::Project(project_id),
+                        &jait_core::models::CommentOwner::Project(project_id),
                         dtos,
                         None,
                     );

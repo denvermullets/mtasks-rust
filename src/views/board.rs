@@ -7,7 +7,7 @@ use iced::{Border, Element, Length, Theme};
 
 use crate::app::Message;
 use crate::scroll::{track, ScrollKey};
-use crate::db::models::{Issue, Label, Lane, Member, Project, Team};
+use jait_core::models::{Issue, Label, Lane, Member, Project, Team};
 use crate::db::queries::BlockCounts;
 use crate::display::{self, Column as BoardColumn, DisplayOptions};
 use crate::scroll;

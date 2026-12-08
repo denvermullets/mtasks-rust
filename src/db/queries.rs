@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use rusqlite::{params, Connection, OptionalExtension, Result};
 
 use super::activity::{self, Source};
-use super::models::{Comment, CommentOwner, Issue, IssueDependency, Label, Lane, Member, Project, Team};
+use jait_core::models::{Comment, CommentOwner, Issue, IssueDependency, Label, Lane, Member, Project, Team};
 
 // ── Teams ──
 
@@ -3051,13 +3051,13 @@ mod tests {
         insert_comment(&conn, &c).unwrap();
 
         let got = get_comment(&conn, "pc1").unwrap().unwrap();
-        assert_eq!(got.owner(), crate::db::models::CommentOwner::Project("p1".into()));
+        assert_eq!(got.owner(), jait_core::models::CommentOwner::Project("p1".into()));
         assert_eq!(got.issue_id, None);
         // Issue comment queries don't pick it up.
         assert!(comments_for_issue(&conn, "i1").unwrap().is_empty());
 
         let issue_comment = make_comment("ic1", None, "x", NOW);
-        assert_eq!(issue_comment.owner(), crate::db::models::CommentOwner::Issue("i1".into()));
+        assert_eq!(issue_comment.owner(), jait_core::models::CommentOwner::Issue("i1".into()));
     }
 
     #[test]
@@ -3658,7 +3658,7 @@ mod tests {
         assert!(s.parent_cleared);
     }
 
-    fn move_entries(conn: &Connection) -> Vec<crate::db::models::SyncQueueEntry> {
+    fn move_entries(conn: &Connection) -> Vec<jait_core::models::SyncQueueEntry> {
         crate::db::sync_queue::pending_entries(conn)
             .unwrap()
             .into_iter()

@@ -24,7 +24,7 @@
 
 use std::collections::HashSet;
 
-use crate::db::models::Team;
+use jait_core::models::Team;
 use crate::db::sidebar_layout::StoredSidebar;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

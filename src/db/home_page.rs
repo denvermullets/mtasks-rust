@@ -6,7 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension, Result};
 
 use crate::api::HomePageDto;
 use crate::db::dashboards::Dashboard;
-use crate::db::models::Team;
+use jait_core::models::Team;
 use crate::db::saved_views::SavedView;
 
 /// Queue `entity_type` for a locally-set Home page awaiting push.
@@ -565,8 +565,8 @@ mod tests {
         assert_eq!(get(&conn).unwrap(), Some(HomePage { target: HomeTarget::View(2) }));
     }
 
-    fn team(id: &str, remote: Option<i64>, archived: bool) -> crate::db::models::Team {
-        crate::db::models::Team {
+    fn team(id: &str, remote: Option<i64>, archived: bool) -> jait_core::models::Team {
+        jait_core::models::Team {
             id: id.into(),
             name: id.into(),
             identifier: id.into(),
@@ -594,7 +594,7 @@ mod tests {
         Some(HomePage { target: HomeTarget::from_wire(kind, id).unwrap_or(HomeTarget::Dashboard(-1)) })
     }
 
-    fn fixture() -> (Vec<crate::db::models::Team>, std::collections::HashMap<String, Vec<crate::db::saved_views::SavedView>>) {
+    fn fixture() -> (Vec<jait_core::models::Team>, std::collections::HashMap<String, Vec<crate::db::saved_views::SavedView>>) {
         let teams = vec![team("a", Some(1), false), team("b", Some(2), false)];
         let views = std::collections::HashMap::from([("b".to_string(), vec![sv("v1", "b", Some(50))])]);
         (teams, views)

@@ -16,7 +16,7 @@ use crate::app::Message;
 use crate::scroll::{track, ScrollKey};
 use crate::dashboard_eval::{self, AssigneeFilter, Evaluation, Filter, GroupResult, Header, Sort};
 use crate::db::dashboards::{Dashboard, MoveDirection};
-use crate::db::models::Issue;
+use jait_core::models::Issue;
 use crate::fonts;
 use crate::scroll;
 use crate::theme::{self as t, radius, space, type_scale};

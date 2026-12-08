@@ -3,7 +3,7 @@ use crate::views::{checkbox, text};
 use iced::{Alignment, Border, Element, Length, Theme};
 
 use crate::app::Message;
-use crate::db::models::{Issue, Label, Lane, Member, Priority, Project};
+use jait_core::models::{Issue, Label, Lane, Member, Priority, Project};
 use crate::theme::{self as t, radius, space, type_scale};
 use crate::views::dropdown::dropdown;
 use crate::form_focus::{self, MenuId, Stop};

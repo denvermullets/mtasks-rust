@@ -419,7 +419,7 @@ mod tests {
         assert_eq!(page_meta(&h).0, None);
     }
     use crate::api::ProjectDto;
-    use crate::db::models::ProjectStatus;
+    use jait_core::models::ProjectStatus;
 
     fn project_json(id: i64, status: &str) -> String {
         format!(

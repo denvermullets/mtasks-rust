@@ -7,7 +7,7 @@ use crate::scroll::{track, ScrollKey};
 use crate::db::attachments::Attachment;
 use crate::files::images::ImageStore;
 use crate::db::activity::{self, ActivityItem, ItemOrigin, TimelineItem};
-use crate::db::models::{Comment, Issue, Lane, Member, Project, Team};
+use jait_core::models::{Comment, Issue, Lane, Member, Project, Team};
 use crate::db::queries::{DependencyGroups, DependencyLink};
 use crate::mentions::{EditorTarget, Reference, SuggestState};
 use crate::theme::{self as t, radius, space, type_scale};

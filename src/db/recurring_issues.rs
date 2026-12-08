@@ -8,7 +8,7 @@
 use rusqlite::{params, Connection, OptionalExtension, Result, Row};
 use uuid::Uuid;
 
-use super::models::Priority;
+use jait_core::models::Priority;
 use super::queries::{
     find_label_by_remote_id, find_lane_by_remote_id, find_member_by_remote_id,
     find_project_by_remote_id, get_pull_cursor, set_pull_cursor,

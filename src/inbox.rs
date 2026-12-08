@@ -66,7 +66,7 @@ pub fn empty_message(filter: Filter) -> &'static str {
 #[derive(Debug, PartialEq)]
 pub enum OpenTarget {
     /// The issue is already in the local mirror.
-    Local(Box<crate::db::models::Issue>),
+    Local(Box<jait_core::models::Issue>),
     /// Not mirrored (e.g. outside the synced window): one-shot fetch it.
     Fetch { team_remote_id: i64, local_team_id: String, issue_remote_id: i64 },
     /// No issue on the Notification, or its team isn't known locally.

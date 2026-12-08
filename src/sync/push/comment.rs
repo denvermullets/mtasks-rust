@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use crate::api::{ApiClient, ApiError, CommentParams, CommentTarget, comments};
 use crate::db::{attachments, queries};
 use crate::db::attachments::{Attachment, UploadState};
-use crate::db::models::CommentOwner;
+use jait_core::models::CommentOwner;
 use crate::sync::engine::open;
 use super::attachment::{InlineImages, prepare_body, settle_inline};
 use super::issue::move_order;
@@ -196,7 +196,7 @@ pub(super) fn comment_delete_outcome(result: Result<(), ApiError>, team_remote_i
 
 fn resolve_comment_parent(
     conn: &rusqlite::Connection,
-    comment: &crate::db::models::Comment,
+    comment: &jait_core::models::Comment,
 ) -> Result<Option<i64>, Outcome> {
     let Some(parent_local) = comment.parent_id.as_deref() else {
         return Ok(None);
@@ -259,8 +259,8 @@ mod tests {
 
     fn reply_fixture(
         parent_remote: Option<i64>,
-    ) -> (rusqlite::Connection, crate::db::models::Comment) {
-        use crate::db::models::Comment;
+    ) -> (rusqlite::Connection, jait_core::models::Comment) {
+        use jait_core::models::Comment;
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::db::migrations::run(&conn).unwrap();
         conn.execute_batch("PRAGMA foreign_keys=OFF;").unwrap();
@@ -301,7 +301,7 @@ mod tests {
         if let Some(r) = parent_remote {
             queries::set_comment_remote_id(conn, "pc", r).unwrap();
         }
-        let reply = crate::db::models::Comment {
+        let reply = jait_core::models::Comment {
             id: "pr".into(),
             remote_id: None,
             issue_id: None,
@@ -361,7 +361,7 @@ mod tests {
     fn issue_comment_create_still_posts_to_the_issue_path() {
         let conn = setup_labels_db();
         exec(&conn, "UPDATE issues SET remote_id = 55 WHERE id = 'i1'");
-        let c = crate::db::models::Comment {
+        let c = jait_core::models::Comment {
             id: "ic".into(),
             remote_id: None,
             issue_id: Some("i1".into()),

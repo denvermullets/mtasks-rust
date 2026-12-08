@@ -12,7 +12,7 @@ mod pending;
 
 use pending::{describe, priority_label, EventKind};
 pub use pending::{record_changes, record_dependency, Source};
-use super::models::Priority;
+use jait_core::models::Priority;
 use crate::api::activity::{
     ActivityActor, ActivityEntry, ActivityRef, ChangeValue, DependencyDirection, DependencyEvent,
     DependencyKind, FieldChange,
@@ -388,7 +388,7 @@ pub fn activity_for_issue(conn: &Connection, issue_id: &str) -> Result<Vec<Activ
 pub enum TimelineItem<'a> {
     Activity(&'a ActivityItem),
     /// A top-level comment with its replies as `(depth, comment)` in display order.
-    Thread(Vec<(usize, &'a crate::db::models::Comment)>),
+    Thread(Vec<(usize, &'a jait_core::models::Comment)>),
 }
 
 /// Interleave Activity lines with comment threads by time. The lines keep their
@@ -396,9 +396,9 @@ pub enum TimelineItem<'a> {
 /// than its first comment, so a line wins a timestamp tie.
 pub fn timeline<'a>(
     items: &'a [ActivityItem],
-    comments: &'a [crate::db::models::Comment],
+    comments: &'a [jait_core::models::Comment],
 ) -> Vec<TimelineItem<'a>> {
-    use crate::db::models::Comment;
+    use jait_core::models::Comment;
     let mut threads: Vec<Vec<(usize, &Comment)>> = Vec::new();
     for (depth, c) in Comment::thread_order(comments) {
         if depth == 0 {
@@ -1442,7 +1442,7 @@ mod jrst143_tests {
 #[cfg(test)]
 mod jrst142_tests {
     use super::*;
-    use crate::db::models::IssueDependency;
+    use jait_core::models::IssueDependency;
     use crate::db::{migrations, queries};
 
     fn mem() -> Connection {
@@ -1616,7 +1616,7 @@ mod jrst144_tests {
 #[cfg(test)]
 mod jrst151_tests {
     use super::*;
-    use crate::db::models::Comment;
+    use jait_core::models::Comment;
 
     fn item(k: &str, at: &str) -> ActivityItem {
         ActivityItem {

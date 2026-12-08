@@ -11,7 +11,7 @@ use crate::api::{
 };
 use crate::api::dto::{CommentDto, IssueDto, ProjectDto, PulledDependency};
 use crate::db::{queries, sync_queue, team_purge};
-use crate::db::models::{CommentOwner, Issue, Project};
+use jait_core::models::{CommentOwner, Issue, Project};
 use crate::sync::cursor;
 use crate::sync::push::entry_scope;
 use crate::sync::engine::{
@@ -367,10 +367,10 @@ async fn pull_teams(client: &ApiClient, files_root: &Path) -> Result<TeamsPulled
         }
 
         let newly_mirrored = existing.is_none();
-        let team = crate::db::models::Team::from(dto.clone());
+        let team = jait_core::models::Team::from(dto.clone());
         let team = if let Some(local) = existing {
             // Reuse the local UUID so foreign keys (lanes/issues/etc.) stay valid.
-            crate::db::models::Team {
+            jait_core::models::Team {
                 id: local.id,
                 ..team
             }
@@ -1744,7 +1744,7 @@ mod tests {
         let reply = queries::find_comment_by_remote_id(&conn, 2).unwrap().unwrap();
         assert_eq!(top.parent_id, None);
         assert_eq!(reply.parent_id.as_deref(), Some(top.id.as_str()));
-        assert_eq!(top.owner(), crate::db::models::CommentOwner::Project("p1".into()));
+        assert_eq!(top.owner(), jait_core::models::CommentOwner::Project("p1".into()));
     }
 
     #[test]

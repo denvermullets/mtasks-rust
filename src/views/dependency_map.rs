@@ -11,7 +11,7 @@ use iced::widget::{button, column, container, row};
 use iced::{Alignment, Border, Color, Element, Length, Theme};
 
 use crate::app::{DependencyMapTab, Message, MAX_DEPENDENCY_DEPTH};
-use crate::db::models::{Issue, IssueDependency, Label, Lane, Member, Team};
+use jait_core::models::{Issue, IssueDependency, Label, Lane, Member, Team};
 use crate::dep_connectors::{ConnectorKind, DrawOptions, EdgeSpec};
 use crate::dep_graph::{self, IssueGraph};
 use crate::hierarchy::{Hierarchy, Tree, MAX_DEPTH};

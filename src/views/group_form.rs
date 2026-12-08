@@ -11,7 +11,7 @@ use iced::{Element, Length, Theme};
 
 use crate::app::Message;
 use crate::db::dashboards::{GroupDraft, GroupSource, SourceType, GROUP_SWATCHES};
-use crate::db::models::{Label, Project, ProjectStatus, Team};
+use jait_core::models::{Label, Project, ProjectStatus, Team};
 use crate::theme as t;
 
 const NAME_KEY: &str = "dashboard-group-name";

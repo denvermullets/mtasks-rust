@@ -5,7 +5,7 @@
 //! called from `palette_results`.
 
 use crate::app::View;
-use crate::db::models::Team;
+use jait_core::models::Team;
 use crate::db::queries::{SearchableIssue, SearchableProject};
 use crate::issue_match::IssueQuery;
 use crate::terminal_list::{Dot, ProgramKind};
@@ -817,7 +817,7 @@ fn push_dashboards(needle: &str, data: &PaletteData, rows: &mut Vec<PaletteRow>)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::models::Issue;
+    use jait_core::models::Issue;
 
     fn team(id: &str, name: &str, ident: &str) -> Team {
         Team {

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::api::error::ApiError;
-use crate::db::models::{ProjectStatus, RoadmapCommitment, Team};
+use jait_core::models::{ProjectStatus, RoadmapCommitment, Team};
 
 // ── Reference shapes used inside Issue/Project/Comment serializers ──
 

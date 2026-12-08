@@ -6,7 +6,7 @@ use crate::views::{checkbox, text};
 use iced::{Alignment, Border, Element, Length, Theme};
 
 use crate::app::Message;
-use crate::db::models::{Label, Lane, Member, Project};
+use jait_core::models::{Label, Lane, Member, Project};
 use crate::display::{
     merged_status_options, CardProperty, LaneChoice, CompletedFilter, DisplayOptions, FilterField, Filters, GroupBy, OrderBy,
     SubGroup, ViewMode, PRIORITY_TITLES,

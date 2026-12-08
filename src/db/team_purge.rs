@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use rusqlite::{params, Connection, Result, Transaction, TransactionBehavior};
 
-use super::models::SyncQueueEntry;
+use jait_core::models::SyncQueueEntry;
 use super::{queries, sync_queue};
 
 /// A team removed from the local database.

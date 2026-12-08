@@ -8,7 +8,7 @@ use iced::{Alignment, Border, Color, Element, Length, Point, Rectangle, Renderer
 
 use crate::app::Message;
 use crate::scroll::{track, ScrollKey};
-use crate::db::models::{Issue, Project, ProjectStatus, RoadmapCommitment, Team};
+use jait_core::models::{Issue, Project, ProjectStatus, RoadmapCommitment, Team};
 use crate::views::progress_chart;
 use crate::theme::{self as t, radius, space};
 use crate::views::dropdown::dropdown;

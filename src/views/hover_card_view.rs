@@ -153,7 +153,7 @@ fn member_card<'a>(member: &MemberCard) -> Element<'a, Message> {
 const PROGRESS_HEIGHT: f32 = 6.0;
 
 /// The web's status label: the status, capitalized, or "No status".
-fn status_label(status: Option<crate::db::models::ProjectStatus>) -> String {
+fn status_label(status: Option<jait_core::models::ProjectStatus>) -> String {
     let Some(status) = status else { return "No status".to_string() };
     let raw = status.as_str();
     let mut chars = raw.chars();
@@ -329,7 +329,7 @@ fn initials_badge<'a>(name: &str) -> Element<'a, Message> {
 mod tests {
     use super::*;
     use crate::body_hover::LaneInfo;
-    use crate::db::models::Priority;
+    use jait_core::models::Priority;
     use crate::lane_icon::LaneIcon;
 
     fn card() -> IssueCard {
@@ -352,7 +352,7 @@ mod tests {
 
     #[test]
     fn status_labels_match_the_web() {
-        use crate::db::models::ProjectStatus;
+        use jait_core::models::ProjectStatus;
         assert_eq!(status_label(Some(ProjectStatus::Started)), "Started");
         assert_eq!(status_label(Some(ProjectStatus::Cancelled)), "Cancelled");
         assert_eq!(status_label(None), "No status");

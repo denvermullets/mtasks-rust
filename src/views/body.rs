@@ -20,7 +20,7 @@ use crate::app::Message;
 use crate::body_cache::Parsed;
 use crate::document::{self, Block};
 use crate::highlight::Role;
-use crate::db::models::{Issue, Member, Team};
+use jait_core::models::{Issue, Member, Team};
 use crate::files::images::{ImageState, ImageStore};
 use crate::files::inline;
 use crate::fonts;

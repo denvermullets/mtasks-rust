@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 use crate::api::{ApiClient, ProjectParams, projects};
 use crate::db::{attachments, queries};
-use crate::db::models::{Priority, Project};
+use jait_core::models::{Priority, Project};
 use crate::sync::engine::open;
 use super::attachment::{InlineImages, prepare_body, settle_inline};
 use super::outcome::{Outcome, Prep, classify, classify_in_team};

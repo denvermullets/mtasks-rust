@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::db::models::{Issue, Label, Lane, Member, Project, ProjectStatus, Team};
+use jait_core::models::{Issue, Label, Lane, Member, Project, ProjectStatus, Team};
 use crate::lane_icon::{icon_for, LaneIcon};
 
 /// Key used for the "none" bucket of an axis (unassigned, no project, ...).

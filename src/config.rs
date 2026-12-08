@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::db::models::{Label, Lane, Member, Project};
+use jait_core::models::{Label, Lane, Member, Project};
 use crate::display::{DisplayOptions, Filters};
 use crate::updater::manifest::ReleaseNotes;
 use crate::updater::machine::{Event, FailureKind, LastFailure, UpdaterState};

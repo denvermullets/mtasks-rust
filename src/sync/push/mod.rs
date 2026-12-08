@@ -31,7 +31,7 @@ mod fixtures;
 
 use crate::api::ApiClient;
 use crate::db::{attachments, dashboards, queries, sync_queue};
-use crate::db::models::SyncQueueEntry;
+use jait_core::models::SyncQueueEntry;
 use crate::sync::engine::{
     CycleCtx, PushPause, SyncEngine, SyncErrorKind, SyncFailure, SyncReport, open,
     read_only_report, sync_log,

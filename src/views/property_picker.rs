@@ -15,7 +15,7 @@ use crate::views::text;
 use iced::{Alignment, Border, Color, Element, Length, Padding, Point, Rectangle, Size, Theme};
 
 use crate::app::Message;
-use crate::db::models::{Label, Lane, Priority, Project};
+use jait_core::models::{Label, Lane, Priority, Project};
 use crate::theme::{self as t, radius, type_scale};
 
 /// Rails' `w-80`.

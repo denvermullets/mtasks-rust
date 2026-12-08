@@ -425,7 +425,7 @@ impl DepLines {
     }
 
     /// Build from the stored dependencies and the ids of the cards on screen.
-    pub fn new<I, S>(visible_ids: I, deps: &[crate::db::models::IssueDependency]) -> Self
+    pub fn new<I, S>(visible_ids: I, deps: &[jait_core::models::IssueDependency]) -> Self
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
@@ -524,8 +524,8 @@ mod tests {
         Rectangle { x, y, width: w, height: h }
     }
 
-    fn dep(from: &str, to: &str, kind: &str) -> crate::db::models::IssueDependency {
-        crate::db::models::IssueDependency {
+    fn dep(from: &str, to: &str, kind: &str) -> jait_core::models::IssueDependency {
+        jait_core::models::IssueDependency {
             id: format!("{from}-{to}"),
             remote_id: None,
             blocking_issue_id: from.into(),

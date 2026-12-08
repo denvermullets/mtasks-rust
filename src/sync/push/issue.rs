@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 use crate::api::{ApiClient, ApiError, IssueParams, issues};
 use crate::db::{attachments, queries, sync_queue};
-use crate::db::models::{Issue, Priority};
+use jait_core::models::{Issue, Priority};
 use crate::sync::engine::{CycleCtx, open};
 use super::attachment::{InlineImages, prepare_body, settle_inline};
 use super::outcome::{

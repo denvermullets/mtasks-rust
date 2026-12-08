@@ -324,7 +324,7 @@ mod tests {
         assert!(!s.groups[1].collapsed);
     }
 
-    fn queued(conn: &Connection) -> Vec<crate::db::models::SyncQueueEntry> {
+    fn queued(conn: &Connection) -> Vec<jait_core::models::SyncQueueEntry> {
         crate::db::sync_queue::pending_entries(conn).unwrap()
     }
 

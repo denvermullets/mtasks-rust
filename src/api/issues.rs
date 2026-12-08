@@ -3,7 +3,7 @@ use serde::Serialize;
 use super::{encode_query_value, ApiClient, ApiError, IssueDto, Page};
 
 /// Body for create/update — fields match Rails `IssuesController` strong params.
-/// Use [`crate::db::models::Priority::as_rails_str`] to populate `priority`.
+/// Use [`jait_core::models::Priority::as_rails_str`] to populate `priority`.
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct IssueParams {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -139,7 +139,7 @@ pub async fn move_to_team(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::models::Priority;
+    use jait_core::models::Priority;
 
     #[test]
     fn move_path_and_body_target_the_source_team() {
