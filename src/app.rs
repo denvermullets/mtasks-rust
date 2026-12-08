@@ -7608,7 +7608,7 @@ impl App {
             Message::CommentsFetched(issue_id, result) => {
                 if let Ok(dtos) = result {
                     let conn = self.db();
-                    crate::api::dto::merge_comment_tree(
+                    crate::sync::dto_rows::merge_comment_tree(
                         &conn,
                         &crate::db::models::CommentOwner::Issue(issue_id),
                         dtos,
@@ -7622,7 +7622,7 @@ impl App {
             Message::ProjectCommentsFetched(project_id, result) => {
                 if let Ok(dtos) = result {
                     let conn = self.db();
-                    crate::api::dto::merge_comment_tree(
+                    crate::sync::dto_rows::merge_comment_tree(
                         &conn,
                         &crate::db::models::CommentOwner::Project(project_id),
                         dtos,
