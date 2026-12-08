@@ -3663,7 +3663,7 @@ impl App {
             self.push_toast("Sign in to open files", ToastKind::Error, false);
             return Task::none();
         }
-        let cache = crate::files::cache::FileCache::at_default_root();
+        let cache = crate::files::cache::FileCache::new(crate::config::files_root());
         if let Ok(Some(path)) = cache.get(&self.db(), &key) {
             self.open_cached_attachment(&att, &key, &path);
             return Task::none();
@@ -3703,7 +3703,7 @@ impl App {
             self.images.set_failed(&key);
             return Task::none();
         }
-        let cache = crate::files::cache::FileCache::at_default_root();
+        let cache = crate::files::cache::FileCache::new(crate::config::files_root());
         if let Ok(Some(path)) = cache.get(&self.db(), &key) {
             self.images.set_ready(&key, path);
             return Task::none();
@@ -3738,7 +3738,7 @@ impl App {
             self.images.set_failed(&key);
             return Task::none();
         }
-        let cache = crate::files::cache::FileCache::at_default_root();
+        let cache = crate::files::cache::FileCache::new(crate::config::files_root());
         if let Ok(Some(path)) = cache.get(&self.db(), &key) {
             self.images.set_ready(&key, path);
             return Task::none();
@@ -3867,7 +3867,7 @@ impl App {
         key: &str,
         cached: &std::path::Path,
     ) {
-        let root = crate::files::default_root();
+        let root = crate::config::files_root();
         let opened = crate::files::open::materialize(&root, key, &att.filename, cached)
             .and_then(|p| crate::files::open::open_in_default_app(&p));
         if let Err(e) = opened {
@@ -5254,7 +5254,10 @@ impl App {
                 self.last_sync_error = None;
                 return match kind {
                     CycleKind::Full => Task::perform(
-                        async move { SyncEngine::full_cycle(&client).await },
+                        {
+                            let files_root = crate::config::files_root();
+                            async move { SyncEngine::full_cycle(&client, &files_root).await }
+                        },
                         Message::SyncCompleted,
                     ),
                     CycleKind::PushOnly => Task::perform(
@@ -5283,7 +5286,7 @@ impl App {
     /// The token lost access: delete the file cache (never the outbox) and
     /// forget what is on screen, so cached files are no longer reachable.
     fn lock_files(&mut self) {
-        let _ = crate::files::cache::FileCache::at_default_root().clear(&self.db());
+        let _ = crate::files::cache::FileCache::new(crate::config::files_root()).clear(&self.db());
         self.images.clear();
     }
 
@@ -7337,7 +7340,7 @@ impl App {
                         let conn = self.db();
                         let intake = crate::files::intake::queue_files(
                             &conn,
-                            &crate::files::outbox::default_root(),
+                            &crate::files::outbox_dir(&crate::config::files_root()),
                             crate::db::attachments::OwnerKind::Issue,
                             id,
                             &form.files,
@@ -7540,7 +7543,7 @@ impl App {
                 };
                 match target {
                     Some((key, name, cached)) => {
-                        let root = crate::files::default_root();
+                        let root = crate::config::files_root();
                         let opened = crate::files::open::materialize(&root, &key, &name, &cached)
                             .and_then(|p| crate::files::open::open_in_default_app(&p));
                         if let Err(e) = opened {
@@ -7571,7 +7574,7 @@ impl App {
             Message::AttachmentDownloaded(att, result) => match result {
                 Ok(bytes) => {
                     let conn = self.db();
-                    let cache = crate::files::cache::FileCache::at_default_root();
+                    let cache = crate::files::cache::FileCache::new(crate::config::files_root());
                     let key = crate::files::open::blob_key(&att).unwrap_or_default();
                     match cache.put(&conn, &key, &bytes) {
                         Ok(path) => self.open_cached_attachment(&att, &key, &path),
@@ -7589,7 +7592,7 @@ impl App {
                 ),
             },
             Message::ImageFetched(key, result) => {
-                let cache = crate::files::cache::FileCache::at_default_root();
+                let cache = crate::files::cache::FileCache::new(crate::config::files_root());
                 match result.map_err(|e| e.to_string()).and_then(|bytes| {
                     cache.put(&self.db(), &key, &bytes).map_err(|e| e.to_string())
                 }) {
@@ -8836,7 +8839,7 @@ impl App {
                 let conn = self.db();
                 match crate::files::paste::paste_image_placeholder(
                     &conn,
-                    &crate::files::outbox::default_root(),
+                    &crate::files::outbox_dir(&crate::config::files_root()),
                     crate::db::attachments::OwnerKind::Issue,
                     &issue_id,
                     &png,
@@ -8866,7 +8869,7 @@ impl App {
                 let conn = self.db();
                 match crate::files::paste::paste_image_placeholder(
                     &conn,
-                    &crate::files::outbox::default_root(),
+                    &crate::files::outbox_dir(&crate::config::files_root()),
                     crate::db::attachments::OwnerKind::Issue,
                     &owner,
                     &png,
@@ -8896,7 +8899,7 @@ impl App {
                 let conn = self.db();
                 match crate::files::paste::paste_image_placeholder(
                     &conn,
-                    &crate::files::outbox::default_root(),
+                    &crate::files::outbox_dir(&crate::config::files_root()),
                     crate::db::attachments::OwnerKind::Project,
                     &project_id,
                     &png,
@@ -8928,7 +8931,7 @@ impl App {
                 let owner = if reply { d.files.reply_id.clone() } else { d.files.comment_id.clone() };
                 match crate::files::paste::paste_image_placeholder(
                     &conn,
-                    &crate::files::outbox::default_root(),
+                    &crate::files::outbox_dir(&crate::config::files_root()),
                     crate::db::attachments::OwnerKind::Comment,
                     &owner,
                     &png,
@@ -8990,7 +8993,7 @@ impl App {
                 let conn = self.db();
                 let intake = crate::files::intake::queue_files(
                     &conn,
-                    &crate::files::outbox::default_root(),
+                    &crate::files::outbox_dir(&crate::config::files_root()),
                     owner_kind,
                     &owner_id,
                     &paths,
@@ -9028,7 +9031,7 @@ impl App {
                 };
                 let intake = crate::files::intake::queue_files(
                     &conn,
-                    &crate::files::outbox::default_root(),
+                    &crate::files::outbox_dir(&crate::config::files_root()),
                     crate::db::attachments::OwnerKind::Comment,
                     &d.files.comment_id,
                     &paths,

@@ -437,6 +437,15 @@ impl Config {
     }
 }
 
+/// Root folder for all Files storage (file cache and upload outbox). The
+/// desktop resolves it here and injects it into the files and sync code.
+pub fn files_root() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(APP_DIR)
+        .join("files")
+}
+
 pub fn config_path() -> PathBuf {
     let dir = dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))

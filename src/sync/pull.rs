@@ -1,6 +1,7 @@
 //! Pull half of the sync engine: merges Rails data into local SQLite.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use rusqlite::Connection;
 
@@ -106,7 +107,7 @@ impl SyncEngine {
     /// Returns a [`PullOutcome`] summarizing row counts plus the local UUID of
     /// the locally-seeded "My Project" team if pull determined it was redundant
     /// (the caller uses this to repoint `selected_team_id`).
-    pub async fn pull(client: &ApiClient, ctx: &CycleCtx) -> PullOutcome {
+    pub async fn pull(client: &ApiClient, ctx: &CycleCtx, files_root: &Path) -> PullOutcome {
         let mut report = SyncReport::default();
         let mut deleted_teams = Vec::new();
 
@@ -142,7 +143,7 @@ impl SyncEngine {
         }
 
         // Phase 2: refresh teams (and discover any new ones the token can see).
-        match pull_teams(client).await {
+        match pull_teams(client, files_root).await {
             Ok(pulled) => {
                 deleted_teams = pulled.deleted;
                 report.notices = pulled.notices;
@@ -339,7 +340,7 @@ struct TeamsPulled {
     notices: Vec<String>,
 }
 
-async fn pull_teams(client: &ApiClient) -> Result<TeamsPulled, String> {
+async fn pull_teams(client: &ApiClient, files_root: &Path) -> Result<TeamsPulled, String> {
     let dtos = teams::list(client)
         .await
         .map_err(|e| format!("teams: {e}"))?;
@@ -386,7 +387,7 @@ async fn pull_teams(client: &ApiClient) -> Result<TeamsPulled, String> {
     drop(conn);
 
     let conn = open()?;
-    let mut pulled = reconcile_teams(&conn, &active_ids);
+    let mut pulled = reconcile_teams(&conn, &active_ids, files_root);
 
     // Once we've confirmed Rails has at least one team for this token, the
     // locally-seeded "My Project" placeholder is redundant. Cleanup is gated
@@ -405,7 +406,7 @@ async fn pull_teams(client: &ApiClient) -> Result<TeamsPulled, String> {
 
 /// Apply a successful `/teams` response: restore listed teams, purge unlisted
 /// ones and clear the files they leave behind.
-fn reconcile_teams(conn: &Connection, listed: &[i64]) -> TeamsPulled {
+fn reconcile_teams(conn: &Connection, listed: &[i64], files_root: &Path) -> TeamsPulled {
     let reconciled = match team_purge::reconcile_listed_teams(conn, listed) {
         Ok(r) => r,
         Err(e) => {
@@ -422,17 +423,17 @@ fn reconcile_teams(conn: &Connection, listed: &[i64]) -> TeamsPulled {
         }
     }
     let notices = reconciled.notices();
-    TeamsPulled { deleted: remove_purged_files(conn, reconciled.purged), notices }
+    TeamsPulled { deleted: remove_purged_files(conn, files_root, reconciled.purged), notices }
 }
 
 /// Delete what a purge leaves on disk: staged uploads, and the file cache so
 /// cached bytes don't stay reachable. The cache isn't indexed by team, so all of
 /// it goes; anything still needed downloads again. Returns the purged local ids.
-fn remove_purged_files(conn: &Connection, purged: Vec<team_purge::PurgedTeam>) -> Vec<String> {
+fn remove_purged_files(conn: &Connection, files_root: &Path, purged: Vec<team_purge::PurgedTeam>) -> Vec<String> {
     if purged.is_empty() {
         return Vec::new();
     }
-    if let Err(e) = crate::files::cache::FileCache::at_default_root().clear(conn) {
+    if let Err(e) = crate::files::cache::FileCache::new(files_root).clear(conn) {
         sync_log("phase=pull_teams", "cache_clear_failed", &e.to_string());
     }
     purged
@@ -1373,6 +1374,25 @@ mod tests {
     }
 
     #[test]
+    fn purging_a_team_clears_the_cache_under_the_injected_root() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        let root = std::env::temp_dir().join(format!("pull-root-{}", uuid::Uuid::new_v4()));
+        let cache = crate::files::cache::FileCache::new(&root);
+        let path = cache.put(&conn, "blob-1", b"bytes").unwrap();
+        assert!(path.exists());
+        let purged = vec![team_purge::PurgedTeam {
+            team_id: "gone".into(),
+            team_name: "Gone".into(),
+            dropped_edits: Vec::new(),
+            outbox_paths: Vec::new(),
+        }];
+        assert_eq!(remove_purged_files(&conn, &root, purged), vec!["gone".to_string()]);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn pull_targets_follow_token_team_ids() {
         let conn = Connection::open_in_memory().unwrap();
         crate::db::migrations::run(&conn).unwrap();
@@ -2050,14 +2070,14 @@ mod issue_pull_live {
         const DUPLICATES: &str = "SELECT COUNT(*) FROM (SELECT remote_id FROM issues
             WHERE remote_id IS NOT NULL GROUP BY remote_id HAVING COUNT(*) > 1)";
 
-        let report = SyncEngine::full_cycle(&client).await;
+        let report = SyncEngine::full_cycle(&client, &std::env::temp_dir()).await;
         assert_eq!(report.pull.last_error, None);
         let full = count("SELECT COUNT(*) FROM issues");
         assert!(full > 0, "the local server should have issues to pull");
         assert_eq!(count(DUPLICATES), 0);
         eprintln!("full pull: {full} issues");
 
-        let report = SyncEngine::full_cycle(&client).await;
+        let report = SyncEngine::full_cycle(&client, &std::env::temp_dir()).await;
         assert_eq!(report.pull.last_error, None);
         assert_eq!(count("SELECT COUNT(*) FROM issues"), full);
         assert_eq!(count(DUPLICATES), 0);
@@ -2071,7 +2091,7 @@ mod issue_pull_live {
         )
         .unwrap();
         conn.execute("DELETE FROM pull_cursors WHERE resource = 'issues'", []).unwrap();
-        let report = SyncEngine::full_cycle(&client).await;
+        let report = SyncEngine::full_cycle(&client, &std::env::temp_dir()).await;
         assert_eq!(report.pull.last_error, None);
         assert_eq!(count("SELECT COUNT(*) FROM issues WHERE id = 'ghost'"), 0);
         assert_eq!(count("SELECT COUNT(*) FROM issues"), full);
