@@ -165,17 +165,12 @@ pub(crate) fn random_token() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// This Mac's tailnet DNS name via the Tailscale app's CLI (the Homebrew one
-/// talks to a different daemon). `None` when Tailscale is not running.
+/// This Mac's tailnet DNS name via the Tailscale app's CLI. `None` when
+/// Tailscale is not running. Goes through `tailnet::Cli` so it gets the same
+/// CLI-mode environment (JRST-878: without it, no terminal means no JSON).
 fn tailnet_address() -> Option<String> {
-    let out = std::process::Command::new("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
-        .args(["status", "--json"])
-        .output()
-        .ok()?;
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let name = v.get("Self")?.get("DNSName")?.as_str()?;
-    let name = name.trim_end_matches('.');
-    (!name.is_empty()).then(|| name.to_string())
+    use crate::tailnet::Tailscale;
+    crate::tailnet::Cli.status().map(|s| s.address)
 }
 
 #[cfg(test)]
