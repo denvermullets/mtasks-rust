@@ -192,36 +192,135 @@ mod tests {
         assert_eq!(duplicate_versions(&[&a, &b]), vec![60]);
     }
 
+    /// The shared list's pre-split versions (ADR 0017).
+    fn shared_historical() -> Vec<u32> {
+        let mut v: Vec<u32> = (1..=35).collect();
+        v.extend([42, 43, 44, 51]);
+        v
+    }
+
+    /// The desktop list's pre-split versions (ADR 0017).
+    fn desktop_historical() -> Vec<u32> {
+        let mut v: Vec<u32> = (36..=41).collect();
+        v.extend(45..=50);
+        v.extend(52..=56);
+        v
+    }
+
+    /// Versions in `list` that are neither one of its own `historical` versions
+    /// nor inside its `range`.
+    fn range_violations(
+        list: &[Migration],
+        historical: &[u32],
+        range: std::ops::Range<u32>,
+    ) -> Vec<u32> {
+        versions(list)
+            .into_iter()
+            .filter(|v| !(historical.contains(v) || range.contains(v)))
+            .collect()
+    }
+
     #[test]
-    fn each_list_keeps_to_its_range_apart_from_the_historical_versions() {
-        for v in versions(shared::SHARED) {
-            assert!(
-                v <= HISTORICAL_MAX || (HISTORICAL_MAX < v && v <= SHARED_MAX),
-                "shared v{v} is outside 57..=999"
-            );
-        }
-        for v in versions(desktop::DESKTOP) {
-            assert!(
-                v <= HISTORICAL_MAX || (DESKTOP_MIN..ANDROID_MIN).contains(&v),
-                "desktop v{v} is outside 1000..=1999"
-            );
-        }
+    fn each_list_keeps_to_its_range_apart_from_its_own_historical_versions() {
+        assert_eq!(
+            range_violations(shared::SHARED, &shared_historical(), HISTORICAL_MAX + 1..SHARED_MAX + 1),
+            Vec::<u32>::new()
+        );
+        assert_eq!(
+            range_violations(desktop::DESKTOP, &desktop_historical(), DESKTOP_MIN..ANDROID_MIN),
+            Vec::<u32>::new()
+        );
+    }
+
+    #[test]
+    fn a_shared_migration_numbered_40_is_out_of_range() {
+        let m = [Migration { version: 40, name: "x", up: "" }];
+        assert_eq!(
+            range_violations(&m, &shared_historical(), HISTORICAL_MAX + 1..SHARED_MAX + 1),
+            vec![40]
+        );
+    }
+
+    #[test]
+    fn a_desktop_migration_numbered_43_is_out_of_range() {
+        let m = [Migration { version: 43, name: "x", up: "" }];
+        assert_eq!(
+            range_violations(&m, &desktop_historical(), DESKTOP_MIN..ANDROID_MIN),
+            vec![43]
+        );
     }
 
     #[test]
     fn the_historical_split_matches_adr_0017() {
-        let mut shared_want: Vec<u32> = (1..=35).collect();
-        shared_want.extend([42, 43, 44, 51]);
         let mut shared_got = versions(shared::SHARED);
         shared_got.sort();
-        assert_eq!(shared_got, shared_want);
+        assert_eq!(shared_got, shared_historical());
 
-        let mut desktop_want: Vec<u32> = (36..=41).collect();
-        desktop_want.extend(45..=50);
-        desktop_want.extend(52..=56);
         let mut desktop_got = versions(desktop::DESKTOP);
         desktop_got.sort();
-        assert_eq!(desktop_got, desktop_want);
+        assert_eq!(desktop_got, desktop_historical());
+    }
+
+    /// The schema as `(type, name, sql)` rows, to compare two databases.
+    fn schema(conn: &Connection) -> Vec<(String, String, Option<String>)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT type, name, sql FROM sqlite_master \
+                 WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+            )
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn an_existing_desktop_database_sees_no_change_nothing_reruns_and_nothing_is_skipped() {
+        // An existing desktop DB: 1..=56 applied by the old single list, in version
+        // order, each recorded in schema_migrations.
+        let old = Connection::open_in_memory().unwrap();
+        old.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            applied_at TEXT NOT NULL
+        );",
+        )
+        .unwrap();
+        for m in merged() {
+            old.execute_batch(m.up).unwrap();
+            old.execute(
+                "INSERT INTO schema_migrations VALUES (?1, 'before-the-split')",
+                rusqlite::params![m.version],
+            )
+            .unwrap();
+        }
+        assert_eq!(applied_versions(&old), (1..=56).collect::<Vec<u32>>());
+        let schema_before = schema(&old);
+
+        run(&old).unwrap();
+
+        // Nothing re-ran: every row keeps its old stamp and no version was added.
+        assert_eq!(applied_versions(&old), (1..=56).collect::<Vec<u32>>());
+        let restamped: i64 = old
+            .query_row(
+                "SELECT COUNT(*) FROM schema_migrations WHERE applied_at != 'before-the-split'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(restamped, 0);
+        assert_eq!(schema(&old), schema_before);
+
+        // Nothing is skipped: every migration in either list is recorded, and the
+        // schema equals a fresh install's.
+        let recorded: HashSet<u32> = applied_versions(&old).into_iter().collect();
+        assert!(merged().iter().all(|m| recorded.contains(&m.version)));
+        // (Both built with foreign keys off, as `old` was, so table-rebuild
+        // migrations rewrite references the same way.)
+        let fresh = Connection::open_in_memory().unwrap();
+        run(&fresh).unwrap();
+        assert_eq!(schema(&old), schema(&fresh));
     }
 
     #[test]
