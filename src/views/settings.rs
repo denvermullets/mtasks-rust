@@ -373,11 +373,19 @@ fn connection_rows<'a>(form: &'a SettingsFormState) -> Vec<Element<'a, Message>>
 
 /// Pair a phone (JRST-854): one row that opens the QR sheet.
 fn phone_rows<'a>() -> Vec<Element<'a, Message>> {
-    vec![setting_row(
-        "Pair a phone",
-        Some("Shows a QR code that lasts 5 minutes".into()),
-        secondary_button("Pair a phone…".into(), Some(Message::PairPhoneOpen)),
-    )]
+    vec![
+        setting_row(
+            "Pair a phone",
+            Some("Shows a QR code that lasts 5 minutes".into()),
+            secondary_button("Pair a phone…".into(), Some(Message::PairPhoneOpen)),
+        ),
+        // JRAN-131: the Android app's own sign-in, not a Terminal Host pairing.
+        setting_row(
+            "Sign in a phone",
+            Some("Shows a QR code that signs the JAIT phone app in as you; it lasts 5 minutes".into()),
+            secondary_button("Sign in a phone…".into(), Some(Message::SignInPhoneOpen)),
+        ),
+    ]
 }
 
 fn appearance_rows<'a>(form: &'a SettingsFormState) -> Vec<Element<'a, Message>> {

@@ -390,6 +390,14 @@ pub enum Message {
     PairPhoneNew,
     /// One second passed while the sheet shows a code (only then is it subscribed).
     PairPhoneTick,
+    /// Settings, Sign in a phone: open the sheet and ask Rails for a code (JRAN-131).
+    SignInPhoneOpen,
+    /// The sheet's "New code" button.
+    SignInPhoneNew,
+    /// One second passed while the sheet shows a code.
+    SignInPhoneTick,
+    /// Rails' answer to the code request (the error text is shown as is).
+    SignInPhoneMinted(Result<jait_data::api::device_tokens::PairingCode, String>),
     /// The Approve dialog's buttons (JRST-855): let the shown device pair, or not.
     PairingApprove,
     PairingDeny,
@@ -865,6 +873,8 @@ pub enum Modal {
     BackgroundTerminalsAsk,
     /// Settings, Pair a phone: the QR sheet (JRST-854). State in `App::pair_sheet`.
     PairPhone,
+    /// Settings, Sign in a phone: the QR sheet (JRAN-131). State in `App::phone_signin`.
+    SignInPhone,
     /// Settings: ends the Open Terminals by replacing the Host (`true` = turning on).
     BackgroundSwitchConfirm(bool),
     /// Settings: Stop all Terminals.
@@ -1475,6 +1485,8 @@ pub struct App {
     pending_new: Option<crate::terminal::TerminalMessage>,
     /// What the Pair a phone sheet shows (JRST-854).
     pair_sheet: crate::host_client::pair::Sheet,
+    /// What the Sign in a phone sheet shows (JRAN-131).
+    phone_signin: crate::phone_signin::Sheet,
     /// A Login Item change is running; the toggle ignores clicks until it ends.
     background_switching: bool,
     /// The Host confirmed the import of `terminal_records` (JRST-818); the
@@ -4671,6 +4683,7 @@ impl App {
             background_ask_pending: None,
             pending_new: None,
             pair_sheet: Default::default(),
+            phone_signin: Default::default(),
             background_switching: false,
             host_import_confirmed: crate::config::open_db()
                 .and_then(|c| crate::db::host_import::is_confirmed(&c))
@@ -5163,6 +5176,12 @@ impl App {
                 iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::PairPhoneTick),
             );
         }
+        // The Sign in a phone countdown (JRAN-131).
+        if self.modal == Modal::SignInPhone && self.phone_signin.is_counting() {
+            subs.push(
+                iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::SignInPhoneTick),
+            );
+        }
         // Only run the 1s toast-expiry timer while toasts are on screen.
         if !self.toasts.is_empty() {
             subs.push(
@@ -5489,6 +5508,23 @@ impl App {
         // A new code voids the old one on the Host (begin_pairing replaces it).
         let sent = self.host.call_tracked(jait_proto::control::Call::BeginPairing, Pending::BeginPairing);
         self.pair_sheet = if sent.is_some() { Sheet::Starting } else { Sheet::HostOffline };
+    }
+
+    /// JRAN-131: ask Rails for a one-time code that signs a phone in. It needs
+    /// the desktop's own token; without one the sheet says so.
+    fn begin_phone_signin(&mut self) -> Task<Message> {
+        use crate::phone_signin::Sheet;
+        let base_url = self.config.api_base_url.trim().to_string();
+        let token = self.config.api_token.clone().unwrap_or_default();
+        let Ok(client) = ApiClient::new(base_url, token) else {
+            self.phone_signin = Sheet::NotSignedIn;
+            return Task::none();
+        };
+        self.phone_signin = Sheet::Requesting;
+        Task::perform(
+            async move { jait_data::api::device_tokens::mint_user_code(&client).await.map_err(|e| e.to_string()) },
+            Message::SignInPhoneMinted,
+        )
     }
 
     /// JRST-854: the sheet closed; void the token on the Host.
@@ -6509,6 +6545,24 @@ impl App {
             Message::PairPhoneNew => self.begin_pair_sheet(),
             // The tick only re-renders the countdown; nothing to change.
             Message::PairPhoneTick => {}
+            Message::SignInPhoneOpen => {
+                self.modal = Modal::SignInPhone;
+                return self.begin_phone_signin();
+            }
+            Message::SignInPhoneNew => return self.begin_phone_signin(),
+            // The tick only re-renders the countdown; nothing to change.
+            Message::SignInPhoneTick => {}
+            Message::SignInPhoneMinted(result) => {
+                // Closed (or reopened elsewhere) meanwhile: the code is just unused.
+                if self.modal == Modal::SignInPhone && self.phone_signin == crate::phone_signin::Sheet::Requesting {
+                    let now = chrono::Utc::now().timestamp().max(0) as u64;
+                    self.phone_signin = crate::phone_signin::Sheet::from_mint(
+                        self.config.api_base_url.trim(),
+                        result,
+                        now,
+                    );
+                }
+            }
             Message::PairingApprove => {
                 self.host.answer_approval(true);
             }
@@ -8168,6 +8222,9 @@ impl App {
             }
 
             Message::CloseModal => {
+                if self.modal == Modal::SignInPhone {
+                    self.phone_signin = Default::default();
+                }
                 // Closing the Pair a phone sheet voids its token (JRST-854).
                 if self.modal == Modal::PairPhone {
                     self.end_pair_sheet();
@@ -11049,6 +11106,10 @@ impl App {
                     Message::BackgroundTerminalsAnswered(false),
                 );
                 modal_layer(ask).into()
+            }
+            Modal::SignInPhone => {
+                let now = chrono::Utc::now().timestamp().max(0) as u64;
+                modal_layer(crate::views::phone_signin::view(&self.phone_signin, now)).into()
             }
             Modal::PairPhone => {
                 let now = chrono::Utc::now().timestamp().max(0) as u64;
