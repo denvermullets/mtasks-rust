@@ -4,6 +4,7 @@ Core releases are git tags named `core-vX.Y.Z` (ADR 0017); the crate version mat
 
 ## Unreleased
 
+- Editor suggestions (JRAN-61): `suggestMembers(teamId, query)` for `@` and `suggestIssues(teamId, excludeIssueId, query)` for `#`, returning `EditorSuggestion { label, detail, insert }` (at most six). Matching, order and insert text are desktop's (`jait_core::mentions`): members by name substring in name order, inserted as `@Name `; issues by exact number, `KEY-n` or title substring, newest first, inserted as `KEY-n `.
 - "Move to" (JRAN-46): `moveOptions(issueId, grouping)` returns the `MoveOption`s (key, title, lane icon, `current`) for `MoveGrouping` Lane, Priority, Assignee or Project, from the issue's own team only; keys equal `BoardGroup.key`. `moveIssue(issueId, grouping, targetKey)` writes locally, queues the edit and fires an Issue change event; a key that is not one of the options (another team's lane) returns `MoveOutcome.Refused(reason)` with nothing written.
 
 - Activity (JRAN-63): `activity(issueId, filter)` returns the issue's timeline oldest first as `List<ActivityEntry>` (`ActivityFilter` All, Comments, Changes; `ActivityEntryKind` Comment, Change; each entry has key, actor, at, text, `pending`, commentId, parentId, depth). `addComment(issueId, body)` writes locally, queues for sync and returns the new comment id (null for a blank body or unknown issue, nothing written); it announces `Comment` and `Issue`. An entry is `pending` (the ⏳ badge) until Rails accepts it.
