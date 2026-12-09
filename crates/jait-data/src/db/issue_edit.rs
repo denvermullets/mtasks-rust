@@ -260,6 +260,32 @@ pub fn estimate_option_label(p: f64) -> String {
 pub const PRIORITY_ORDER: [Priority; 5] =
     [Priority::None, Priority::Urgent, Priority::High, Priority::Medium, Priority::Low];
 
+/// The team's labels, most used first (ties and the rest by name, ignoring
+/// case); the five most-used (and used at least once) are `frequent`.
+pub fn label_options(conn: &Connection, team_id: &str) -> Result<Vec<LabelOption>> {
+    let mut usage: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (_, label) in queries::issue_labels_for_team(conn, team_id)? {
+        *usage.entry(label.id).or_default() += 1;
+    }
+    let uses = |id: &str| usage.get(id).copied().unwrap_or(0);
+    let mut sorted = queries::labels_for_team(conn, team_id)?;
+    sorted.sort_by(|a, b| {
+        uses(&b.id).cmp(&uses(&a.id)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    let mut frequent_left = 5;
+    let labels: Vec<LabelOption> = sorted
+        .into_iter()
+        .map(|l| {
+            let frequent = uses(&l.id) > 0 && frequent_left > 0;
+            if frequent {
+                frequent_left -= 1;
+            }
+            LabelOption { id: l.id, name: l.name, color: l.color, frequent }
+        })
+        .collect();
+    Ok(labels)
+}
+
 /// The options for a team (lanes by position, members by name, labels by use
 /// then name, projects home-first), and the estimate scale; `current_estimate`
 /// is added when it is off the scale so editing doesn't lose it.
@@ -277,26 +303,7 @@ pub fn options_for_team(
         .map(|m| MemberOption { id: m.id, name: m.name })
         .collect();
 
-    let mut usage: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for (_, label) in queries::issue_labels_for_team(conn, team_id)? {
-        *usage.entry(label.id).or_default() += 1;
-    }
-    let uses = |id: &str| usage.get(id).copied().unwrap_or(0);
-    let mut sorted = queries::labels_for_team(conn, team_id)?;
-    sorted.sort_by(|a, b| {
-        uses(&b.id).cmp(&uses(&a.id)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-    let mut frequent_left = 5;
-    let labels = sorted
-        .into_iter()
-        .map(|l| {
-            let frequent = uses(&l.id) > 0 && frequent_left > 0;
-            if frequent {
-                frequent_left -= 1;
-            }
-            LabelOption { id: l.id, name: l.name, color: l.color, frequent }
-        })
-        .collect();
+    let labels = label_options(conn, team_id)?;
 
     let teams = queries::all_teams(conn)?;
     let projects = queries::pickable_projects(conn, team_id)?

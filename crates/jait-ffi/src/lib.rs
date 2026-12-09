@@ -31,6 +31,7 @@ mod inbox;
 mod issue;
 mod jump;
 mod issue_edit;
+mod labels;
 mod session;
 mod suggest;
 
@@ -48,6 +49,7 @@ pub use jump::{JumpKind, JumpResult};
 pub use issue_edit::{
     EstimateOption, IssueOptions, LabelOption, LaneOption, MemberOption, PriorityOption, ProjectOption,
 };
+pub use labels::LabelSearch;
 pub use links::{LinkKind, LinkOutcome};
 pub use lookup::{IssueSummary, MemberSummary};
 pub use moves::{MoveGrouping, MoveOption, MoveOutcome};
