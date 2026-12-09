@@ -434,7 +434,9 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert_eq!(std::fs::read(a.local_path.as_ref().unwrap()).unwrap(), b"hello");
 
-        sync_once(&env.core);
+        // Stop only after the cycle's events are out (stopping aborts the driver).
+        env.core.start_sync().unwrap();
+        wait_for(|| queue_len(&env.core) == 0);
 
         let listed = env.core.issue_attachments(env.issue.clone()).unwrap();
         assert_eq!(listed.len(), 1);
@@ -444,11 +446,15 @@ mod tests {
         assert_eq!(rails.requests_to("POST", "/api/v1/direct_uploads").len(), 1);
         assert_eq!(rails.requests_to("POST", "/api/v1/teams/5/issues/1/attachments").len(), 1);
         // The synced state reached the app as an event too.
+        let end = Instant::now() + WAIT;
         let mut saw = false;
-        while let Ok(c) = env.events.try_recv() {
-            saw |= c.iter().any(|c| c.kind == EntityKind::Attachment);
+        while !saw && Instant::now() < end {
+            if let Ok(c) = env.events.recv_timeout(Duration::from_millis(100)) {
+                saw = c.iter().any(|c| c.kind == EntityKind::Attachment);
+            }
         }
         assert!(saw, "a change event when the upload landed");
+        env.core.stop_sync();
     }
 
     #[test]
