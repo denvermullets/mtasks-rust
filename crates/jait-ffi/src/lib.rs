@@ -14,6 +14,7 @@ use jait_data::Storage;
 
 #[cfg(target_os = "android")]
 mod android;
+mod activity;
 mod board;
 mod changes;
 mod drawer;
@@ -23,7 +24,9 @@ mod moves;
 mod recurring;
 mod inbox;
 mod issue;
+mod jump;
 mod session;
+mod suggest;
 
 pub use drawer::{DrawerDashboard, DrawerProject, DrawerSection, DrawerSectionKind, DrawerTeam, DrawerTree};
 pub use board::{Board, BoardCard, BoardCardLabel, BoardGroup, GroupIcon};
@@ -31,7 +34,9 @@ pub use issue::{
     IssueAssignee, IssueDue, IssueEstimate, IssueLabel, IssueLane, IssueLatestEvent, IssueParent, IssuePriority,
     IssueProject, IssueRelations, IssueScreen,
 };
+pub use activity::{ActivityEntry, ActivityEntryKind, ActivityFilter};
 pub use changes::{ChangeListener, EntityChange, EntityKind};
+pub use jump::{JumpKind, JumpResult};
 pub use links::{LinkKind, LinkOutcome};
 pub use moves::{MoveGrouping, MoveOption, MoveOutcome};
 pub use recurring::{RecurringFormErrors, RecurringInput, RecurringIssueItem, RecurringLabel, RecurringSaveOutcome};
