@@ -26,6 +26,7 @@ mod drawer;
 mod driver;
 mod hierarchy;
 mod links;
+mod live;
 mod lookup;
 mod members;
 mod moves;
@@ -74,6 +75,7 @@ pub use moves::{MoveGrouping, MoveOption, MoveOutcome};
 pub use project_edit::{ProjectFieldOption, ProjectPriorityChoice, ProjectStatusChoice};
 pub use project::{BurndownPoint, ProgressNumbers, ProjectDate, ProjectLead, ProjectScreen};
 pub use recurring::{RecurringFormErrors, RecurringInput, RecurringIssueItem, RecurringLabel, RecurringSaveOutcome};
+pub use live::{LiveListener, LiveState};
 pub use session::{SessionListener, SessionState, SignInOutcome};
 
 uniffi::setup_scaffolding!();
@@ -142,6 +144,7 @@ pub struct JaitCore {
     emitter: changes::Emitter,
     sync: Mutex<Option<Running>>,
     session: session::Session,
+    live: live::Live,
 }
 
 /// A started sync: the driver task and the way to nudge it.
@@ -182,6 +185,7 @@ impl JaitCore {
             emitter,
             sync: Mutex::new(None),
             session: session::Session::new(),
+            live: live::Live::new(),
         }))
     }
 

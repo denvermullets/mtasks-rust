@@ -5,8 +5,11 @@
 pub mod api;
 pub mod db;
 #[cfg(feature = "fake-rails")]
+pub mod fake_cable;
+#[cfg(feature = "fake-rails")]
 pub mod fake_rails;
 pub mod files;
+pub mod live;
 pub mod storage;
 pub mod sidebar_layout;
 pub mod sync;
