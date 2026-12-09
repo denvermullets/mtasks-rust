@@ -3,8 +3,8 @@
 //!
 //! This is the shared FFI surface and it grows screen by screen (ADR 0017).
 //! Today: open at a path, take the Rails base URL and token, `start_sync` /
-//! `stop_sync`, and the change-event callback. Queries arrive in later tickets
-//! on this same object.
+//! `stop_sync`, and the change-event callback. The first query, `team_list`, is here; more
+//! arrive in later tickets on this same object.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -49,6 +49,19 @@ pub struct CoreSettings {
     pub token: Option<String>,
 }
 
+/// One row of the team list screen.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TeamListItem {
+    /// The local row id (what change events carry).
+    pub id: String,
+    /// The team's short key, e.g. "COR".
+    pub key: String,
+    pub name: String,
+    /// "owner", "admin" or "member"; `None` before a pull carried it.
+    pub role: Option<String>,
+    pub archived: bool,
+}
+
 /// The one object the app holds. It owns the tokio runtime that every later
 /// async call, sync cycle and callback runs on.
 #[derive(uniffi::Object)]
@@ -68,8 +81,6 @@ struct Running {
 }
 
 #[uniffi::export]
-// Used by the sync and query tickets that build on this object (JRAN-33/34).
-#[allow(dead_code)]
 impl JaitCore {
     /// Open the core on the database at `db_path` (created and migrated with the
     /// shared migrations plus the Android list). `files_root` is where the file
@@ -175,9 +186,29 @@ impl JaitCore {
     pub fn is_syncing(&self) -> bool {
         self.sync.lock().unwrap().is_some()
     }
+
+    /// The team list screen: every team the phone knows, ready to show. Active
+    /// teams first, then archived ones (Rails stopped returning them), each group
+    /// by name ignoring case. Empty before the first sync. Re-run it when a
+    /// change event names `EntityKind::Team`.
+    pub fn team_list(&self) -> Result<Vec<TeamListItem>, CoreError> {
+        let conn = self.storage.open().map_err(|e| CoreError::Storage(e.to_string()))?;
+        let mut teams = jait_data::db::queries::all_teams(&conn).map_err(|e| CoreError::Storage(e.to_string()))?;
+        teams.sort_by_cached_key(|t| (t.archived_at.is_some(), t.name.to_lowercase(), t.identifier.clone()));
+        Ok(teams
+            .into_iter()
+            .map(|t| TeamListItem {
+                archived: t.archived_at.is_some(),
+                id: t.id,
+                key: t.identifier,
+                name: t.name,
+                role: t.role,
+            })
+            .collect())
+    }
 }
 
-// Used by the sync and query tickets that build on this object (JRAN-33/34).
+// Helpers for the command tickets (`local_write` is not used until the first command).
 #[allow(dead_code)]
 impl JaitCore {
     /// The shape every local command follows: write through `f` (which should
@@ -359,6 +390,76 @@ mod tests {
         let local_ids: Vec<String> = jait_data::db::queries::all_teams(&conn).unwrap().into_iter().map(|t| t.id).collect();
         assert_eq!(teams[0].ids, local_ids);
         core.stop_sync();
+    }
+
+    fn rails_with_teams(teams: serde_json::Value) -> FakeRails {
+        let rails = FakeRails::start();
+        rails.json("GET", "/api/v1/teams", teams);
+        rails
+    }
+
+    #[test]
+    fn the_team_list_is_empty_before_any_sync() {
+        let core = open(&tempdir("tl-empty"));
+        assert!(core.team_list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn synced_teams_are_listed_in_order_and_a_team_added_on_the_next_pull_fires_a_change() {
+        let rails = rails_with_teams(serde_json::json!([
+            {"id": 9, "name": "zeta", "identifier": "ZET", "role": "member"},
+            {"id": 5, "name": "Core", "identifier": "COR", "role": "owner"},
+            {"id": 7, "name": "alpha", "identifier": "ALP", "role": "admin"},
+        ]));
+        let core = core_for(&rails, "tl-order");
+        let events = listen(&core);
+        core.start_sync().unwrap();
+        let (_, changes) = events.recv_timeout(WAIT).expect("a change event");
+        assert!(changes.iter().any(|c| c.kind == EntityKind::Team));
+        let list = core.team_list().unwrap();
+        // Names compare case-insensitively.
+        assert_eq!(list.iter().map(|t| t.key.as_str()).collect::<Vec<_>>(), ["ALP", "COR", "ZET"]);
+        assert_eq!(list[1].name, "Core");
+        assert_eq!(list[1].role.as_deref(), Some("owner"));
+        assert!(list.iter().all(|t| !t.archived));
+        // The ids in the event are the ids the list returns.
+        let mut listed: Vec<String> = list.iter().map(|t| t.id.clone()).collect();
+        listed.sort();
+        assert_eq!(changes.iter().find(|c| c.kind == EntityKind::Team).unwrap().ids, listed);
+
+        // A team appears on Rails; the next cycle pulls it and says so.
+        core.stop_sync();
+        while events.try_recv().is_ok() {}
+        rails.json("GET", "/api/v1/teams", serde_json::json!([
+            {"id": 9, "name": "zeta", "identifier": "ZET", "role": "member"},
+            {"id": 5, "name": "Core", "identifier": "COR", "role": "owner"},
+            {"id": 7, "name": "alpha", "identifier": "ALP", "role": "admin"},
+            {"id": 11, "name": "Beta", "identifier": "BET", "role": "member"},
+        ]));
+        core.start_sync().unwrap();
+        let (_, changes) = events.recv_timeout(WAIT).expect("a change event for the new team");
+        let after = core.team_list().unwrap();
+        assert_eq!(after.iter().map(|t| t.key.as_str()).collect::<Vec<_>>(), ["ALP", "BET", "COR", "ZET"]);
+        let beta = after.iter().find(|t| t.key == "BET").unwrap();
+        assert!(changes.iter().find(|c| c.kind == EntityKind::Team).unwrap().ids.contains(&beta.id));
+        core.stop_sync();
+    }
+
+    #[test]
+    fn archived_teams_are_flagged_and_sort_after_the_active_ones() {
+        let rails = rails_with_teams(serde_json::json!([
+            {"id": 5, "name": "Core", "identifier": "COR", "role": "owner"},
+            {"id": 7, "name": "Alpha", "identifier": "ALP", "role": "owner"},
+        ]));
+        let core = core_for(&rails, "tl-archived");
+        let events = listen(&core);
+        core.start_sync().unwrap();
+        events.recv_timeout(WAIT).unwrap();
+        core.stop_sync();
+        // An archived team is one whose token stopped listing it; stand it in directly.
+        core.storage().open().unwrap().execute("UPDATE teams SET archived_at = '2026-12-01' WHERE identifier = 'ALP'", []).unwrap();
+        let list = core.team_list().unwrap();
+        assert_eq!(list.iter().map(|t| (t.key.as_str(), t.archived)).collect::<Vec<_>>(), [("COR", false), ("ALP", true)]);
     }
 
     #[test]

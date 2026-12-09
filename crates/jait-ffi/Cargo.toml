@@ -1,7 +1,7 @@
 [package]
 name = "jait-ffi"
-# Not a release version: core releases are `core-v*` git tags (ADR 0017).
-version = "0.0.0"
+# Core releases are `core-v*` git tags (ADR 0017); this matches the tag.
+version = "0.1.0"
 edition = "2021"
 description = "JAIT tracker core for mobile apps: the UniFFI surface over jait-data"
 publish = false
