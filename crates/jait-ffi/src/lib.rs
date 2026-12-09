@@ -22,6 +22,7 @@ mod dashboard;
 mod dashboard_edit;
 mod dependencies;
 mod home;
+mod hosts;
 mod drawer;
 mod driver;
 mod hierarchy;
@@ -67,6 +68,7 @@ pub use issue_edit::{
     EstimateOption, IssueOptions, LabelOption, LaneOption, MemberOption, PriorityOption, ProjectOption,
 };
 pub use labels::LabelSearch;
+pub use hosts::{RailsHost, RailsHostStatus, RailsTerminal, RailsTerminalState};
 pub use issue_commands::{CreateOutcome, DeleteOutcome, NewIssue};
 pub use hierarchy::{HierarchyRow, HierarchyScreen};
 pub use links::{LinkKind, LinkOutcome};
@@ -145,6 +147,7 @@ pub struct JaitCore {
     sync: Mutex<Option<Running>>,
     session: session::Session,
     live: live::Live,
+    rails_hosts: hosts::HostsCache,
 }
 
 /// A started sync: the driver task and the way to nudge it.
@@ -186,6 +189,7 @@ impl JaitCore {
             sync: Mutex::new(None),
             session: session::Session::new(),
             live: live::Live::new(),
+            rails_hosts: hosts::HostsCache::default(),
         }))
     }
 
