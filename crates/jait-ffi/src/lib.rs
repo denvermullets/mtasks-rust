@@ -22,6 +22,7 @@ mod drawer;
 mod driver;
 mod links;
 mod moves;
+mod project;
 mod inbox;
 mod issue;
 mod jump;
@@ -40,6 +41,7 @@ pub use changes::{ChangeListener, EntityChange, EntityKind};
 pub use jump::{JumpKind, JumpResult};
 pub use links::{LinkKind, LinkOutcome};
 pub use moves::{MoveGrouping, MoveOption, MoveOutcome};
+pub use project::{BurndownPoint, ProgressNumbers, ProjectDate, ProjectLead, ProjectScreen};
 pub use session::{SessionListener, SessionState, SignInOutcome};
 
 uniffi::setup_scaffolding!();

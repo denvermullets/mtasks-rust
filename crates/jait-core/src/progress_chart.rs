@@ -55,48 +55,36 @@ fn sample_days(days: Vec<NaiveDate>, target: usize) -> Vec<NaiveDate> {
     out
 }
 
-/// Compute the chart series for `project` from the issues belonging to it.
-pub fn compute(project: &Project, issues: &[Issue], today: NaiveDate) -> ChartData {
-    let dates = issue_dates(project, issues);
-    if dates.is_empty() {
-        return ChartData::default();
-    }
-    let due_date = opt_date(&project.due_date);
-    let effective_start = effective_start(project, &dates);
-
-    let chart_start = effective_start
+/// The chart's day range: effective start (else the earliest issue, else the
+/// project's creation) to the later of the target date and today.
+fn day_range(project: &Project, dates: &[IssueDates], today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
+    let chart_start = effective_start(project, dates)
         .or_else(|| dates.iter().filter_map(|d| d.created).min())
         .or_else(|| parse_date(&project.created_at))
         .unwrap_or(today);
-    let chart_end = due_date.map_or(today, |d| d.max(today));
-    if chart_end < chart_start {
-        return ChartData::default();
-    }
-    let mut days = Vec::new();
-    let mut d = chart_start;
-    while d <= chart_end {
-        days.push(d);
-        d += chrono::Duration::days(1);
-    }
-    let days = sample_days(days, MAX_SAMPLES);
+    let chart_end = opt_date(&project.due_date).map_or(today, |d| d.max(today));
+    (chart_end >= chart_start).then_some((chart_start, chart_end))
+}
 
+fn snapshots_on(days: &[NaiveDate], dates: &[IssueDates]) -> Vec<Snapshot> {
     let count = |f: &dyn Fn(&IssueDates) -> Option<NaiveDate>, day: NaiveDate| -> u32 {
         dates
             .iter()
             .filter(|x| f(x).is_some_and(|v| v <= day))
             .count() as u32
     };
-    let snapshots: Vec<Snapshot> = days
-        .iter()
+    days.iter()
         .map(|&day| Snapshot {
             date: day,
             scope: count(&|x| x.created, day),
             started: count(&|x| x.started, day),
             completed: count(&|x| x.completed, day),
         })
-        .collect();
+        .collect()
+}
 
-    let expected = match (effective_start, due_date) {
+fn expected_for(snapshots: &[Snapshot], start: Option<NaiveDate>, due: Option<NaiveDate>) -> Option<Vec<f32>> {
+    match (start, due) {
         (Some(s), Some(due)) if (due - s).num_days() > 0 => {
             let total_days = (due - s).num_days() as f32;
             Some(
@@ -111,14 +99,63 @@ pub fn compute(project: &Project, issues: &[Issue], today: NaiveDate) -> ChartDa
             )
         }
         _ => None,
-    };
+    }
+}
 
+/// Compute the chart series for `project` from the issues belonging to it.
+pub fn compute(project: &Project, issues: &[Issue], today: NaiveDate) -> ChartData {
+    let dates = issue_dates(project, issues);
+    if dates.is_empty() {
+        return ChartData::default();
+    }
+    let Some((chart_start, chart_end)) = day_range(project, &dates, today) else {
+        return ChartData::default();
+    };
+    let mut days = Vec::new();
+    let mut d = chart_start;
+    while d <= chart_end {
+        days.push(d);
+        d += chrono::Duration::days(1);
+    }
+    let days = sample_days(days, MAX_SAMPLES);
+    let snapshots = snapshots_on(&days, &dates);
+    let expected = expected_for(&snapshots, effective_start(project, &dates), opt_date(&project.due_date));
     ChartData {
         snapshots,
         expected,
         behind: behind_from_dates(project, &dates, today),
         today: Some(today),
     }
+}
+
+/// The week-by-week table behind the Burndown page: the same counts as
+/// [`compute`], taken every 7 days from the chart's first day, plus its last
+/// day. Counted from the full daily range, not the sampled series, so a long
+/// project's weeks stay exact. `expected` pairs with `snapshots` as in `compute`.
+pub fn weekly(project: &Project, issues: &[Issue], today: NaiveDate) -> ChartData {
+    let dates = issue_dates(project, issues);
+    if dates.is_empty() {
+        return ChartData::default();
+    }
+    let Some((start, end)) = day_range(project, &dates, today) else {
+        return ChartData::default();
+    };
+    let mut days = Vec::new();
+    let mut d = start;
+    while d < end {
+        days.push(d);
+        d += chrono::Duration::days(7);
+    }
+    days.push(end);
+    let snapshots = snapshots_on(&days, &dates);
+    let expected = expected_for(&snapshots, effective_start(project, &dates), opt_date(&project.due_date));
+    ChartData { snapshots, expected, behind: behind_from_dates(project, &dates, today), today: Some(today) }
+}
+
+/// Whole days from `today` to the project's target date: positive before it,
+/// 0 on it, negative once past. `None` without a (parseable) target date.
+pub fn days_to_target(project: &Project, today: NaiveDate) -> Option<i64> {
+    opt_date(&project.due_date).map(|d| (d - today).num_days())
 }
 
 /// Whether `project` is behind schedule, worked out from its local issues so
