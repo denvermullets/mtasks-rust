@@ -213,6 +213,11 @@ mod tests {
     /// One base URL (the cable's) serving both `/cable` and the REST API; the
     /// core is Live and past its baseline connect poll of an empty feed.
     fn live(name: &str) -> (FakeRails, FakeCable, Arc<JaitCore>, Arc<Decisions>) {
+        live_timed(name, None)
+    }
+
+    /// As [`live`], with the reconnect loop's clocks shrunk when `timing` is given.
+    fn live_timed(name: &str, timing: Option<jait_data::live::LiveTiming>) -> (FakeRails, FakeCable, Arc<JaitCore>, Arc<Decisions>) {
         let rails = FakeRails::start();
         let cable = FakeCable::start();
         cable.serve_rest_from(&rails);
@@ -223,6 +228,9 @@ mod tests {
         core.set_credentials(cable.base_url(), "tok".into()).unwrap();
         let decisions = Arc::new(Decisions::default());
         core.set_notice_listener(Some(decisions.clone()));
+        if let Some(t) = timing {
+            core.live.set_timing(t);
+        }
         core.start_live().unwrap();
         assert!(eventually(WAIT, || core.live_state() == LiveState::Live));
         assert!(eventually(WAIT, || rails.requests_to("GET", PATH).len() == 1), "connect poll");
@@ -283,32 +291,46 @@ mod tests {
         assert!(matches!(d.wait_one(), NotificationPoll::Failed { .. }));
     }
 
+    fn fast() -> jait_data::live::LiveTiming {
+        jait_data::live::LiveTiming {
+            stale_after: Duration::from_millis(400),
+            backoff_initial: Duration::from_millis(100),
+            backoff_max: Duration::from_millis(300),
+        }
+    }
+
     #[test]
     fn a_reconnect_polls_and_raises_what_was_missed() {
-        let (rails, cable, core, d) = live("missed");
-        cable.drop_connections();
-        assert!(eventually(WAIT, || core.live_state() == LiveState::Stopped));
-        // Events while the socket was down never arrive; the poll on resubscribe finds them.
+        let (rails, cable, _core, d) = live_timed("missed", Some(fast()));
+        // Events while the socket was down never arrive; the poll on the automatic resubscribe finds them.
+        cable.refuse_handshakes(1);
         feed(&rails, vec![note(1, "2026-10-31T01:00:00.000Z", None, "missed one")]);
-        core.start_live().unwrap();
+        cable.drop_connections();
         assert_eq!(tag(&d.wait_one()), (vec![("notification-1".into(), false, "missed one".into())], vec![]));
         assert_eq!(cable.subscribe_identifiers().len(), 2);
         assert_eq!(rails.requests_to("GET", PATH).len(), 2);
         // Missed reads clear the same way.
-        cable.drop_connections();
-        assert!(eventually(WAIT, || core.live_state() == LiveState::Stopped));
         feed(&rails, vec![note(1, "2026-10-31T05:00:00.000Z", Some(&jait_data::db::now_iso()), "missed one")]);
-        core.start_live().unwrap();
+        cable.drop_connections();
         assert_eq!(tag(&d.wait_one()), (vec![], vec!["notification-1".to_string()]));
     }
 
     #[test]
+    fn a_reconnect_after_a_stale_socket_runs_a_new_notification_poll() {
+        let (rails, cable, core, d) = live_timed("stale", Some(fast())); // the cable never pings
+        feed(&rails, vec![note(7, "2026-10-31T01:00:00.000Z", None, "while stale")]);
+        // The watchdog drops the mute socket, the loop reconnects, and the confirmed subscribe polls again.
+        assert!(eventually(WAIT, || cable.handshakes().len() >= 2), "reconnected");
+        assert!(eventually(WAIT, || rails.requests_to("GET", PATH).len() >= 2), "second poll");
+        assert_eq!(tag(&d.wait_one()), (vec![("notification-7".into(), false, "while stale".into())], vec![]));
+        assert_ne!(core.live_state(), LiveState::Stopped);
+    }
+
+    #[test]
     fn a_quiet_or_failed_connect_poll_says_nothing_and_stopped_connections_stay_silent() {
-        let (rails, cable, core, d) = live("quiet");
-        cable.drop_connections();
-        assert!(eventually(WAIT, || core.live_state() == LiveState::Stopped));
+        let (rails, cable, core, d) = live_timed("quiet", Some(fast()));
         rails.on("GET", PATH, |_| Reply { status: 500, body: json!({"error": "boom"}) });
-        core.start_live().unwrap();
+        cable.drop_connections();
         assert!(eventually(WAIT, || rails.requests_to("GET", PATH).len() == 2));
         assert!(eventually(WAIT, || core.live_state() == LiveState::Live));
         std::thread::sleep(Duration::from_millis(200));
