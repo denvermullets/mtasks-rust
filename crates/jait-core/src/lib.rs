@@ -7,6 +7,7 @@ pub mod dashboard_eval;
 pub mod dep_graph;
 pub mod hierarchy;
 pub mod issue_match;
+pub mod link_check;
 pub mod mentions;
 pub mod models;
 pub mod progress_chart;

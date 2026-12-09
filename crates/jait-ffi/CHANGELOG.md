@@ -4,6 +4,7 @@ Core releases are git tags named `core-vX.Y.Z` (ADR 0017); the crate version mat
 
 ## Unreleased
 
+- Links and Sub-issues (JRAN-90): `addLink(issueId, kind, otherId)` (`LinkKind` BlockedBy, Blocks, RelatesTo, Duplicates), `removeLink(issueId, otherId)`, `addSubIssue(parentId, childId)`, `moveUnder(issueId, newParentId)`, `detach(issueId)`. Each writes locally and queues for sync. A self link, an already linked pair, a blocking loop or an ancestor loop returns `LinkOutcome.Refused(reason)` with nothing written, queued or announced; the checks are desktop's (`jait_core::link_check`, `Hierarchy::validate_parent`).
 - Session handling (JRAN-124): `signIn(baseUrl, token)` (same user keeps data and replays the queue, a different user or unknown owner is wiped first), `signOut()` (wipes database, queue and files; revocation on the server is the app's job), `unsyncedCount()`, `sessionState()` (`Active` / `SignedOut`) and `setSessionListener`. A 401 on a sync cycle stops sync and keeps data and queue; `startSync` then fails with `CoreException.SignedOut` until `signIn`. New errors `Unauthorized`, `Network`, `SignedOut`. Android migration 2000 (`session_owner`).
 
 ## core-v0.1.0

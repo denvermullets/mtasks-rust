@@ -16,9 +16,11 @@ use jait_data::Storage;
 mod android;
 mod changes;
 mod driver;
+mod links;
 mod session;
 
 pub use changes::{ChangeListener, EntityChange, EntityKind};
+pub use links::{LinkKind, LinkOutcome};
 pub use session::{SessionListener, SessionState, SignInOutcome};
 
 uniffi::setup_scaffolding!();
