@@ -23,6 +23,10 @@ pub struct PairedHost {
     pub paired_at: i64,
     /// Unix seconds of the last successful connection, `None` if never.
     pub last_connected: Option<i64>,
+    /// The Host dropped this pairing (or the phone lost its secret): the secret
+    /// is gone and the app should offer Pair again. Unpair removes the entry.
+    #[serde(default)]
+    pub not_paired: bool,
 }
 
 pub(crate) struct HostBook {
@@ -57,6 +61,37 @@ impl HostBook {
             return Err(e);
         }
         Ok(())
+    }
+
+    pub(crate) fn find(&self, host_id: &str) -> Option<PairedHost> {
+        self.hosts.iter().find(|h| h.host_id == host_id).cloned()
+    }
+
+    /// Drop the entry for `host_id` and save. A missing entry is fine.
+    pub(crate) fn remove(&mut self, host_id: &str) -> Result<(), TermError> {
+        let before = self.hosts.clone();
+        self.hosts.retain(|h| h.host_id != host_id);
+        if let Err(e) = self.save() {
+            self.hosts = before;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Set the "not paired" mark; returns whether it changed.
+    pub(crate) fn mark_not_paired(&mut self, host_id: &str) -> Result<bool, TermError> {
+        let Some(h) = self.hosts.iter_mut().find(|h| h.host_id == host_id) else { return Ok(false) };
+        if h.not_paired {
+            return Ok(false);
+        }
+        h.not_paired = true;
+        if let Err(e) = self.save() {
+            if let Some(h) = self.hosts.iter_mut().find(|h| h.host_id == host_id) {
+                h.not_paired = false;
+            }
+            return Err(e);
+        }
+        Ok(true)
     }
 
     /// Write the list (temp file then rename, so a crash never leaves half a file).
