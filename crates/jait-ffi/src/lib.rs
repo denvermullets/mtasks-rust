@@ -20,6 +20,7 @@ mod drawer;
 mod driver;
 mod links;
 mod lookup;
+mod moves;
 mod inbox;
 mod issue;
 mod session;
@@ -33,6 +34,7 @@ pub use issue::{
 pub use changes::{ChangeListener, EntityChange, EntityKind};
 pub use links::{LinkKind, LinkOutcome};
 pub use lookup::{IssueSummary, MemberSummary};
+pub use moves::{MoveGrouping, MoveOption, MoveOutcome};
 pub use session::{SessionListener, SessionState, SignInOutcome};
 
 uniffi::setup_scaffolding!();
