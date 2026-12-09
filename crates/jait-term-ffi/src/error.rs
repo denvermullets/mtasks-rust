@@ -14,6 +14,9 @@ pub enum TermError {
     /// The Kotlin secret store failed or threw.
     #[error("secret store: {0}")]
     SecretStore(String),
+    /// Another pairing is still running; cancel it or wait.
+    #[error("a pairing is already in progress")]
+    PairingBusy,
     /// The scanned code is a "Sign in a phone" code, not a "Pair a phone" one.
     #[error("that is a sign-in code, not a Pair a phone code")]
     WrongKindSignInCode,

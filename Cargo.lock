@@ -2646,12 +2646,18 @@ dependencies = [
 name = "jait-term-ffi"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
+ "jait-host",
  "jait-host-client",
  "jait-proto",
  "jait-term",
+ "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "thiserror 1.0.69",
+ "tokio",
+ "tokio-tungstenite",
  "uniffi",
 ]
 
