@@ -14,12 +14,14 @@ mod handshake;
 mod hosts;
 mod pairing;
 mod secrets;
+mod unpair;
 pub mod terminal_thread;
 
 pub use changes::{TermChange, TermListener};
 pub use error::TermError;
 pub use hosts::PairedHost;
 pub use pairing::{parse_pair_code, PairListener, PairProgress, PairTarget, RefuseKind};
+pub use unpair::{HostCheck, UnpairAllReport};
 pub use secrets::{SecretStore, SecretStoreError};
 
 use std::path::PathBuf;

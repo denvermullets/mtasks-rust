@@ -190,6 +190,7 @@ impl TermCore {
                     tailnet_name: target.address.clone(),
                     paired_at: now_secs(),
                     last_connected: None,
+                    not_paired: false,
                 };
                 self.store_pairing(&host, device_secret)?;
                 PairProgress::Paired { host }
