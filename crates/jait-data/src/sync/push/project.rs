@@ -181,13 +181,15 @@ fn build_project_params(conn: &Connection, project: &Project) -> Result<ProjectP
                 .to_string(),
         ),
         status: project.status.map(|s| s.as_str().to_string()),
-        lead_id: lead_remote_id,
-        start_date: project.start_date.clone(),
-        due_date: project.due_date.clone(),
-        roadmap_commitment: project
-            .roadmap_commitment
-            .as_ref()
-            .map(|c| c.as_str().to_string()),
+        lead_id: Some(lead_remote_id),
+        start_date: Some(project.start_date.clone()),
+        due_date: Some(project.due_date.clone()),
+        roadmap_commitment: Some(
+            project
+                .roadmap_commitment
+                .as_ref()
+                .map(|c| c.as_str().to_string()),
+        ),
         label_ids: None,
     })
 }

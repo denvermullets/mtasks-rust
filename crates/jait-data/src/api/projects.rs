@@ -4,6 +4,8 @@ use super::{updated_since_query, ApiClient, ApiError, Page, ProjectDto};
 
 /// Body for create/update — fields match Rails `ProjectsController` strong params.
 /// Use [`jait_core::models::Priority::as_rails_str`] to populate `priority`.
+/// `lead_id`, `start_date`, `due_date` and `roadmap_commitment` are tri-state:
+/// `None` omits the key, `Some(None)` sends `null` (Rails clears it).
 /// `status` is a string ("backlog" | "started" | "paused" | "completed" | "cancelled").
 /// `roadmap_commitment` is a string ("now" | "next" | "later").
 #[derive(Debug, Default, Clone, Serialize)]
@@ -17,13 +19,13 @@ pub struct ProjectParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub lead_id: Option<i64>,
+    pub lead_id: Option<Option<i64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub start_date: Option<String>,
+    pub start_date: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub due_date: Option<String>,
+    pub due_date: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub roadmap_commitment: Option<String>,
+    pub roadmap_commitment: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label_ids: Option<Vec<i64>>,
 }
