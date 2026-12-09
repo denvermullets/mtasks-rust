@@ -10,6 +10,7 @@
 
 mod changes;
 mod close;
+mod create;
 mod error;
 mod handshake;
 mod hosts;
@@ -52,6 +53,7 @@ pub struct TermCore {
     roster: Arc<roster::RosterStore>,
     rename_replies: Arc<rename::RenameReplies>,
     closer: Arc<close::Waiters>,
+    creates: Arc<create::Creates>,
     me: std::sync::Weak<TermCore>,
 }
 
@@ -74,6 +76,7 @@ impl TermCore {
             roster: Arc::new(roster::RosterStore::new(emitter.clone())),
             emitter,
             closer: Default::default(),
+            creates: Default::default(),
             hosts: Mutex::new(book),
             pairing: Mutex::new(None),
             pair_settings: Mutex::new(Default::default()),
@@ -185,6 +188,8 @@ impl TermCore {
         l.add_consumer(Arc::new(move |host_id, ev| replies.on_live(host_id, ev)));
         let closer = self.closer.clone();
         l.add_consumer(Arc::new(move |host_id, ev| closer.on_live(host_id, ev)));
+        let creates = self.creates.clone();
+        l.add_consumer(Arc::new(move |host_id, ev| creates.on_live(host_id, ev)));
         let store = self.roster.clone();
         // C8 adds the per-Terminal seqs here.
         l.set_resume_provider(Arc::new(move |host_id| (Default::default(), store.revision(host_id))));

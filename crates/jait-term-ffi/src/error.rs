@@ -35,4 +35,10 @@ pub enum TermError {
     /// The Host answered a call with an error, or refused it (its message).
     #[error("the Host refused: {0}")]
     HostRefused(String),
+    /// The Host has no Tab with that id (or no Tab list at all).
+    #[error("the Host has no such Tab")]
+    NoSuchTab,
+    /// The Host refused or failed to create the Terminal.
+    #[error("could not create the Terminal: {0}")]
+    CreateFailed(String),
 }
