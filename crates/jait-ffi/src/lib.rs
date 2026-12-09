@@ -20,6 +20,7 @@ mod drawer;
 mod driver;
 mod links;
 mod moves;
+mod projects;
 mod inbox;
 mod issue;
 mod session;

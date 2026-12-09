@@ -6,6 +6,7 @@ pub mod dashboards;
 pub mod home_page;
 pub mod inbox;
 pub mod issue_view;
+pub mod team_projects;
 pub mod migrations;
 pub mod notifications;
 pub mod queries;
