@@ -19,3 +19,19 @@ pub async fn mint_user_code(client: &ApiClient) -> Result<PairingCode, ApiError>
         .post("api/v1/device_tokens", &serde_json::json!({ "kind": "user" }))
         .await
 }
+
+/// What the phone gets for a pairing code.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ExchangedToken {
+    pub token: String,
+}
+
+/// Trade a one-time code for a user token (`POST /device_tokens/exchange`), named
+/// `name` in the web `/api-tokens` list. Needs no token: use
+/// [`ApiClient::anonymous`]. A bad, used or expired code is a 401; too many tries
+/// is a 429 (`ApiError::Server { status: 429, .. }`).
+pub async fn exchange_code(client: &ApiClient, code: &str, name: &str) -> Result<ExchangedToken, ApiError> {
+    client
+        .post("api/v1/device_tokens/exchange", &serde_json::json!({ "code": code, "name": name }))
+        .await
+}

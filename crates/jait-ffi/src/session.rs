@@ -191,6 +191,27 @@ impl JaitCore {
         Ok(())
     }
 
+    /// Trade a one-time pairing code (from the desktop's "Sign in a phone" QR) for
+    /// a user token named `name` in the web `/api-tokens` list. Works before
+    /// sign-in: it uses no token, and changes nothing locally. Pass the result to
+    /// `sign_in`.
+    ///
+    /// Errors: `InvalidBaseUrl`, `MissingToken` (blank code), `Unauthorized`
+    /// (code wrong, used or expired), `RateLimited` (429), `Network` (anything
+    /// else, including an unreachable server).
+    ///
+    /// Blocks on one request: call it off the main thread, never from a callback.
+    pub fn exchange_pairing_code(&self, base_url: String, code: String, name: String) -> Result<String, CoreError> {
+        let (base_url, code) = crate::normalise_credentials(base_url, code)?;
+        let client = jait_data::api::ApiClient::anonymous(&base_url).map_err(|e| CoreError::Setup(e.to_string()))?;
+        match self.runtime.block_on(jait_data::api::device_tokens::exchange_code(&client, &code, &name)) {
+            Ok(t) => Ok(t.token),
+            Err(ApiError::Unauthorized(_)) => Err(CoreError::Unauthorized),
+            Err(ApiError::Server { status: 429, .. }) => Err(CoreError::RateLimited),
+            Err(e) => Err(CoreError::Network(e.to_string())),
+        }
+    }
+
     /// Revoke the stored token on the server (`DELETE /api/v1/tokens/current`).
     /// The app's sign-out calls this, then `sign_out` to wipe. It changes
     /// nothing locally: no wipe, no sign-out, credentials and session state stay.
@@ -652,5 +673,51 @@ mod tests {
             assert!(m.version >= 2000);
             assert!(jait_data::db::migrations::SHARED.iter().all(|s| s.version != m.version));
         }
+    }
+
+    #[test]
+    fn a_pairing_code_is_traded_for_a_token_with_no_sign_in() {
+        let rails = FakeRails::start();
+        rails.on("POST", "/api/v1/device_tokens/exchange", |_| Reply::ok(json!({ "token": "tok-from-exchange" })));
+        let (core, _dir) = core("exchange");
+        let state = core.session_state();
+        let token = core
+            .exchange_pairing_code(format!("{}/", rails.base_url()), " 3mJr7AoUXx2Wqd5Tq9ZhKbPn ".into(), "Android · Pixel 8".into())
+            .unwrap();
+        assert_eq!(token, "tok-from-exchange");
+        let sent = rails.requests_to("POST", "/api/v1/device_tokens/exchange");
+        assert_eq!(sent.len(), 1);
+        // Assumed shape: the code and the name the token should carry in /api-tokens.
+        assert_eq!(sent[0].body, Some(json!({ "code": "3mJr7AoUXx2Wqd5Tq9ZhKbPn", "name": "Android · Pixel 8" })));
+        // It only fetches the token: nothing is adopted until sign_in.
+        assert_eq!(core.session_state(), state);
+        assert_eq!(core.settings().token, None);
+    }
+
+    #[test]
+    fn exchange_errors_say_rejected_rate_limited_or_unreachable() {
+        let rails = FakeRails::start();
+        let (core, _dir) = core("exchange-errors");
+        let go = |core: &JaitCore| core.exchange_pairing_code(rails.base_url().into(), "c".into(), "n".into());
+        for (status, want) in [(401, "rejected"), (429, "limited"), (500, "unreachable")] {
+            rails.on("POST", "/api/v1/device_tokens/exchange", move |_| Reply { status, body: json!({"error": "x"}) });
+            let got = match go(&core) {
+                Err(CoreError::Unauthorized) => "rejected",
+                Err(CoreError::RateLimited) => "limited",
+                Err(CoreError::Network(_)) => "unreachable",
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(got, want, "status {status}");
+        }
+        // A server that is not there is unreachable too.
+        let dead = core.exchange_pairing_code("http://127.0.0.1:1".into(), "c".into(), "n".into());
+        assert!(matches!(dead, Err(CoreError::Network(_))), "{dead:?}");
+        assert!(matches!(core.exchange_pairing_code("nope".into(), "c".into(), "n".into()), Err(CoreError::InvalidBaseUrl(_))));
+        assert!(matches!(go_blank(&core, &rails), Err(CoreError::MissingToken)));
+    }
+
+    /// A blank code can never be redeemed: refused before any request.
+    fn go_blank(core: &JaitCore, rails: &FakeRails) -> Result<String, CoreError> {
+        core.exchange_pairing_code(rails.base_url().into(), "  ".into(), "n".into())
     }
 }

@@ -103,6 +103,9 @@ pub enum CoreError {
     /// The server could not be reached or answered badly.
     #[error("network: {0}")]
     Network(String),
+    /// The server is throttling pairing-code attempts (429): wait, then retry.
+    #[error("rate limited")]
+    RateLimited,
     /// Sync was asked to start while the session is `SignedOut`: sign in first.
     #[error("signed out")]
     SignedOut,
