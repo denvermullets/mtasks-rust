@@ -121,6 +121,20 @@ impl JaitCore {
             .map_err(storage)
     }
 
+    /// What the New issue form's pickers offer for local team `team_id`: the same
+    /// shape and order as `issueOptions`, with no current estimate to keep in the
+    /// scale. `None` if the team is unknown. Blocking read: call off the main
+    /// thread.
+    pub fn new_issue_options(&self, team_id: String) -> Result<Option<IssueOptions>, CoreError> {
+        let conn = self.storage().open().map_err(|e| CoreError::Storage(e.to_string()))?;
+        let storage = |e: rusqlite::Error| CoreError::Storage(e.to_string());
+        let teams = jait_data::db::queries::all_teams(&conn).map_err(storage)?;
+        if !teams.iter().any(|t| t.id == team_id) {
+            return Ok(None);
+        }
+        edit::options_for_team(&conn, &team_id, None).map(|o| Some(o.into())).map_err(storage)
+    }
+
     /// Set the title (trimmed; blank is refused with `CoreException.Storage`).
     pub fn set_issue_title(&self, issue_id: String, title: String) -> Result<(), CoreError> {
         self.edit_issue(&issue_id, |c| edit::set_title(c, &issue_id, &title))
@@ -438,5 +452,23 @@ mod tests {
             ["1 point", "2 points", "3 points", "5 points", "8 points", "13 points"]
         );
         assert_eq!(o.projects.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Archive", "Launch"]);
+    }
+
+    #[test]
+    fn a_new_issue_in_a_team_gets_that_teams_options_with_nothing_preselected() {
+        let f = fixture("new-issue-options");
+        let team = f.core.team_list().unwrap().remove(0).id;
+        let o = f.core.new_issue_options(team).unwrap().unwrap();
+        assert_eq!(o.lanes.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Backlog", "In Progress"]);
+        assert_eq!(o.priorities.len(), 5);
+        assert_eq!(o.members.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Ann", "Bob"]);
+        // No issue's labels to rank by here; the frequent flag is the same rule.
+        assert_eq!(o.labels.len(), 3);
+        assert_eq!(
+            o.estimates.iter().map(|e| e.label.as_str()).collect::<Vec<_>>(),
+            ["1 point", "2 points", "3 points", "5 points", "8 points", "13 points"]
+        );
+        assert_eq!(o.projects.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Archive", "Launch"]);
+        assert_eq!(f.core.new_issue_options("nope".into()).unwrap(), None);
     }
 }
