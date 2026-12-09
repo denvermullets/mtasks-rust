@@ -80,6 +80,17 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Terminal<'static, 'static>, Snapsho
     decoder.decode().map_err(bad)
 }
 
+/// Decode only the renderable prefix of a snapshot (everything through READY): the
+/// Terminal can be drawn and fed live bytes at once. Its older history is not
+/// restored; a client that wants it decodes the whole snapshot when it has arrived.
+pub(super) fn decode_ready(prefix: &[u8]) -> Result<Terminal<'static, 'static>, SnapshotError> {
+    let bad = |e: libghostty_vt::Error| SnapshotError::Malformed(e.to_string());
+    let mut decoder = Decoder::new_buf(prefix).map_err(bad)?;
+    decoder.set_max_continuation_bytes(CONTINUATION_MAX_BYTES).map_err(bad)?;
+    decoder.set_retain_continuation(true).map_err(bad)?;
+    Ok(decoder.ready().map_err(bad)?.into_terminal())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,5 +110,15 @@ mod tests {
         assert!(s.ready_offset > 10 && s.ready_offset <= s.bytes.len());
         assert!(Decoder::new_buf(&s.bytes[..s.ready_offset]).unwrap().ready().is_ok());
         assert!(Decoder::new_buf(&s.bytes[..s.ready_offset - 1]).unwrap().ready().is_err());
+    }
+
+    #[test]
+    fn the_ready_prefix_alone_restores_a_drawable_terminal() {
+        let mut t = term(10_000);
+        t.vt_write(b"hello\r\n");
+        let s = encode(&mut t).unwrap();
+        let t2 = decode_ready(&s.bytes[..s.ready_offset]).unwrap();
+        assert_eq!((t2.cols().unwrap(), t2.rows().unwrap()), (80, 24));
+        assert!(decode_ready(&s.bytes[..s.ready_offset - 1]).is_err());
     }
 }

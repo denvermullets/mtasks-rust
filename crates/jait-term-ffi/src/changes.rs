@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 /// What changed. Coarse on purpose: the app re-runs the query it shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum TermChange {
     /// The paired Host list (or a Host's name or last-connected time).
     Hosts,
@@ -13,6 +13,10 @@ pub enum TermChange {
     Roster,
     /// A Host's connection state changed (`host_connections()`).
     Connection,
+    /// An attached Terminal's screen changed (C7). Coalesced: one is sent, then
+    /// no more for that Terminal until `grid()` is read again. Also re-read the
+    /// grid on `Roster` (the Input holder lives there).
+    Screen { host_id: String, terminal_id: String },
 }
 
 /// Registered by the app with `TermCore::set_listener`.

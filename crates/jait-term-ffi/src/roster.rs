@@ -217,6 +217,11 @@ impl RosterStore {
         self.hosts.lock().unwrap().get(host_id).filter(|s| s.roster.is_loaded()).map(|s| s.roster.revision())
     }
 
+    /// Who holds input on a Terminal, as the roster last said (C7's grid).
+    pub(crate) fn input_holder(&self, host_id: &str, terminal_id: &str) -> Option<jait_proto::control::InputHolder> {
+        self.hosts.lock().unwrap().get(host_id)?.roster.get(terminal_id)?.input_holder.clone()
+    }
+
     /// Unpair or forget: drop everything held for the Host.
     pub(crate) fn forget(&self, host_id: &str) {
         if self.hosts.lock().unwrap().remove(host_id).is_some() {
