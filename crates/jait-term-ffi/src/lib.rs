@@ -14,6 +14,7 @@ mod handshake;
 mod hosts;
 mod live;
 mod pairing;
+mod rename;
 mod roster;
 mod secrets;
 mod unpair;
@@ -47,6 +48,7 @@ pub struct TermCore {
     /// The Host connections, started on first use.
     live: std::sync::OnceLock<live::Live>,
     roster: Arc<roster::RosterStore>,
+    rename_replies: Arc<rename::RenameReplies>,
     me: std::sync::Weak<TermCore>,
 }
 
@@ -72,6 +74,7 @@ impl TermCore {
             pairing: Mutex::new(None),
             pair_settings: Mutex::new(Default::default()),
             live: std::sync::OnceLock::new(),
+            rename_replies: Default::default(),
             me: me.clone(),
         }))
     }
@@ -147,6 +150,15 @@ impl TermCore {
         self.roster.view(&host_id).unwrap_or(HostRosterView { host_id, has_tabs: false, loaded: false, tabs: vec![] })
     }
 
+    /// Rename a Terminal (C16). Blocks until the Host answers: call off the
+    /// main thread, never from a callback. The name is trimmed; an empty or
+    /// whitespace-only one throws `EmptyName` without calling the Host. Needs a
+    /// live connection (`NotConnected`); a Host refusal is `HostRefused`. The
+    /// new name reaches `roster()` (and every other client) through the Host.
+    pub fn rename(&self, host_id: String, terminal_id: String, name: String) -> Result<(), TermError> {
+        self.rename_impl(&host_id, &terminal_id, &name)
+    }
+
     /// What Rails last heard: the Host reported `asleep` (or not). While a Host
     /// cannot be reached and this is true its state is `Asleep`, not `CantReach`.
     /// Rails state is a hint only; a live connection always wins.
@@ -165,6 +177,8 @@ impl TermCore {
         let l = live::Live::new(self.emitter.clone()).map_err(|e| TermError::Setup(e.to_string()))?;
         let store = self.roster.clone();
         l.add_consumer(Arc::new(move |host_id, ev| store.on_live(host_id, ev)));
+        let replies = self.rename_replies.clone();
+        l.add_consumer(Arc::new(move |host_id, ev| replies.on_live(host_id, ev)));
         let store = self.roster.clone();
         // C8 adds the per-Terminal seqs here.
         l.set_resume_provider(Arc::new(move |host_id| (Default::default(), store.revision(host_id))));
