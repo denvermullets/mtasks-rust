@@ -3,8 +3,8 @@
 //! the same code the desktop board runs; Kotlin only pages through the result.
 //!
 //! JRAN-48: the app passes the phone's display options and a search text in.
-//! JRAN-51 (My Issues) extends this module with other data, through
-//! `jait_data::db::board::{BoardData, render}`.
+//! JRAN-51: `my_issues` is the same query over every team
+//! (`jait_data::db::board::BoardData::for_all_teams`).
 
 use jait_core::display::{CardProperty, CompletedWithin, DisplayOptions, Filters, GroupBy, OrderBy};
 use jait_core::lane_icon::LaneIcon;
@@ -368,6 +368,26 @@ impl JaitCore {
         let board = data::project_board(&conn, &project_id, &opts, &filters, &search)
             .map_err(|e| CoreError::Storage(e.to_string()))?;
         Ok(board.map(Board::from))
+    }
+
+    /// My Issues: the signed-in user's issues across every team, under the same
+    /// display options and search as a team board. Lanes from different teams
+    /// merge by name (a group's `key` is then not a lane id, so "Move to" needs
+    /// the card's own team lanes) and each card carries its `team_key`. Empty
+    /// groups until the phone knows who is signed in (`signIn` + first sync).
+    ///
+    /// Synchronous blocking SQLite read: call off the main thread. Re-run it on
+    /// the same change events as `team_board`.
+    pub fn my_issues(&self, options: BoardOptions, search: String) -> Result<Board, CoreError> {
+        let storage = |e: rusqlite::Error| CoreError::Storage(e.to_string());
+        let conn = self.storage().open().map_err(|e| CoreError::Storage(e.to_string()))?;
+        let me: Option<i64> = rusqlite::OptionalExtension::optional(
+            conn.query_row("SELECT user_id FROM session_owner WHERE id = 1", [], |r| r.get(0)),
+        )
+        .map_err(storage)?;
+        let (opts, filters) = options.to_core();
+        let board = data::my_issues(&conn, me, &opts, &filters, &search).map_err(storage)?;
+        Ok(board.into())
     }
 
     /// The options a phone board starts with: by lane, in the database's order,
@@ -889,5 +909,134 @@ mod tests {
         assert!(all_titles(&board).is_empty(), "Bravo is not in the project");
         let board = core.project_board(pid, o.clone(), "cor-3".into()).unwrap().unwrap();
         assert_eq!(all_titles(&board), ["Charlie"]);
+    }
+
+    // ---- JRAN-51: My Issues ----
+
+    /// Two teams, each with a "Todo" lane (team 6's is out of order and spelled
+    /// "todo"), plus "Done". User 7 (the fake `/me`) is a member of both and holds
+    /// three issues; Ada (71) holds one more, which must not show.
+    fn rails_with_two_teams() -> FakeRails {
+        let rails = FakeRails::start();
+        rails.json("GET", "/api/v1/teams", json!([
+            {"id": 5, "name": "Core", "identifier": "COR", "role": "owner"},
+            {"id": 6, "name": "Web", "identifier": "WEB", "role": "owner"},
+        ]));
+        for (team, todo, done, doing) in [(5, 11, 12, 15), (6, 21, 22, 25)] {
+            rails.json("GET", &format!("/api/v1/teams/{team}/lanes"), json!([
+                {"id": done, "name": "Done", "color": "#10B981", "position": 2, "category": "completed"},
+                {"id": todo, "name": if team == 5 { "Todo" } else { "todo" }, "color": "#6B7280", "position": 0, "category": "unstarted"},
+                {"id": doing, "name": "Doing", "color": "#3B82F6", "position": 1, "category": "started"},
+            ]));
+            rails.json("GET", &format!("/api/v1/teams/{team}/members"), json!([
+                {"id": 7, "name": "Fake User", "email": "fake@example.com"},
+                {"id": 71, "name": "Ada Lovelace", "email": "ada@example.com"},
+            ]));
+            rails.json("GET", &format!("/api/v1/teams/{team}/labels"), json!([]));
+        }
+        let mine = |id: i64, key: &str, title: &str, prio: &str, lane: (i64, &str), who: (i64, &str)| {
+            let mut i = issue(id, 1, title, prio, lane);
+            i["identifier"] = json!(key);
+            i["assignee"] = json!({"id": who.0, "name": who.1});
+            i
+        };
+        let fake = (7, "Fake User");
+        rails.json("GET", "/api/v1/teams/5/issues", json!([
+            mine(31, "COR-1", "Core todo", "low", (11, "Todo"), fake),
+            mine(32, "COR-2", "Core doing", "high", (15, "Doing"), fake),
+            mine(33, "COR-3", "Ada's", "urgent", (11, "Todo"), (71, "Ada Lovelace")),
+        ]));
+        let mut done = mine(43, "WEB-2", "Web done", "medium", (22, "Done"), fake);
+        done["completed_at"] = json!("2026-01-05T00:00:00.000Z");
+        rails.json("GET", "/api/v1/teams/6/issues", json!([
+            mine(41, "WEB-1", "Web todo", "urgent", (21, "todo"), fake),
+            done,
+        ]));
+        rails
+    }
+
+    fn core_signed_in(rails: &FakeRails, tag: &str) -> Arc<JaitCore> {
+        let dir = std::env::temp_dir().join(format!("jait-ffi-myissues-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = JaitCore::new(
+            dir.join("jait.db").to_string_lossy().into(),
+            dir.join("files").to_string_lossy().into(),
+        )
+        .unwrap();
+        let events = listen(&core);
+        core.sign_in(rails.base_url().to_string(), "tok".into(), false).unwrap();
+        core.start_sync().unwrap();
+        // The cycle reports its changes once, when finished: wait for that event, not for rows.
+        loop {
+            let changes = events.recv_timeout(WAIT).expect("the first pull's change event");
+            if changes.iter().any(|c| c.kind == EntityKind::Issue) {
+                break;
+            }
+        }
+        core.stop_sync();
+        core
+    }
+
+    #[test]
+    fn my_issues_merges_same_named_lanes_and_cards_carry_team_keys() {
+        let rails = rails_with_two_teams();
+        let core = core_signed_in(&rails, "merge");
+        let board = core.my_issues(BoardOptions::default(), String::new()).unwrap();
+
+        let names: Vec<&str> = board.groups.iter().map(|g| g.title.as_str()).collect();
+        assert_eq!(names.iter().filter(|n| n.eq_ignore_ascii_case("todo")).count(), 1, "{names:?}");
+        let todo = board.groups.iter().find(|g| g.title.eq_ignore_ascii_case("todo")).unwrap();
+        assert_eq!(todo.count, 2);
+        let mut keys: Vec<(&str, &str)> = todo.cards.iter().map(|c| (c.team_key.as_str(), c.title.as_str())).collect();
+        keys.sort();
+        assert_eq!(keys, [("COR", "Core todo"), ("WEB", "Web todo")]);
+        assert_eq!(todo.cards.iter().filter_map(|c| c.key.as_deref()).count(), 2);
+        // Only my issues; the completed one is hidden by default.
+        assert_eq!(all_titles(&board), ["Core doing", "Core todo", "Web todo"]);
+        assert!(board.groups.iter().all(|g| g.count as usize == g.cards.len()));
+    }
+
+    #[test]
+    fn my_issues_options_and_search_behave_as_on_a_team_board() {
+        let rails = rails_with_two_teams();
+        let core = core_signed_in(&rails, "options");
+
+        let o = with(|o| o.show_completed = true);
+        assert_eq!(all_titles(&core.my_issues(o, String::new()).unwrap()), ["Core doing", "Core todo", "Web done", "Web todo"]);
+
+        let o = with(|o| o.group_by = BoardGroupBy::Priority);
+        let board = core.my_issues(o, String::new()).unwrap();
+        let urgent = board.groups.iter().find(|g| g.title == "Urgent").unwrap();
+        assert_eq!(urgent.cards.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["Web todo"]);
+
+        let o = with(|o| o.properties = vec![BoardProperty::Status]);
+        let board = core.my_issues(o, String::new()).unwrap();
+        let card = board.groups.iter().flat_map(|g| &g.cards).find(|c| c.title == "Core doing").unwrap();
+        assert_eq!(card.status.as_deref(), Some("Doing"));
+        assert!(card.key.is_none() && card.priority.is_none());
+        assert_eq!(card.team_key, "COR");
+
+        // Search by title and by identifier, across teams.
+        let board = core.my_issues(BoardOptions::default(), "web-1".into()).unwrap();
+        assert_eq!(all_titles(&board), ["Web todo"]);
+        let board = core.my_issues(BoardOptions::default(), "todo".into()).unwrap();
+        assert_eq!(all_titles(&board), ["Core todo", "Web todo"]);
+
+        // A status filter naming one team's "Todo" lane keeps the other team's too.
+        let conn = core.storage().open().unwrap();
+        let core_todo = jait_data::db::queries::all_teams(&conn).unwrap().into_iter().find(|t| t.identifier == "COR").unwrap();
+        let lane = jait_data::db::queries::lanes_for_team(&conn, &core_todo.id).unwrap().into_iter().find(|l| l.name == "Todo").unwrap();
+        drop(conn);
+        let o = with(|o| o.filters.statuses = vec![lane.id]);
+        assert_eq!(all_titles(&core.my_issues(o, String::new()).unwrap()), ["Core todo", "Web todo"]);
+    }
+
+    #[test]
+    fn my_issues_is_empty_before_the_phone_knows_who_you_are() {
+        let rails = rails_with_two_teams();
+        let (core, _e, _t) = core_synced(&rails, "no-owner"); // set_credentials: no session owner
+        let board = core.my_issues(BoardOptions::default(), String::new()).unwrap();
+        assert!(board.groups.iter().all(|g| g.cards.is_empty()));
     }
 }

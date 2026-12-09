@@ -198,6 +198,51 @@ impl BoardData {
         Ok(Some(d))
     }
 
+    /// Every non-archived team's data in one source, for My Issues: lanes of
+    /// all teams (the board merges same-named ones), every issue, and members
+    /// de-duplicated (a person on several teams is one row).
+    pub fn for_all_teams(conn: &Connection) -> rusqlite::Result<BoardData> {
+        let teams = queries::all_teams(conn)?;
+        let mut out = BoardData {
+            team: None,
+            teams: teams.clone(),
+            merge_lanes_by_name: true,
+            lanes: Vec::new(),
+            issues: Vec::new(),
+            members: Vec::new(),
+            projects: Vec::new(),
+            labels: Vec::new(),
+            issue_labels: HashMap::new(),
+            pending: HashSet::new(),
+        };
+        let mut seen_members = HashSet::new();
+        let mut seen_projects = HashSet::new();
+        for team in teams.iter().filter(|t| t.archived_at.is_none()) {
+            let id = team.id.as_str();
+            out.lanes.extend(queries::lanes_for_team(conn, id)?);
+            out.issues.extend(queries::issues_for_team(conn, id)?);
+            out.labels.extend(queries::labels_for_team(conn, id)?);
+            out.members.extend(
+                queries::members_for_team(conn, id)?.into_iter().filter(|m| seen_members.insert(m.id.clone())),
+            );
+            let mut projects = queries::projects_for_team(conn, id)?;
+            projects.extend(queries::other_team_projects_for_team(conn, id)?);
+            out.projects.extend(projects.into_iter().filter(|p| seen_projects.insert(p.id.clone())));
+            for (issue_id, label) in queries::issue_labels_for_team(conn, id)? {
+                out.issue_labels.entry(issue_id).or_default().push(label);
+            }
+        }
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT q.entity_id FROM sync_queue q
+             JOIN issues i ON i.id = q.entity_id
+             WHERE q.entity_type = 'issue' AND q.synced_at IS NULL",
+        )?;
+        out.pending = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<HashSet<String>>>()?;
+        Ok(out)
+    }
+
     pub fn data(&self) -> Data<'_> {
         Data {
             team: self.team.as_ref(),
@@ -237,6 +282,23 @@ pub fn project_board(
 ) -> rusqlite::Result<Option<Board>> {
     Ok(BoardData::for_project(conn, project_id)?
         .map(|d| render(&d, opts, filters, search, Local::now().date_naive())))
+}
+
+/// My Issues: the issues assigned to the user with Rails id `me`, across all
+/// teams, with same-named lanes merged. `me` unknown (the phone isn't signed in
+/// yet) matches nothing. Filters are the board's, with a status filter widened to
+/// every team's lane of that name.
+pub fn my_issues(
+    conn: &Connection,
+    me: Option<i64>,
+    opts: &DisplayOptions,
+    filters: &Filters,
+    search: &str,
+) -> rusqlite::Result<Board> {
+    let src = BoardData::for_all_teams(conn)?;
+    let ids = display::my_member_ids(&src.members, me);
+    let filters = display::my_issues_filters(filters, &ids, &src.lanes);
+    Ok(render(&src, opts, &filters, search, Local::now().date_naive()))
 }
 
 /// Group, filter, order and format. `today` decides which due dates are overdue.
