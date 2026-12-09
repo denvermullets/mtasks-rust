@@ -2,6 +2,11 @@
 
 Core releases are git tags named `core-vX.Y.Z` (ADR 0017); the crate version matches the tag. The desktop app's user-facing notes stay in the repo-root CHANGELOG.md.
 
+## Unreleased
+
+- `drawerTree()`: the drawer's sidebar groups and sections (groups, Teams you own, Teams you've joined, Archived), each team with its projects, plus Dashboards. Saved views are not included. Types `DrawerTree`, `DrawerSection`, `DrawerSectionKind`, `DrawerTeam`, `DrawerProject`, `DrawerDashboard`.
+- `EntityKind` gains `Sidebar` and `Dashboard`. A change to a sidebar group (name, order, teams, collapsed) or to the owned/joined order on a pull fires `Sidebar`. Archiving or un-archiving a team, or a role change, now fires `Team`.
+
 ## core-v0.1.0
 
 First tag: open the core, sign in, sync, and list teams. Kotlin package `uniffi.jait_ffi`, library `libjait_ffi.so`, UniFFI 0.33.0 (pinned).

@@ -15,8 +15,10 @@ use jait_data::Storage;
 #[cfg(target_os = "android")]
 mod android;
 mod changes;
+mod drawer;
 mod driver;
 
+pub use drawer::{DrawerDashboard, DrawerProject, DrawerSection, DrawerSectionKind, DrawerTeam, DrawerTree};
 pub use changes::{ChangeListener, EntityChange, EntityKind};
 
 uniffi::setup_scaffolding!();
