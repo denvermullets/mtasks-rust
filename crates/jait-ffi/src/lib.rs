@@ -20,6 +20,7 @@ mod board;
 mod changes;
 mod dashboard;
 mod dependencies;
+mod home;
 mod drawer;
 mod driver;
 mod hierarchy;
@@ -50,6 +51,7 @@ pub use issue::{
 pub use attachments::{AttachOutcome, AttachmentItem, AttachmentKind, InlineImageOutcome, UploadStatus};
 pub use activity::{ActivityEntry, ActivityEntryKind, ActivityFilter};
 pub use dashboard::{DashboardFilter, DashboardScreenGroup, DashboardOptions, DashboardRow, DashboardScreen, DashboardSort};
+pub use home::HomePage;
 pub use dependencies::{ChainLevel, ChainRelated, ChainRow, DependencyChain, RelatedKind};
 pub use project_dependencies::{ProjectDependencyMap, RankRow, RankSection};
 pub use changes::{ChangeListener, EntityChange, EntityKind};
