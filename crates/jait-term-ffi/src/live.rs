@@ -60,7 +60,6 @@ pub struct HostConnection {
 
 /// What a consumer (C6+) sees, per Host, in order.
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // payloads are read by C6+
 pub(crate) enum LiveEvent {
     /// A fresh connection is up. Send calls through the handle (or [`Live::call`]).
     /// Everything per-connection (roster resync, attach) restarts here.
@@ -77,6 +76,7 @@ pub(crate) type Consumer = Arc<dyn Fn(&str, LiveEvent) + Send + Sync>;
 /// What to send in `hello` to resume: per-Terminal last seq and the roster revision.
 pub(crate) type ResumeProvider = Arc<dyn Fn(&str) -> (BTreeMap<String, u64>, Option<Revision>) + Send + Sync>;
 
+#[allow(dead_code)] // first user: C7
 pub(crate) struct NotConnected;
 
 /// Backoff knobs (tests shorten them).
@@ -237,20 +237,18 @@ impl Live {
     }
 
     /// Receive every [`LiveEvent`] of every Host from now on.
-    #[allow(dead_code)] // first user: C6 (roster)
     pub(crate) fn add_consumer(&self, c: Consumer) {
         self.shared.consumers.lock().unwrap().push(c);
     }
 
     /// Supply the `hello` resume points (C6 roster revision, C8 terminal seqs).
-    #[allow(dead_code)] // first user: C6
     pub(crate) fn set_resume_provider(&self, p: ResumeProvider) {
         *self.shared.resume.lock().unwrap() = Some(p);
     }
 
     /// Queue `call` on the Host's current connection; the answer arrives as a
     /// `LiveEvent::Event(Event::Response)` carrying the returned id.
-    #[allow(dead_code)] // first user: C6
+    #[allow(dead_code)] // first user: C7
     pub(crate) fn call(&self, host_id: &str, call: Call) -> Result<RequestId, NotConnected> {
         let h = self.shared.handles.lock().unwrap().get(host_id).cloned().ok_or(NotConnected)?;
         Ok(h.call(call))

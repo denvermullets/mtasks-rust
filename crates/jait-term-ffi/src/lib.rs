@@ -14,6 +14,7 @@ mod handshake;
 mod hosts;
 mod live;
 mod pairing;
+mod roster;
 mod secrets;
 mod unpair;
 pub mod terminal_thread;
@@ -22,6 +23,7 @@ pub use changes::{TermChange, TermListener};
 pub use error::TermError;
 pub use hosts::PairedHost;
 pub use live::{ConnectionState, HostConnection};
+pub use roster::{HolderKind, HostRosterView, TabGroup, TermHolder, TermNeed, TermState, TerminalRow};
 pub use pairing::{parse_pair_code, PairListener, PairProgress, PairTarget, RefuseKind};
 pub use unpair::{HostCheck, UnpairAllReport};
 pub use secrets::{SecretStore, SecretStoreError};
@@ -44,6 +46,7 @@ pub struct TermCore {
     pair_settings: Mutex<pairing::PairSettings>,
     /// The Host connections, started on first use.
     live: std::sync::OnceLock<live::Live>,
+    roster: Arc<roster::RosterStore>,
     me: std::sync::Weak<TermCore>,
 }
 
@@ -63,6 +66,7 @@ impl TermCore {
             dir,
             secrets,
             listener,
+            roster: Arc::new(roster::RosterStore::new(emitter.clone())),
             emitter,
             hosts: Mutex::new(book),
             pairing: Mutex::new(None),
@@ -131,6 +135,18 @@ impl TermCore {
             .collect()
     }
 
+    /// Every paired Host's Terminals grouped by desktop Tab (C6), in `hosts()`
+    /// order. A Host with no connection yet has `loaded = false` and no Tabs.
+    /// Re-run on `TermChange::Roster` (and `TermChange::Hosts`).
+    pub fn roster(&self) -> Vec<HostRosterView> {
+        self.hosts().into_iter().map(|h| self.host_roster(h.host_id)).collect()
+    }
+
+    /// One Host's roster; the same as its entry in `roster()`.
+    pub fn host_roster(&self, host_id: String) -> HostRosterView {
+        self.roster.view(&host_id).unwrap_or(HostRosterView { host_id, has_tabs: false, loaded: false, tabs: vec![] })
+    }
+
     /// What Rails last heard: the Host reported `asleep` (or not). While a Host
     /// cannot be reached and this is true its state is `Asleep`, not `CantReach`.
     /// Rails state is a hint only; a live connection always wins.
@@ -147,6 +163,11 @@ impl TermCore {
             return Ok(l);
         }
         let l = live::Live::new(self.emitter.clone()).map_err(|e| TermError::Setup(e.to_string()))?;
+        let store = self.roster.clone();
+        l.add_consumer(Arc::new(move |host_id, ev| store.on_live(host_id, ev)));
+        let store = self.roster.clone();
+        // C8 adds the per-Terminal seqs here.
+        l.set_resume_provider(Arc::new(move |host_id| (Default::default(), store.revision(host_id))));
         Ok(self.live.get_or_init(|| l))
     }
 
@@ -164,6 +185,7 @@ impl TermCore {
         if let Some(live) = self.live.get() {
             live.stop_host(host_id);
         }
+        self.roster.forget(host_id);
     }
 
     /// The data dir this core was opened at.
