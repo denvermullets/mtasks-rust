@@ -164,29 +164,69 @@ impl JaitCore {
     /// (`Failed`), not an error. Blocking network and SQLite work: call off the
     /// main thread. Fires a Notification change event when the Inbox changed.
     pub fn poll_notifications(&self) -> Result<NotificationPoll, CoreError> {
-        let client = match self.client() {
-            None => return Err(CoreError::MissingToken),
-            Some(Err(e)) => return Err(CoreError::Network(e.to_string())),
-            Some(Ok(c)) => c,
-        };
-        let outcome = self.runtime().block_on(notif_poll::poll(&client, self.storage()));
-        match outcome {
-            PollOutcome::AuthFailed => {
-                self.session.token_rejected();
-                Ok(NotificationPoll::SignedOut)
+        let (storage, settings, emitter, session) =
+            (self.storage().clone(), self.settings.clone(), self.emitter.clone(), self.session.clone());
+        self.runtime().block_on(async move { poll_decision(&storage, &settings, &emitter, &session).await })
+    }
+}
+
+/// The poll behind `poll_notifications`, over clones of the core's parts so the
+/// Live connection's worker can run the very same decisions (JRAN-152).
+pub(crate) async fn poll_decision(
+    storage: &jait_data::Storage,
+    settings: &std::sync::Mutex<crate::CoreSettings>,
+    emitter: &crate::changes::Emitter,
+    session: &crate::session::Session,
+) -> Result<NotificationPoll, CoreError> {
+    let s = settings.lock().unwrap().clone();
+    let client = match (s.base_url, s.token) {
+        (Some(b), Some(t)) => jait_data::api::ApiClient::new(b, t).map_err(|e| CoreError::Network(e.to_string()))?,
+        _ => return Err(CoreError::MissingToken),
+    };
+    match notif_poll::poll(&client, storage).await {
+        PollOutcome::AuthFailed => {
+            session.token_rejected();
+            Ok(NotificationPoll::SignedOut)
+        }
+        PollOutcome::Failed(message) => Ok(NotificationPoll::Failed { message }),
+        PollOutcome::Polled(report) => {
+            let conn = storage.open().map_err(storage_err)?;
+            let (raise, clear, _) = plan_and_record(&conn).map_err(storage_err)?;
+            if report.changed || !raise.is_empty() || !clear.is_empty() {
+                let ids: Vec<String> = raise.iter().map(|n| n.id.clone()).collect();
+                emitter.emit(vec![EntityChange { kind: EntityKind::Notification, ids }]);
             }
-            PollOutcome::Failed(message) => Ok(NotificationPoll::Failed { message }),
-            PollOutcome::Polled(report) => {
-                let conn = self.storage().open().map_err(storage_err)?;
-                let (raise, clear, _) = plan_and_record(&conn).map_err(storage_err)?;
-                if report.changed || !raise.is_empty() || !clear.is_empty() {
-                    let ids: Vec<String> = raise.iter().map(|n| n.id.clone()).collect();
-                    self.emitter.emit(vec![EntityChange { kind: EntityKind::Notification, ids }]);
-                }
-                Ok(NotificationPoll::Polled { raise, clear })
-            }
+            Ok(NotificationPoll::Polled { raise, clear })
         }
     }
+}
+
+/// A Notification read elsewhere (the Live connection's `read` / `read_all`
+/// event): mark the mirror rows read without queueing a write (the server
+/// already has it), then plan, which clears the notices raised for them.
+/// `remote_id` of `None` is read-all.
+pub(crate) fn apply_read_elsewhere(
+    storage: &jait_data::Storage,
+    emitter: &crate::changes::Emitter,
+    remote_id: Option<i64>,
+) -> Result<NotificationPoll, CoreError> {
+    let conn = storage.open().map_err(storage_err)?;
+    let now = jait_data::db::now_iso();
+    let before = jait_data::db::notifications::unread_count(&conn).map_err(storage_err)?;
+    let changed = match remote_id {
+        Some(id) => conn.execute("UPDATE notifications SET read_at = ?1 WHERE remote_id = ?2 AND read_at IS NULL", params![now, id]),
+        None => conn.execute("UPDATE notifications SET read_at = ?1 WHERE read_at IS NULL", params![now]),
+    }
+    .map_err(storage_err)?;
+    let count = if remote_id.is_none() { 0 } else { before - changed as i64 };
+    if changed > 0 || remote_id.is_none() {
+        jait_data::db::notifications::set_unread_count(&conn, count).map_err(storage_err)?;
+    }
+    let (raise, clear, _) = plan_and_record(&conn).map_err(storage_err)?;
+    if changed > 0 || !clear.is_empty() {
+        emitter.emit(vec![EntityChange { kind: EntityKind::Notification, ids: vec![] }]);
+    }
+    Ok(NotificationPoll::Polled { raise, clear })
 }
 
 #[cfg(test)]

@@ -9,8 +9,9 @@
 //!
 //! Like `FakeRails` it is driven from plain (non-async) test code: it runs its
 //! own thread and runtime. `base_url()` is `http://127.0.0.1:<port>`, which is
-//! what the core's credentials take. It does not serve the REST API; a test
-//! that also needs Rails runs a `FakeRails` next to it (two base URLs today).
+//! what the core's credentials take. It does not serve the REST API itself; a test
+//! that also needs Rails runs a `FakeRails` and calls `serve_rest_from`, which
+//! forwards plain HTTP so one base URL serves both.
 //!
 //! ```ignore
 //! let cable = FakeCable::start();
@@ -52,6 +53,8 @@ struct State {
     subscribes: Vec<String>,
     open: Vec<(u64, UnboundedSender<Out>)>,
     next_id: u64,
+    /// `host:port` that plain (non-WebSocket) requests are forwarded to.
+    rest_backend: Option<String>,
 }
 
 pub struct FakeCable {
@@ -81,6 +84,15 @@ impl FakeCable {
     /// `http://127.0.0.1:<port>`: give this to the core as the Rails base URL.
     pub fn base_url(&self) -> String {
         self.base_url.clone()
+    }
+
+    /// Forward every plain HTTP request (anything that is not a WebSocket
+    /// upgrade) to `rails`, so one base URL serves both `/cable` and the REST
+    /// API, as the real Rails does and as the core (which has one base URL)
+    /// needs. Give `base_url()` of this fake to the core.
+    pub fn serve_rest_from(&self, rails: &crate::fake_rails::FakeRails) {
+        let addr = rails.base_url().trim_start_matches("http://").to_string();
+        self.state.lock().unwrap().rest_backend = Some(addr);
     }
 
     /// Refuse every handshake whose `Authorization` is not `Bearer <token>` with a 401.
@@ -155,7 +167,19 @@ pub fn eventually(timeout: Duration, mut cond: impl FnMut() -> bool) -> bool {
     }
 }
 
-async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
+async fn serve(mut stream: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
+    let backend = state.lock().unwrap().rest_backend.clone();
+    if let Some(backend) = backend {
+        let mut head = [0u8; 2048];
+        let n = stream.peek(&mut head).await.unwrap_or(0);
+        let text = String::from_utf8_lossy(&head[..n]).to_ascii_lowercase();
+        if !text.contains("upgrade: websocket") {
+            if let Ok(mut upstream) = tokio::net::TcpStream::connect(backend).await {
+                let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
+            }
+            return;
+        }
+    }
     let st = Arc::clone(&state);
     let callback = move |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
         let header = |name: &str| req.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);

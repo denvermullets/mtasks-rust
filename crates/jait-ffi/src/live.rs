@@ -9,14 +9,16 @@
 //! `SignedOut` exactly as a 401 on sync does. The socket itself is
 //! `jait_data::live`; this file holds the state and the lifecycle.
 //!
-//! Not here yet: reconnect, backoff and the watchdog (JRAN-151), and acting on
-//! payloads (JRAN-152, JRAN-158). A socket that ends for another reason is
+//! Inbox events and the poll on each subscribe live in `live_notices`
+//! (JRAN-152). Not here yet: reconnect, backoff and the watchdog (JRAN-151),
+//! and Needs you (JRAN-158). A socket that ends for another reason is
 //! `Stopped`.
 
 use std::sync::{Arc, Mutex};
 
 use jait_data::live::{self as socket, LiveHandle, LiveParams};
 
+use crate::live_notices::{InboxFeed, NoticeListener};
 use crate::session::SessionState;
 use crate::{CoreError, JaitCore};
 
@@ -65,11 +67,13 @@ struct Inner {
     /// Bumped by each start and stop, so a stale connection's late report is dropped.
     generation: u64,
     handle: Option<LiveHandle>,
+    /// Hears the Inbox raise / replace / clear decisions (JRAN-152).
+    notices: Option<Arc<dyn NoticeListener>>,
 }
 
 impl Live {
     pub(crate) fn new() -> Self {
-        Live(Arc::new(Mutex::new(Inner { state: LiveState::Stopped, listener: None, generation: 0, handle: None })))
+        Live(Arc::new(Mutex::new(Inner { state: LiveState::Stopped, listener: None, generation: 0, handle: None, notices: None })))
     }
 
     /// Move to `state` if `generation` is still current; tell the listener on a change.
@@ -94,6 +98,13 @@ impl JaitCore {
     /// Register (or remove, with `None`) the listener for [`LiveState`] changes.
     pub fn set_live_listener(&self, listener: Option<Arc<dyn LiveListener>>) {
         self.live.0.lock().unwrap().listener = listener;
+    }
+
+    /// Register (or remove, with `None`) the listener for Inbox notice decisions
+    /// (raise, replace, clear) made from Live connection events and from the
+    /// poll run on every (re)connect. See [`NoticeListener`].
+    pub fn set_notice_listener(&self, listener: Option<Arc<dyn NoticeListener>>) {
+        self.live.0.lock().unwrap().notices = listener;
     }
 
     /// Where the Live connection is now (`Stopped` before the first start).
@@ -129,15 +140,32 @@ impl JaitCore {
         };
         // Report before spawning so `Connecting` is always first, and in order.
         live.report(generation, LiveState::Connecting);
-        let (on_live, on_session) = (live.clone(), self.session.clone());
+        // Inbox: every confirmed subscribe (the on-connect hook) polls, and
+        // id-only events raise, replace and clear. Work is serialised on one task.
+        let feed = {
+            let (cur, slot) = (live.clone(), live.clone());
+            InboxFeed::start(
+                self.runtime.handle(),
+                self.storage().clone(),
+                self.settings.clone(),
+                self.emitter.clone(),
+                self.session.clone(),
+                Arc::new(move || cur.0.lock().unwrap().generation == generation),
+                Arc::new(move || slot.0.lock().unwrap().notices.clone()),
+            )
+        };
+        let (on_live, on_session, on_connect_feed) = (live.clone(), self.session.clone(), feed.clone());
         let on_state: Arc<dyn Fn(socket::LiveState) + Send + Sync> = Arc::new(move |s| {
+            if s == socket::LiveState::Live {
+                on_connect_feed.on_connect(); // the on-connect hook: runs on every subscribe
+            }
             let state = LiveState::from(s);
             if on_live.report(generation, state) && state == LiveState::Unauthorized {
                 on_session.token_rejected();
             }
         });
-        // Payloads are not acted on yet (JRAN-152, JRAN-158).
-        let on_message: Arc<dyn Fn(serde_json::Value) + Send + Sync> = Arc::new(|_| {});
+        // Inbox events are acted on (JRAN-152); Needs you is JRAN-158.
+        let on_message: Arc<dyn Fn(serde_json::Value) + Send + Sync> = Arc::new(move |m| feed.on_message(&m));
         let handle = socket::spawn(self.runtime.handle(), LiveParams { base_url, token }, on_state, on_message);
         let mut i = live.0.lock().unwrap();
         if i.generation == generation {
