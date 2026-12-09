@@ -18,7 +18,7 @@ use crate::{CoreError, JaitCore};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum RailsHostStatus {
     /// The Host reported recently.
-    There,
+    Online,
     /// The Mac went to sleep.
     Asleep,
     /// The Host quit, or went silent for 25 minutes.
@@ -46,14 +46,16 @@ pub struct RailsHost {
     pub host_id: String,
     pub status: RailsHostStatus,
     /// When Rails last heard from the Host (ISO 8601), if ever.
-    pub last_seen_at: Option<String>,
+    pub reported_at: Option<String>,
+    /// The Host protocol version it last reported.
+    pub protocol_version: Option<i64>,
     pub terminals: Vec<RailsTerminal>,
 }
 
 impl RailsHost {
     fn from_dto(d: HostDto) -> Self {
         let status = match d.status.as_str() {
-            "there" | "online" => RailsHostStatus::There,
+            "online" => RailsHostStatus::Online,
             "asleep" => RailsHostStatus::Asleep,
             _ => RailsHostStatus::Offline,
         };
@@ -70,7 +72,7 @@ impl RailsHost {
                 id: t.id,
             })
             .collect();
-        Self { host_id: d.host_id, status, last_seen_at: d.last_seen_at, terminals }
+        Self { host_id: d.host_id, status, protocol_version: d.protocol_version, reported_at: d.reported_at, terminals }
     }
 }
 
@@ -145,12 +147,12 @@ mod tests {
     }
 
     fn body() -> serde_json::Value {
-        json!([
-            {"id": 12, "status": "there", "last_seen_at": "2026-12-09T10:00:00Z",
+        json!({"hosts": [
+            {"id": 12, "status": "online", "protocol_version": 1, "reported_at": "2026-12-09T10:00:00Z",
              "terminals": [{"id": "t1", "state": "needs_you"}, {"id": "t2", "state": "working"}]},
-            {"id": 13, "status": "offline", "last_seen_at": null, "terminals": []},
-            {"id": 14, "status": "asleep"}
-        ])
+            {"id": 13, "status": "offline", "protocol_version": null, "reported_at": null, "terminals": []},
+            {"id": 14, "status": "asleep", "protocol_version": 1, "reported_at": "2026-12-09T09:00:00Z", "terminals": []}
+        ]})
     }
 
     #[test]
@@ -167,8 +169,9 @@ mod tests {
         let hosts = core.refresh_rails_hosts().unwrap();
         assert_eq!(hosts.len(), 3);
         assert_eq!(hosts[0].host_id, "12");
-        assert_eq!(hosts[0].status, RailsHostStatus::There);
-        assert_eq!(hosts[0].last_seen_at.as_deref(), Some("2026-12-09T10:00:00Z"));
+        assert_eq!(hosts[0].protocol_version, Some(1));
+        assert_eq!(hosts[0].status, RailsHostStatus::Online);
+        assert_eq!(hosts[0].reported_at.as_deref(), Some("2026-12-09T10:00:00Z"));
         assert_eq!(
             hosts[0].terminals,
             vec![
@@ -196,7 +199,7 @@ mod tests {
         assert_eq!(sent[0].if_none_match, None);
         assert_eq!(sent[1].if_none_match.as_deref(), Some("\"v1\""));
         // The server's copy changes: the new ETag no longer matches, rows replace.
-        rails.json("GET", "/api/v1/hosts", json!([{"id": 12, "status": "offline"}]));
+        rails.json("GET", "/api/v1/hosts", json!({"hosts": [{"id": 12, "status": "offline", "terminals": []}]}));
         rails.set_etag("/api/v1/hosts", "\"v2\"");
         let third = core.refresh_rails_hosts().unwrap();
         assert_eq!(third.len(), 1);
