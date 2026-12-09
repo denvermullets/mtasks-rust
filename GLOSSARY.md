@@ -142,7 +142,7 @@ A device, such as a phone, that the Host's owner approved to reach that Host's T
 _Avoid_: Client (that includes the desktop app), linked device, trusted device
 
 **Pairing**:
-Approving a device on the Mac so it becomes a Paired device. It is started only from the desktop app, and only devices signed in to the owner's own tailnet account can pair. The same scan also signs the device in to the server, with a sign-in of its own that only sees Hosts.
+Approving a device on the Mac so it becomes a Paired device. It is started only from the desktop app, and only devices signed in to the owner's own tailnet account can pair. It never signs the device in to the server: a device must already be signed in there before it can pair (ADR 0014).
 _Avoid_: Linking, login, sign-in (signing in to the server is separate)
 
 **Input holder**:

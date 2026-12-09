@@ -18,4 +18,4 @@ A phone reaches a Host's Terminals only after Pairing, which happens between the
 - Pairing is started only from the desktop app. No remote control call can start it.
 - The desktop app never pairs: it trusts the owner-only Unix socket (0600) and checks the peer's uid.
 - Pairing works when the user declined background running; the phone just sees the Host offline whenever the app is closed.
-- The phone gets its own narrow Rails token by trading a one-time code carried in the same QR (ADR 0012).
+- The phone gets its own narrow Rails token by trading a one-time code carried in the same QR (ADR 0012). Superseded by ADR 0014: the phone signs in to Rails before pairing, and the Pairing QR carries no Rails code.

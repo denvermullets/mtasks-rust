@@ -1,5 +1,9 @@
 # Rails holds last-known Host state and sends Needs-you pushes, through narrow Host and device tokens
 
+> Partly superseded by ADR 0014 (JRAN-11): a phone holds one full user token and no `device` token, and the Pairing QR no longer carries a Rails code. The Host's narrow `host` token stands.
+
+> Amended for Android by ADR 0015 (JRAN-12): Android gets no push service. It polls, and later holds its own Live connection to Rails. APNs and `push_device` stay, for iOS only.
+
 Rails never sees Terminal traffic (ADR 0007), but a phone that can't reach its Host still needs to know whether the Host is there and whether anything Needs you, and it needs a push when that happens. So the Host reports a **full snapshot** of its state to Rails: Host id, protocol version, status, and for each Terminal only its id and state (Needs you / Working / Idle / Stopped). No names, no working directory, no Tab, not even the Mac's name. Rails replaces the Host's rows on every report. Pushes ride on the same report as an explicit `notify` list, because the Host already decides when to notify (ADR 0007). Rails just delivers through APNs. Decided in JRST-767, under the map JRST-757.
 
 The Host and the phone each get their **own narrow Rails token**, never the user's full one. The desktop app registers the Host with the user's token, and Rails returns a `host`-scoped token bound to that one Host, which can only report its state. When the desktop app shows **Pair a phone**, it also gets a one-time code from Rails and puts it in the same QR. The phone trades it for a `device`-scoped token that can only read the user's Hosts and manage its own push registration. The Host never sees that code (ADR 0010).
