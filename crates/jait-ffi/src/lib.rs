@@ -14,9 +14,11 @@ use jait_data::Storage;
 
 #[cfg(target_os = "android")]
 mod android;
+mod board;
 mod changes;
 mod driver;
 
+pub use board::{Board, BoardCard, BoardCardLabel, BoardGroup, GroupIcon};
 pub use changes::{ChangeListener, EntityChange, EntityKind};
 
 uniffi::setup_scaffolding!();
