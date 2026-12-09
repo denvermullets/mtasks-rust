@@ -31,6 +31,13 @@ pub(crate) const MIGRATION_2000: Migration = Migration {
          );",
 };
 
+/// Android migration 2002: the signed-in user's display name, from `/me`.
+pub(crate) const MIGRATION_2002: Migration = Migration {
+    version: 2002,
+    name: "session_owner_name",
+    up: "ALTER TABLE session_owner ADD COLUMN name TEXT;",
+};
+
 /// Whether the core may sync. Starts `Active`; a 401 or a sign-out flips it,
 /// and a successful [`JaitCore::sign_in`] flips it back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -171,7 +178,7 @@ impl JaitCore {
             }
         };
         let conn = self.storage.open().map_err(storage_err)?;
-        conn.execute("INSERT OR REPLACE INTO session_owner (id, user_id) VALUES (1, ?1)", [me.id])
+        conn.execute("INSERT OR REPLACE INTO session_owner (id, user_id, name) VALUES (1, ?1, ?2)", rusqlite::params![me.id, me.name])
             .map_err(storage_err)?;
         *self.settings.lock().unwrap() = crate::CoreSettings { base_url: Some(base_url), token: Some(token) };
         self.session.set(SessionState::Active);
@@ -186,9 +193,30 @@ impl JaitCore {
     /// Blocks until the sync task has really stopped; call off the main thread.
     pub fn sign_out(&self) -> Result<(), CoreError> {
         self.wipe_everything()?;
+        self.storage.open().map_err(storage_err)?
+            .execute("UPDATE session_owner SET name = NULL", [])
+            .map_err(storage_err)?;
         *self.settings.lock().unwrap() = crate::CoreSettings { base_url: None, token: None };
         self.session.set(SessionState::SignedOut);
         Ok(())
+    }
+
+    /// The signed-in user's display name (what `/me` reports, as desktop shows
+    /// it), or null when nobody is signed in (never signed in, or signed out).
+    /// Synchronous SQLite read: call off the main thread.
+    pub fn current_user_name(&self) -> Result<Option<String>, CoreError> {
+        let conn = self.storage.open().map_err(storage_err)?;
+        // A phone signed in before the name was kept falls back to the team member row.
+        match conn.query_row(
+            "SELECT COALESCE(name, (SELECT m.name FROM members m WHERE m.remote_id = user_id LIMIT 1))
+             FROM session_owner WHERE id = 1",
+            [],
+            |r| r.get(0),
+        ) {
+            Ok(name) => Ok(name),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(storage_err(e)),
+        }
     }
 
     /// Trade a one-time pairing code (from the desktop's "Sign in a phone" QR) for
@@ -534,6 +562,18 @@ mod tests {
         queue_an_edit(&core);
         assert_eq!(core.sign_in(rails.base_url().into(), "t2".into(), false).unwrap(), SignInOutcome::SameUser);
         assert_eq!(core.unsynced_count().unwrap(), 1);
+    }
+
+    #[test]
+    fn the_signed_in_users_name_is_known_after_sign_in_and_gone_after_sign_out() {
+        let rails = rails();
+        me_as(&rails, 7);
+        let (core, _dir) = core("user-name");
+        assert_eq!(core.current_user_name().unwrap(), None, "nobody signed in yet");
+        core.sign_in(rails.base_url().into(), "tok".into(), false).unwrap();
+        assert_eq!(core.current_user_name().unwrap().as_deref(), Some("U"));
+        core.sign_out().unwrap();
+        assert_eq!(core.current_user_name().unwrap(), None);
     }
 
     #[test]
