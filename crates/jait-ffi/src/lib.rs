@@ -19,6 +19,7 @@ mod changes;
 mod drawer;
 mod driver;
 mod links;
+mod members;
 mod moves;
 mod inbox;
 mod issue;
