@@ -14,6 +14,7 @@ use jait_data::Storage;
 
 #[cfg(target_os = "android")]
 mod android;
+mod activity;
 mod board;
 mod changes;
 mod drawer;
@@ -28,9 +29,10 @@ mod session;
 pub use drawer::{DrawerDashboard, DrawerProject, DrawerSection, DrawerSectionKind, DrawerTeam, DrawerTree};
 pub use board::{Board, BoardCard, BoardCardLabel, BoardGroup, GroupIcon};
 pub use issue::{
-    IssueAssignee, IssueDue, IssueEstimate, IssueLabel, IssueLane, IssueLatestEvent, IssuePriority, IssueProject,
-    IssueScreen,
+    IssueAssignee, IssueDue, IssueEstimate, IssueLabel, IssueLane, IssueLatestEvent, IssueParent, IssuePriority,
+    IssueProject, IssueRelations, IssueScreen,
 };
+pub use activity::{ActivityEntry, ActivityEntryKind, ActivityFilter};
 pub use changes::{ChangeListener, EntityChange, EntityKind};
 pub use links::{LinkKind, LinkOutcome};
 pub use moves::{MoveGrouping, MoveOption, MoveOutcome};
@@ -769,5 +771,92 @@ mod tests {
         let client = core.client().unwrap().unwrap();
         core.runtime().block_on(jait_data::sync::engine::SyncEngine::push_cycle(&client, core.storage()));
         assert!(!core.issue(id).unwrap().unwrap().has_unsynced_changes);
+    }
+
+    // ---- JRAN-84: Relations summary on the issue query ----
+
+    /// A core with six synced issues (remote ids 1..=6, one team, one lane).
+    fn core_with_six_issues(tag: &str) -> (Arc<JaitCore>, Vec<String>) {
+        let rails = rails_with_team();
+        rails.json("GET", "/api/v1/teams/5/lanes", serde_json::json!([{ "id": 11, "name": "Backlog", "position": 0 }]));
+        let issues: Vec<_> = (1..=6)
+            .map(|n| {
+                serde_json::json!({
+                    "id": n, "identifier": format!("COR-{n}"), "title": format!("Issue {n}"), "priority": "medium",
+                    "estimate": null, "due_date": null, "lane": { "id": 11, "name": "Backlog" },
+                    "assignee": null, "creator": null, "project": null, "labels": [],
+                    "created_at": "2026-01-01T00:00:00.000Z", "updated_at": "2026-01-01T00:00:00.000Z"
+                })
+            })
+            .collect();
+        rails.json("GET", "/api/v1/teams/5/issues", serde_json::json!(issues));
+        let core = core_for(&rails, tag);
+        let client = core.client().unwrap().unwrap();
+        let report = core.runtime().block_on(jait_data::sync::engine::SyncEngine::full_cycle(&client, core.storage()));
+        assert_eq!(report.pull.last_error, None);
+        let conn = core.storage().open().unwrap();
+        let ids = (1..=6)
+            .map(|n| conn.query_row("SELECT id FROM issues WHERE remote_id = ?1", [n], |r| r.get(0)).unwrap())
+            .collect();
+        (core, ids)
+    }
+
+    fn link(core: &JaitCore, kind: LinkKind, a: &str, b: &str) {
+        assert_eq!(core.add_link(a.into(), kind, b.into()).unwrap(), LinkOutcome::Done);
+    }
+
+    #[test]
+    fn an_issue_with_no_relations_has_an_empty_relations_summary() {
+        let (core, ids) = core_with_six_issues("rel-empty");
+        let r = core.issue(ids[0].clone()).unwrap().unwrap().relations;
+        assert!(!r.has_any);
+        assert_eq!(r.parent, None);
+        assert_eq!((r.sub_issues_done, r.sub_issues_total), (0, 0));
+        assert_eq!((r.blocked_by_open, r.blocks, r.related), (0, 0, 0));
+    }
+
+    #[test]
+    fn relations_summary_counts_parent_sub_issues_blockers_blocks_and_related() {
+        let (core, ids) = core_with_six_issues("rel-counts");
+        let [a, b, c, d, e, f] = <[String; 6]>::try_from(ids).unwrap();
+        // a: child of f; has sub-issues b and c; blocked by d; blocks e (and b); relates to f, duplicates c.
+        core.add_sub_issue(a.clone(), b.clone()).unwrap();
+        core.add_sub_issue(a.clone(), c.clone()).unwrap();
+        core.add_sub_issue(f.clone(), a.clone()).unwrap();
+        link(&core, LinkKind::BlockedBy, &a, &d);
+        link(&core, LinkKind::Blocks, &a, &e);
+        link(&core, LinkKind::Blocks, &a, &b);
+        link(&core, LinkKind::RelatesTo, &a, &f);
+        link(&core, LinkKind::Duplicates, &c, &a);
+        // c is finished.
+        core.storage().open().unwrap()
+            .execute("UPDATE issues SET completed_at = '2026-02-01T00:00:00.000Z' WHERE id = ?1", [&c])
+            .unwrap();
+
+        let r = core.issue(a).unwrap().unwrap().relations;
+
+        assert!(r.has_any);
+        let p = r.parent.expect("parent");
+        assert_eq!((p.id.as_str(), p.key.as_str(), p.title.as_str()), (f.as_str(), "COR-6", "Issue 6"));
+        assert_eq!((r.sub_issues_done, r.sub_issues_total), (1, 2));
+        assert_eq!(r.blocked_by_open, 1);
+        assert_eq!(r.blocks, 2);
+        assert_eq!(r.related, 2, "relates and duplicates, either direction");
+    }
+
+    #[test]
+    fn a_closed_blocker_does_not_count() {
+        let (core, ids) = core_with_six_issues("rel-closed");
+        let (a, d, e) = (ids[0].clone(), ids[3].clone(), ids[4].clone());
+        link(&core, LinkKind::BlockedBy, &a, &d);
+        link(&core, LinkKind::BlockedBy, &a, &e);
+        let conn = core.storage().open().unwrap();
+        conn.execute("UPDATE issues SET completed_at = '2026-02-01T00:00:00.000Z' WHERE id = ?1", [&d]).unwrap();
+        conn.execute("UPDATE issues SET canceled_at = '2026-02-01T00:00:00.000Z' WHERE id = ?1", [&e]).unwrap();
+
+        let r = core.issue(a).unwrap().unwrap().relations;
+
+        assert_eq!(r.blocked_by_open, 0);
+        assert!(r.has_any, "the links still exist");
     }
 }
