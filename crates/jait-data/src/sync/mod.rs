@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod project_activity;
 pub mod notifier;
 pub mod cursor;
 pub mod engine;

@@ -172,7 +172,7 @@ pub fn entries_for_issue(conn: &Connection, issue_id: &str) -> Result<Vec<Stored
     rows.collect()
 }
 
-fn to_row(entry: &ActivityEntry) -> StoredEntry {
+pub(crate) fn to_row(entry: &ActivityEntry) -> StoredEntry {
     match entry {
         ActivityEntry::Version(v) => row(
             "version",
@@ -233,7 +233,7 @@ fn to_row(entry: &ActivityEntry) -> StoredEntry {
 /// fixed-width local format of `db::now_iso()`, so string order matches time
 /// order against Pending changes in the same second. Unparseable input is
 /// stored as received.
-fn normalise_time(server: &str) -> String {
+pub(crate) fn normalise_time(server: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(server)
         .map(|t| t.with_timezone(&chrono::Utc).format(super::TS_FORMAT).to_string())
         .unwrap_or_else(|_| server.to_string())
@@ -488,7 +488,7 @@ fn reference_source_issue(conn: &Connection, entry: &StoredEntry) -> Result<Opti
 
 /// Resolve an entry's actor: the local member with that remote id wins, then the
 /// name the server sent. No actor at all gives no name (never "Someone").
-fn resolve_actor(conn: &Connection, remote_id: Option<i64>, server_name: Option<&str>) -> Result<ActorSlot> {
+pub(crate) fn resolve_actor(conn: &Connection, remote_id: Option<i64>, server_name: Option<&str>) -> Result<ActorSlot> {
     let local = match remote_id {
         Some(id) => crate::db::queries::find_member_by_remote_id(conn, id)?.map(|m| m.name),
         None => None,
@@ -552,7 +552,7 @@ fn version_lines(conn: &Connection, entry: &StoredEntry) -> Vec<String> {
 
 /// Server HTML as plain text: tags removed, common entities decoded,
 /// whitespace collapsed.
-fn strip_html(html: &str) -> String {
+pub(crate) fn strip_html(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut in_tag = false;
     for ch in html.chars() {
@@ -710,7 +710,7 @@ fn plain_change_line(change: &Value) -> Option<String> {
 }
 
 /// Server priority name (`"no_priority"`, `"high"`, ...) as the desktop label.
-fn priority_name_label(name: &str) -> String {
+pub(crate) fn priority_name_label(name: &str) -> String {
     match Priority::from_rails_str(name) {
         Ok(p) => priority_label(p.to_i32()),
         Err(_) => name.to_string(),

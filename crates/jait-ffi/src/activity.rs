@@ -86,6 +86,65 @@ impl JaitCore {
             .map_err(|e| CoreError::Storage(e.to_string()))
     }
 
+    /// The Activity timeline of the local project `project_id` (JRAN-100): the
+    /// same entries, `filter` and Pending marks as `activity`, for a project's
+    /// field changes (the server's history, fetched by `refresh_project_activity`)
+    /// and its comments. Starts with a "created the project" line. Empty for an
+    /// unknown project. Synchronous SQLite read: call it off the main thread, and
+    /// re-run it when a change event names `EntityKind.Project` or
+    /// `EntityKind.Comment` (or Member, which feeds the lead names).
+    pub fn project_activity(&self, project_id: String, filter: ActivityFilter) -> Result<Vec<ActivityEntry>, CoreError> {
+        let conn = self.storage().open().map_err(|e| CoreError::Storage(e.to_string()))?;
+        view::project_activity_entries(&conn, &project_id, filter.into())
+            .map(|v| v.into_iter().map(ActivityEntry::from).collect())
+            .map_err(|e| CoreError::Storage(e.to_string()))
+    }
+
+    /// Fetch the project's server history into the local cache, then announce
+    /// `Project` when it stored anything. Blocks on the network (one request per
+    /// page): call it off the main thread, never from a callback. A project not
+    /// on the server yet is a no-op. Errors: `Unauthorized`, `Network`
+    /// (nothing is stored then), `Storage`.
+    pub fn refresh_project_activity(&self, project_id: String) -> Result<(), CoreError> {
+        let Some(client) = self.client() else { return Err(CoreError::Unauthorized) };
+        let client = client.map_err(|e| CoreError::Setup(e.to_string()))?;
+        let outcome = self.runtime().block_on(jait_data::sync::project_activity::fetch(&client, self.storage(), &project_id));
+        match outcome {
+            jait_data::sync::activity::FetchOutcome::Fetched { stored } => {
+                if stored > 0 {
+                    self.emitter.emit(vec![EntityChange { kind: EntityKind::Project, ids: vec![project_id] }]);
+                }
+                Ok(())
+            }
+            jait_data::sync::activity::FetchOutcome::Skipped => Ok(()),
+            jait_data::sync::activity::FetchOutcome::Failed(e) if e.contains("unauthorized") => Err(CoreError::Unauthorized),
+            jait_data::sync::activity::FetchOutcome::Failed(e) => Err(CoreError::Network(e)),
+        }
+    }
+
+    /// Add a comment (Markdown) to the project (JRAN-100). Written locally and
+    /// queued for sync; it shows in `project_activity` at once, `pending`.
+    /// Returns the new comment's id, or `None` (nothing written) when `body` is
+    /// blank or the project is unknown. Announces `Comment`.
+    pub fn add_project_comment(&self, project_id: String, body: String) -> Result<Option<String>, CoreError> {
+        let storage = |e: rusqlite::Error| CoreError::Storage(e.to_string());
+        let conn = self.storage().open().map_err(|e| CoreError::Storage(e.to_string()))?;
+        let me: Option<i64> = conn
+            .query_row("SELECT user_id FROM session_owner WHERE id = 1", [], |r| r.get(0))
+            .optional()
+            .map_err(storage)?;
+        drop(conn);
+        let mut created = None;
+        self.local_write(Vec::new(), |c| {
+            created = view::add_project_comment(c, &project_id, &body, me)?;
+            Ok(())
+        })?;
+        if let Some(id) = &created {
+            self.emitter.emit(vec![EntityChange { kind: EntityKind::Comment, ids: vec![id.clone()] }]);
+        }
+        Ok(created)
+    }
+
     /// Add a comment (Markdown) to the issue. Written locally and queued for
     /// sync; it shows in `activity` at once, `pending`. Returns the new comment's
     /// id, or `None` (nothing written) when `body` is blank or the issue is
@@ -257,5 +316,82 @@ mod tests {
         assert_eq!(core.add_comment(a.clone(), "  ".into()).unwrap(), None);
         assert!(core.activity(a, ActivityFilter::Comments).unwrap().is_empty());
         assert!(events.try_recv().is_err());
+    }
+
+    fn project_json() -> serde_json::Value {
+        json!({
+            "id": 90, "name": "Proj", "description": null, "status": "started", "priority": "medium",
+            "lead": null, "start_date": null, "due_date": null, "roadmap_commitment": null,
+            "velocity_score": 0, "completed_issues_count": 0, "total_issues_count": 0, "progress_percentage": 0, "behind_schedule": false, "files": [],
+            "created_at": "2026-01-01T00:00:00.000Z", "updated_at": "2026-01-01T00:00:00.000Z"
+        })
+    }
+
+    fn project_id(core: &JaitCore) -> String {
+        core.storage().open().unwrap().query_row("SELECT id FROM projects WHERE remote_id = 90", [], |r| r.get(0)).unwrap()
+    }
+
+    fn synced_project(rails: &FakeRails, tag: &str) -> (Arc<JaitCore>, Receiver<Vec<EntityChange>>, String) {
+        rails.json("GET", "/api/v1/teams/5/projects", json!([project_json()]));
+        rails.json("GET", "/api/v1/teams/5/projects/90", project_json());
+        let (core, rx, _) = synced(rails, tag);
+        core.start_sync().unwrap();
+        wait_for(|| core.storage().open().unwrap().query_row("SELECT COUNT(*) FROM projects", [], |r| r.get::<_, i64>(0)).unwrap() == 1);
+        core.stop_sync();
+        let id = project_id(&core);
+        while rx.try_recv().is_ok() {}
+        (core, rx, id)
+    }
+
+    #[test]
+    fn project_activity_shows_fetched_changes_and_comments_under_each_filter() {
+        let rails = rails();
+        rails.on("GET", "/api/v1/teams/5/projects/90/activity", |_| {
+            Reply::ok(json!([{
+                "type": "version", "id": 7, "cursor": "version:7", "created_at": "2026-12-01T10:00:00Z",
+                "actor": { "id": 3, "name": "Ann" }, "event": "update", "description": "changed status",
+                "changes": [{ "field": "status", "from": "backlog", "to": "started" }]
+            }]))
+        });
+        let (core, events, p) = synced_project(&rails, "pact");
+        assert_eq!(core.project_activity(p.clone(), ActivityFilter::Changes).unwrap().len(), 1, "only the created line before a fetch");
+        core.refresh_project_activity(p.clone()).unwrap();
+        assert_eq!(events.recv_timeout(Duration::from_secs(5)).unwrap(), vec![EntityChange { kind: EntityKind::Project, ids: vec![p.clone()] }]);
+        let id = core.add_project_comment(p.clone(), "hello".into()).unwrap().unwrap();
+        let all = core.project_activity(p.clone(), ActivityFilter::All).unwrap();
+        let texts: Vec<&str> = all.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(texts, ["created the project", "changed the status from Backlog to Started", "hello"]);
+        assert_eq!(all[1].actor.as_deref(), Some("Ann"));
+        assert!(all[2].pending && all[2].comment_id.as_deref() == Some(id.as_str()));
+        assert!(!all[1].pending);
+        let comments = core.project_activity(p.clone(), ActivityFilter::Comments).unwrap();
+        assert_eq!(comments.len(), 1);
+        let changes = core.project_activity(p.clone(), ActivityFilter::Changes).unwrap();
+        assert!(changes.iter().all(|e| e.kind == ActivityEntryKind::Change) && changes.len() == 2);
+        assert_eq!(events.recv_timeout(Duration::from_secs(5)).unwrap(), vec![EntityChange { kind: EntityKind::Comment, ids: vec![id.clone()] }]);
+        // Once Rails accepts the comment, the Pending mark clears and nothing duplicates.
+        rails.on("POST", "/api/v1/teams/5/projects/90/comments", |_| {
+            Reply::ok(json!({
+                "id": 401, "body": "hello", "parent_id": null, "user": null, "project_id": 90,
+                "created_at": "2026-12-09T10:00:00.000Z", "updated_at": "2026-12-09T10:00:00.000Z"
+            }))
+        });
+        drain_queue(&core);
+        let after = core.project_activity(p, ActivityFilter::Comments).unwrap();
+        assert_eq!(after.len(), 1);
+        assert!(!after[0].pending);
+    }
+
+    #[test]
+    fn a_blank_project_comment_is_ignored_and_an_unreachable_server_stores_nothing() {
+        let rails = rails();
+        let (core, events, p) = synced_project(&rails, "pblank");
+        assert_eq!(core.add_project_comment(p.clone(), " ".into()).unwrap(), None);
+        assert!(events.try_recv().is_err());
+        // Rails fails: the cache stays as it was.
+        rails.on("GET", "/api/v1/teams/5/projects/90/activity", |_| Reply { status: 500, body: json!({"error": "boom"}) });
+        assert!(core.refresh_project_activity(p.clone()).is_err());
+        assert_eq!(core.project_activity(p, ActivityFilter::All).unwrap().len(), 1);
+        assert_eq!(core.project_activity("nope".into(), ActivityFilter::All).unwrap(), vec![]);
     }
 }
