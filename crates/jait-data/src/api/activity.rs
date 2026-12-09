@@ -56,7 +56,31 @@ pub async fn list(
 }
 
 fn list_path(team_id: i64, issue_id: i64, p: &ActivityParams<'_>) -> String {
-    let mut path = format!("api/v1/teams/{team_id}/issues/{issue_id}/activity?types={TYPES}");
+    let path = format!("api/v1/teams/{team_id}/issues/{issue_id}/activity?types={TYPES}");
+    with_params(path, p)
+}
+
+/// `GET /api/v1/teams/:team_id/projects/:project_id/activity` (JRAN-100): the
+/// project's field changes, same entry shape and paging as an issue's
+/// `version` entries. An unknown project is `ApiError::NotFound`.
+pub async fn list_project(
+    client: &ApiClient,
+    team_id: i64,
+    project_id: i64,
+    params: &ActivityParams<'_>,
+) -> Result<ActivityPage, ApiError> {
+    let path = project_list_path(team_id, project_id, params);
+    let (entries, headers) = client.get_list_with_headers(&path).await?;
+    let (next_before_id, server_time) = page_meta(&headers);
+    Ok(ActivityPage { entries, next_before_id, server_time })
+}
+
+fn project_list_path(team_id: i64, project_id: i64, p: &ActivityParams<'_>) -> String {
+    let path = format!("api/v1/teams/{team_id}/projects/{project_id}/activity?");
+    with_params(path, p).replacen("?&", "?", 1).trim_end_matches('?').to_string()
+}
+
+fn with_params(mut path: String, p: &ActivityParams<'_>) -> String {
     if let Some(b) = p.before_id {
         path.push_str(&format!("&before_id={}", encode_query_value(b)));
     }
@@ -247,6 +271,17 @@ mod tests {
             list_path(1, 2, &p),
             "api/v1/teams/1/issues/2/activity?types=versions,dependencies,references\
              &before_id=version%3A440&since=2026-10-31T17%3A59%3A21%2B00%3A00&limit=500"
+        );
+    }
+
+    #[test]
+    fn project_path_has_no_types_filter() {
+        let p = ActivityParams::default();
+        assert_eq!(project_list_path(1, 2, &p), "api/v1/teams/1/projects/2/activity");
+        let p = ActivityParams { before_id: Some("version:9"), since: None, limit: Some(50) };
+        assert_eq!(
+            project_list_path(1, 2, &p),
+            "api/v1/teams/1/projects/2/activity?before_id=version%3A9&limit=50"
         );
     }
 

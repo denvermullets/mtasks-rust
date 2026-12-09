@@ -167,8 +167,10 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
         }
     };
     let body = reply.body.to_string();
+    // Cursor endpoints send the server clock; the Activity feeds need it to page.
+    let clock = if req.path.ends_with("/activity") { "X-Server-Time: 2026-12-09T10:00:00.000Z\r\n" } else { "" };
     let head = format!(
-        "HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} X\r\nContent-Type: application/json\r\n{clock}Content-Length: {}\r\nConnection: close\r\n\r\n",
         reply.status,
         body.len()
     );

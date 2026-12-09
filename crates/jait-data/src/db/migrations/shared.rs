@@ -886,4 +886,25 @@ pub const SHARED: &[Migration] = &[
             END;
         ",
     },
+    Migration {
+        version: 52,
+        name: "project_activity_entries",
+        up: "
+            -- Cached server Activity entries for a project (JRAN-100), same
+            -- shape as issue_activity_entries. `entry_cursor` is 'version:<id>'.
+            CREATE TABLE IF NOT EXISTS project_activity_entries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                entry_cursor TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                actor_remote_id INTEGER,
+                actor_name TEXT,
+                payload TEXT NOT NULL DEFAULT '{}',
+                description TEXT NOT NULL DEFAULT '',
+                UNIQUE (project_id, entry_cursor)
+            );
+            CREATE INDEX IF NOT EXISTS idx_project_activity_entries_project_created
+                ON project_activity_entries (project_id, created_at);
+        ",
+    },
 ];

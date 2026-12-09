@@ -46,8 +46,12 @@ pub struct Entry {
 pub fn activity_entries(conn: &Connection, issue_id: &str, filter: Filter) -> Result<Vec<Entry>> {
     let items = activity::activity_for_issue(conn, issue_id)?;
     let comments = queries::comments_for_issue(conn, issue_id)?;
+    entries_from(conn, activity::timeline(&items, &comments), filter)
+}
+
+fn entries_from(conn: &Connection, timeline: Vec<TimelineItem<'_>>, filter: Filter) -> Result<Vec<Entry>> {
     let mut out = Vec::new();
-    for slot in activity::timeline(&items, &comments) {
+    for slot in timeline {
         match slot {
             TimelineItem::Activity(i) if filter != Filter::Comments => out.push(Entry {
                 key: i.key.clone(),
@@ -89,6 +93,29 @@ pub fn activity_entries(conn: &Connection, issue_id: &str, filter: Filter) -> Re
     Ok(out)
 }
 
+/// The project's Activity entries for `filter` (JRAN-100): the same shape and
+/// rules as [`activity_entries`], over the project's field changes and comments.
+/// Empty for an unknown project.
+pub fn project_activity_entries(conn: &Connection, project_id: &str, filter: Filter) -> Result<Vec<Entry>> {
+    let items = super::project_activity::items_for_project(conn, project_id)?;
+    let comments = queries::comments_for_project(conn, project_id)?;
+    entries_from(conn, activity::timeline(&items, &comments), filter)
+}
+
+/// Add a top-level comment on the project: written locally and queued for sync,
+/// like [`add_comment`]. `None` (nothing written) for a blank body or unknown project.
+pub fn add_project_comment(
+    conn: &Connection,
+    project_id: &str,
+    body: &str,
+    author_remote_id: Option<i64>,
+) -> Result<Option<String>> {
+    if body.trim().is_empty() || queries::get_project(conn, project_id)?.is_none() {
+        return Ok(None);
+    }
+    insert_new_comment(conn, None, Some(project_id), body, author_remote_id).map(Some)
+}
+
 /// Add a top-level comment on `issue_id`: written locally and queued for sync.
 /// `author_remote_id` is the signed-in user's Rails id, for immediate local
 /// display (Rails sets the author from the token anyway). Returns the new
@@ -103,6 +130,16 @@ pub fn add_comment(
     if body.trim().is_empty() || queries::get_issue(conn, issue_id)?.is_none() {
         return Ok(None);
     }
+    insert_new_comment(conn, Some(issue_id), None, body, author_remote_id).map(Some)
+}
+
+fn insert_new_comment(
+    conn: &Connection,
+    issue_id: Option<&str>,
+    project_id: Option<&str>,
+    body: &str,
+    author_remote_id: Option<i64>,
+) -> Result<String> {
     let author_id = match author_remote_id {
         Some(rid) => queries::find_member_by_remote_id(conn, rid)?.map(|m| m.id),
         None => None,
@@ -111,8 +148,8 @@ pub fn add_comment(
     let comment = Comment {
         id: uuid::Uuid::new_v4().to_string(),
         remote_id: None,
-        issue_id: Some(issue_id.to_string()),
-        project_id: None,
+        issue_id: issue_id.map(String::from),
+        project_id: project_id.map(String::from),
         author_id,
         body: body.to_string(),
         parent_id: None,
@@ -123,7 +160,7 @@ pub fn add_comment(
     queries::insert_comment(&tx, &comment)?;
     sync_queue::enqueue(&tx, super::attachments::COMMENT_ENTITY, &comment.id, "create", None)?;
     tx.commit()?;
-    Ok(Some(comment.id))
+    Ok(comment.id)
 }
 
 #[cfg(test)]
@@ -227,5 +264,118 @@ mod tests {
         assert_eq!(add_comment(&conn, "nope", "hi", None).unwrap(), None);
         assert_eq!(sync_queue::pending_count(&conn).unwrap(), 0);
         assert!(activity_entries(&conn, "i1", Filter::Comments).unwrap().is_empty());
+    }
+
+    // ---- project Activity (JRAN-100) ----
+
+    fn mem_project() -> Connection {
+        let conn = mem();
+        let now = "2026-01-01T00:00:00.000Z";
+        conn.execute("INSERT INTO projects (id, remote_id, team_id, name, created_at, updated_at) VALUES ('p1', 90, 't1', 'Proj', '2026-01-10T00:00:00.000Z', ?1)", params![now]).unwrap();
+        conn
+    }
+
+    fn project_comment(conn: &Connection, id: &str, parent: Option<&str>, at: &str) {
+        queries::insert_comment(
+            conn,
+            &Comment {
+                id: id.into(),
+                remote_id: None,
+                issue_id: None,
+                project_id: Some("p1".into()),
+                author_id: Some("m1".into()),
+                body: format!("body {id}"),
+                parent_id: parent.map(Into::into),
+                created_at: at.into(),
+                updated_at: at.into(),
+            },
+        )
+        .unwrap();
+    }
+
+    fn project_change(conn: &Connection, id: i64, at: &str, changes: &str) {
+        let body = format!(
+            r#"[{{"type":"version","id":{id},"cursor":"version:{id}","created_at":"{at}","actor":{{"id":5,"name":"Ann"}},"event":"update","description":"changed x","changes":{changes}}}]"#
+        );
+        let entries: Vec<ApiEntry> = serde_json::from_str(&body).unwrap();
+        crate::db::project_activity::store_entries(conn, "p1", &entries).unwrap();
+    }
+
+    #[test]
+    fn project_filters_return_their_entries_in_time_order() {
+        let conn = mem_project();
+        project_comment(&conn, "c1", None, "2026-02-01T00:00:00.000Z");
+        project_change(&conn, 1, "2026-03-01T00:00:00.000Z", r#"[{"field":"status","from":"backlog","to":"started"},{"field":"priority","from":"low","to":"high"}]"#);
+        project_comment(&conn, "c2", None, "2026-04-01T00:00:00.000Z");
+        project_comment(&conn, "c1a", Some("c1"), "2026-05-01T00:00:00.000Z");
+        let all = project_activity_entries(&conn, "p1", Filter::All).unwrap();
+        assert_eq!(keys(&all), ["created#0", "c1", "c1a", "version:1#0", "version:1#1", "c2"]);
+        assert_eq!(all[3].text, "changed the status from Backlog to Started");
+        assert_eq!(all[4].text, "changed the priority from Low to High");
+        assert_eq!(all[3].actor.as_deref(), Some("Ann"));
+        assert_eq!(all[0].text, "created the project");
+        let comments = project_activity_entries(&conn, "p1", Filter::Comments).unwrap();
+        assert_eq!(keys(&comments), ["c1", "c1a", "c2"]);
+        assert_eq!(comments[1].depth, 1);
+        let changes = project_activity_entries(&conn, "p1", Filter::Changes).unwrap();
+        assert_eq!(keys(&changes), ["created#0", "version:1#0", "version:1#1"]);
+        assert!(changes.iter().all(|e| e.kind == EntryKind::Change && !e.pending));
+    }
+
+    #[test]
+    fn project_change_lines_name_leads_dates_and_cleared_values() {
+        let conn = mem_project();
+        project_change(
+            &conn,
+            2,
+            "2026-03-01T00:00:00.000Z",
+            r#"[{"field":"lead_id","from":null,"to":{"id":5,"name":"Ann"}},
+                {"field":"due_date","from":"2026-06-01","to":null},
+                {"field":"name","from":"Proj","to":"Proj 2"},
+                {"field":"description","from":"a","to":"b"},
+                {"field":"roadmap_commitment","from":null,"to":"now"}]"#,
+        );
+        let texts: Vec<String> = project_activity_entries(&conn, "p1", Filter::Changes).unwrap().into_iter().skip(1).map(|e| e.text).collect();
+        assert_eq!(
+            texts,
+            [
+                "set the lead to Ann",
+                "cleared the due date (was 2026-06-01)",
+                "renamed the project from Proj to Proj 2",
+                "changed the description",
+                "set the roadmap commitment to now",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_new_project_comment_and_an_unsynced_edit_are_pending() {
+        let conn = mem_project();
+        let id = add_project_comment(&conn, "p1", "hello", Some(5)).unwrap().unwrap();
+        sync_queue::enqueue(&conn, "project", "p1", "update", None).unwrap();
+        let all = project_activity_entries(&conn, "p1", Filter::All).unwrap();
+        let comment = all.iter().find(|e| e.comment_id.as_deref() == Some(id.as_str())).unwrap();
+        assert!(comment.pending);
+        assert_eq!(comment.actor.as_deref(), Some("Ann"));
+        let edit = all.iter().find(|e| e.kind == EntryKind::Change && e.pending).unwrap();
+        assert_eq!((edit.text.as_str(), edit.actor.as_deref()), ("updated the project", Some("You")));
+        let entry = sync_queue::pending_entries(&conn).unwrap().into_iter().find(|e| e.entity_type == "comment").unwrap();
+        assert_eq!((entry.entity_id.as_str(), entry.action.as_str()), (id.as_str(), "create"));
+        // The comment is on the project, not an issue.
+        assert_eq!(queries::comments_for_project(&conn, "p1").unwrap().len(), 1);
+        assert!(activity_entries(&conn, "i1", Filter::Comments).unwrap().is_empty());
+        for e in sync_queue::pending_entries(&conn).unwrap() {
+            sync_queue::mark_synced(&conn, e.id.unwrap()).unwrap();
+        }
+        assert!(!project_activity_entries(&conn, "p1", Filter::All).unwrap().iter().any(|e| e.pending));
+    }
+
+    #[test]
+    fn project_blank_bodies_and_unknown_projects_write_nothing() {
+        let conn = mem_project();
+        assert_eq!(add_project_comment(&conn, "p1", " ", None).unwrap(), None);
+        assert_eq!(add_project_comment(&conn, "nope", "hi", None).unwrap(), None);
+        assert_eq!(sync_queue::pending_count(&conn).unwrap(), 0);
+        assert!(project_activity_entries(&conn, "nope", Filter::All).unwrap().is_empty());
     }
 }
