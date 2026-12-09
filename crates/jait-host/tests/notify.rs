@@ -8,7 +8,7 @@ use jait_proto::control::{Call, ClientKind, CreateResult, Event};
 async fn open(host: &TestHost, script: &str) -> (TestClient, TestClient, String) {
     {
         let db = host.host().ctx().db.lock().unwrap();
-        tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None }]).unwrap();
+        tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None, cwd: None }]).unwrap();
     }
     host.host().ctx().live.set_program(Some(("/bin/sh".into(), vec!["-c".into(), script.into()])));
     let mut a = TestClient::connect_as(host, ClientKind::Desktop).await;

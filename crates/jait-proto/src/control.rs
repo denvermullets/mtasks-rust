@@ -315,6 +315,10 @@ pub struct TabInfo {
     pub team: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// The Tab's folder. A `create` with no `cwd` starts in it. Absent from
+    /// older desktops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 /// Result of [`Call::SetTabs`]: how many Tabs are stored.
@@ -1147,7 +1151,7 @@ mod tests {
     #[test]
     fn set_tabs_roundtrips() {
         let tabs =
-            vec![TabInfo { id: "t".into(), name: "T".into(), team: Some("a".into()), project: None }];
+            vec![TabInfo { id: "t".into(), name: "T".into(), team: Some("a".into()), project: None, cwd: None }];
         let call = Call::SetTabs { tabs: tabs.clone() };
         let text = Request::new(6, call.clone()).encode();
         let v: Value = serde_json::from_str(&text).unwrap();

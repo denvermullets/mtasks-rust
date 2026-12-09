@@ -9,7 +9,7 @@ use jait_proto::control::{
 
 fn local_only_calls() -> Vec<Call> {
     vec![
-        Call::SetTabs { tabs: vec![TabInfo { id: "x".into(), name: "x".into(), team: None, project: None }] },
+        Call::SetTabs { tabs: vec![TabInfo { id: "x".into(), name: "x".into(), team: None, project: None, cwd: None }] },
         Call::ForegroundPid { terminal_ids: vec!["t".into()] },
         Call::Import {
             terminals: vec![ImportTerminal {
@@ -70,7 +70,7 @@ async fn a_device_can_still_create_rename_attach_focus_type_and_close() {
     let host = TestHost::start();
     {
         let db = host.host().ctx().db.lock().unwrap();
-        tabs::replace_all(&db, &[Tab { id: "tab".into(), name: "tab".into(), team: None, project: None }])
+        tabs::replace_all(&db, &[Tab { id: "tab".into(), name: "tab".into(), team: None, project: None, cwd: None }])
             .unwrap();
     }
     let mut c = device(&host).await;

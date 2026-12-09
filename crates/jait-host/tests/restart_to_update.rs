@@ -50,7 +50,7 @@ async fn restart_stops_every_terminal_and_the_upgrade_runs() {
     let ctx = host.host().ctx().clone();
     {
         let db = ctx.db.lock().unwrap();
-        tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None }]).unwrap();
+        tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None, cwd: None }]).unwrap();
     }
     ctx.live.set_program(Some(("/bin/sh".into(), vec!["-c".into(), "sleep 60".into()])));
     let count = Arc::new(AtomicUsize::new(0));

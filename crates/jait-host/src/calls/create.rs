@@ -38,7 +38,8 @@ pub async fn handle(ctx: &Ctx, _session: &Session, id: RequestId, f: Fields) -> 
             id: terminal_id.clone(),
             name: f.name,
             tab_id: f.tab_id,
-            cwd: f.cwd,
+            // No folder given (the phone never gives one): the Tab's (ADR 0023).
+            cwd: f.cwd.or(tab.cwd),
             start_label,
         };
         if let Err(e) = terminals::insert(&db, &new) {

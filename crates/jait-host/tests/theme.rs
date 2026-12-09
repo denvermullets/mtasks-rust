@@ -31,7 +31,7 @@ async fn wait_for(c: &mut TestClient, seen: &mut Vec<u8>, needle: &str) {
 
 fn seed(host: &TestHost) {
     let db = host.host().ctx().db.lock().unwrap();
-    tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None }]).unwrap();
+    tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None, cwd: None }]).unwrap();
 }
 
 /// Attach a Terminal running `prelude` then a raw-mode `cat -v`, which shows

@@ -40,7 +40,7 @@ async fn a_resize_travels_in_seq_order_and_the_mirror_stays_equal() {
     let host = TestHost::start();
     {
         let db = host.host().ctx().db.lock().unwrap();
-        tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None }]).unwrap();
+        tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None, cwd: None }]).unwrap();
     }
     let script = format!("echo one; sleep 1.5; echo {LONG}; sleep 30");
     host.host().ctx().live.set_program(Some(("/bin/sh".into(), vec!["-c".into(), script])));

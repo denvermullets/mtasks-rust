@@ -32,7 +32,7 @@ async fn held_while_any_terminal_is_open_and_released_by_stop_all() {
     let ctx = host.host().ctx();
     {
         let db = ctx.db.lock().unwrap();
-        tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None }]).unwrap();
+        tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None, cwd: None }]).unwrap();
     }
     let held = Arc::new(AtomicI32::new(0));
     ctx.sleep.set_backend(Box::new(Fake(held.clone())));

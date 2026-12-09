@@ -8,7 +8,7 @@ use jait_host::testing::{TestClient, TestHost};
 use jait_proto::control::{Call, ClientKind, CreateResult, ErrorCode, Event, Outcome, TerminalState};
 
 fn tab(id: &str) -> Tab {
-    Tab { id: id.into(), name: id.into(), team: None, project: None }
+    Tab { id: id.into(), name: id.into(), team: None, project: None, cwd: None }
 }
 
 fn create(tab_id: &str) -> Call {

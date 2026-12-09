@@ -14,7 +14,7 @@ fn seeded() -> TestHost {
     let host = TestHost::start();
     let ctx = host.host().ctx();
     let db = ctx.db.lock().unwrap();
-    tabs::replace_all(&db, &[Tab { id: "tab".into(), name: "tab".into(), team: None, project: None }]).unwrap();
+    tabs::replace_all(&db, &[Tab { id: "tab".into(), name: "tab".into(), team: None, project: None, cwd: None }]).unwrap();
     let new = NewTerminal { id: "t".into(), name: "t".into(), tab_id: "tab".into(), cwd: None, start_label: None };
     terminals::insert(&db, &new).unwrap();
     let rec = terminals::get(&db, "t").unwrap().unwrap();

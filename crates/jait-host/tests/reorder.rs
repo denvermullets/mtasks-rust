@@ -10,7 +10,7 @@ use jait_proto::control::{
 use jait_proto::hello::Hello;
 
 fn tab(id: &str) -> Tab {
-    Tab { id: id.into(), name: id.into(), team: None, project: None }
+    Tab { id: id.into(), name: id.into(), team: None, project: None, cwd: None }
 }
 
 fn create(tab_id: &str, name: &str) -> Call {

@@ -9,7 +9,7 @@ fn retarget(start: Option<&str>, old: Option<&str>, new: Option<&str>) -> Call {
 
 fn seed(host: &TestHost) {
     let db = host.host().ctx().db.lock().unwrap();
-    let tab = |id: &str| Tab { id: id.into(), name: id.into(), team: None, project: None };
+    let tab = |id: &str| Tab { id: id.into(), name: id.into(), team: None, project: None, cwd: None };
     tabs::replace_all(&db, &[tab("t1"), tab("t2")]).unwrap();
     let rows = [
         ("a", "t1", Some("x/p"), Some("/old")),
