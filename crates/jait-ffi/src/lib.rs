@@ -16,6 +16,7 @@ use jait_data::Storage;
 mod android;
 mod changes;
 mod driver;
+mod inbox;
 
 pub use changes::{ChangeListener, EntityChange, EntityKind};
 

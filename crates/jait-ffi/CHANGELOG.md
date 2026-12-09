@@ -2,6 +2,10 @@
 
 Core releases are git tags named `core-vX.Y.Z` (ADR 0017); the crate version matches the tag. The desktop app's user-facing notes stay in the repo-root CHANGELOG.md.
 
+## Unreleased
+
+- JRAN-77: `inbox(filter)` (Inbox screen query: `InboxScreen { entries, unreadCount }`), `markNotificationRead(id)`, `markAllNotificationsRead()`.
+
 ## core-v0.1.0
 
 First tag: open the core, sign in, sync, and list teams. Kotlin package `uniffi.jait_ffi`, library `libjait_ffi.so`, UniFFI 0.33.0 (pinned).
