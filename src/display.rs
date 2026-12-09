@@ -632,13 +632,7 @@ impl ProjectIssueFilter {
 /// How a project reads on an issue of `home_team_id`: its name, or
 /// `KEY · Name` when it belongs to another team (a cross-team project).
 pub fn project_label(project: &Project, home_team_id: &str, teams: &[Team]) -> String {
-    if project.team_id == home_team_id {
-        return project.name.clone();
-    }
-    match teams.iter().find(|t| t.id == project.team_id) {
-        Some(t) => format!("{} · {}", t.identifier, project.name),
-        None => project.name.clone(),
-    }
+    jait_data::db::issue_edit::project_label(project, home_team_id, teams)
 }
 
 /// `projects` with each name replaced by its label for an issue of
