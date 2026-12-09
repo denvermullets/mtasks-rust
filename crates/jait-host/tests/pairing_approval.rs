@@ -273,3 +273,35 @@ async fn a_device_never_sees_who_is_asking_to_pair() {
     let _ = &mut desktop;
     host.shutdown().await;
 }
+
+async fn pair_and_read_host_id(register: bool) -> Option<String> {
+    let (host, port, mut desktop) = start().await;
+    if register {
+        let db = host.host().ctx().db.lock().unwrap();
+        let reg = jait_host::store::rails::Registration {
+            host_id: "host-7".into(),
+            token: "t".into(),
+            base_url: "http://x".into(),
+        };
+        jait_host::store::rails::set(&db, &reg).unwrap();
+    }
+    let token = host.host().ctx().pairing.begin().token;
+    let mut ws = dial(port, Some(&token), None).await;
+    assert!(matches!(answer(&mut ws).await, HelloAnswer::Pending { .. }));
+    let pairing_id = pairing_event(&mut desktop).await;
+    let r = desktop.call(Call::ApprovePairing { pairing_id }).await;
+    assert!(matches!(r.outcome, Outcome::Ok(_)), "{r:?}");
+    let HelloAnswer::Paired { host_id, .. } = answer(&mut ws).await else { panic!("paired") };
+    host.shutdown().await;
+    host_id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn paired_answer_carries_the_rails_host_id_when_registered() {
+    assert_eq!(pair_and_read_host_id(true).await.as_deref(), Some("host-7"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn paired_answer_has_no_host_id_when_unregistered() {
+    assert_eq!(pair_and_read_host_id(false).await, None);
+}

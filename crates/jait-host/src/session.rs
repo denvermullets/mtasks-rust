@@ -174,14 +174,21 @@ pub async fn serve<S>(
         }
     }
     // A newly approved device gets its secret now, once.
-    if let (Some(device_secret), HelloAnswer::Accepted { host_version, snapshot_format }) =
+    if let (Some(device_secret), HelloAnswer::Accepted { host_version, snapshot_format, .. }) =
         (new_secret, &answer)
     {
         answer = HelloAnswer::Paired {
             host_version: *host_version,
             snapshot_format: *snapshot_format,
             device_secret,
+            host_id: None,
         };
+    }
+    // Tell the client which Rails Host this is, when it has registered (ADR 0022).
+    if let HelloAnswer::Accepted { host_id: id, .. } | HelloAnswer::Paired { host_id: id, .. } =
+        &mut answer
+    {
+        *id = crate::store::rails::get(&crate::locked(&ctx.db)).ok().flatten().map(|r| r.host_id);
     }
     let text = serde_json::to_string(&answer).expect("hello answer serialises");
     if ws.send(Message::text(text)).await.is_err() {

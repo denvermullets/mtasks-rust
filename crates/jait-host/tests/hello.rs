@@ -16,8 +16,26 @@ async fn hello_is_accepted() {
         HelloAnswer::Accepted {
             host_version: ProtocolVersion::CURRENT,
             snapshot_format: SnapshotFormat::Versioned(1),
+            host_id: None,
         }
     );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_registered_host_names_its_rails_host_id_in_the_answer() {
+    use jait_host::store::rails::{self, Registration};
+    let host = TestHost::start();
+    {
+        let db = host.host().ctx().db.lock().unwrap();
+        let reg = Registration { host_id: "host-7".into(), token: "t".into(), base_url: "http://x".into() };
+        rails::set(&db, &reg).unwrap();
+    }
+    let mut c = TestClient::connect(host.socket_path()).await;
+    match c.hello(Hello::new(ClientKind::Desktop)).await {
+        HelloAnswer::Accepted { host_id, .. } => assert_eq!(host_id.as_deref(), Some("host-7")),
+        other => panic!("expected accepted, got {other:?}"),
+    }
     host.shutdown().await;
 }
 
