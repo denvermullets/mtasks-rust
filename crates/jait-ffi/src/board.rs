@@ -2,11 +2,11 @@
 //! formatted cards. The grouping, ordering and filtering are `jait_core::display`,
 //! the same code the desktop board runs; Kotlin only pages through the result.
 //!
-//! JRAN-48 (full display options + search) and JRAN-51 (My Issues) extend this
-//! module: they pass options in and load other data, through
+//! JRAN-48: the app passes the phone's display options and a search text in.
+//! JRAN-51 (My Issues) extends this module with other data, through
 //! `jait_data::db::board::{BoardData, render}`.
 
-use jait_core::display::Filters;
+use jait_core::display::{CardProperty, CompletedWithin, DisplayOptions, Filters, GroupBy, OrderBy};
 use jait_core::lane_icon::LaneIcon;
 use jait_data::db::board as data;
 
@@ -71,6 +71,194 @@ pub struct BoardCard {
     pub updated_at: Option<String>,
     /// An edit to this issue hasn't reached the server yet (the hourglass badge).
     pub pending: bool,
+}
+
+/// What the board is grouped by; decides the pager's pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum BoardGroupBy {
+    Status,
+    Priority,
+    Assignee,
+    Project,
+    Label,
+    /// Parent issue.
+    Parent,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum BoardOrderBy {
+    /// The database's order (priority, then creation).
+    Manual,
+    Priority,
+    DueDate,
+    Created,
+    Updated,
+}
+
+/// With "show completed" off, completed issues newer than this still show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum BoardCompletedWithin {
+    Nothing,
+    Day,
+    Week,
+    Month,
+}
+
+/// An optional piece of a card (the title is always there).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum BoardProperty {
+    Id,
+    Priority,
+    Labels,
+    Assignee,
+    Project,
+    DueDate,
+    Status,
+    Estimate,
+    Created,
+    Updated,
+}
+
+/// Filters: an issue shows when it matches every non-empty list, and within a
+/// list when it matches any value. Values are local ids (lane, member, label,
+/// project) or the priority number as a string ("0".."4"); "" means none
+/// (unassigned, no project, no label).
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct BoardFilters {
+    pub assignees: Vec<String>,
+    pub priorities: Vec<String>,
+    pub labels: Vec<String>,
+    pub statuses: Vec<String>,
+    pub projects: Vec<String>,
+}
+
+/// The display options a phone board keeps (ADR 0018). View mode, sub-groups,
+/// empty groups and the dependency overlay don't exist on the phone.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct BoardOptions {
+    pub group_by: BoardGroupBy,
+    pub order_by: BoardOrderBy,
+    pub show_completed: bool,
+    pub completed_within: BoardCompletedWithin,
+    pub properties: Vec<BoardProperty>,
+    pub filters: BoardFilters,
+}
+
+impl Default for BoardOptions {
+    /// What `team_board` used before options could be passed.
+    fn default() -> Self {
+        data::default_options().into_board_options()
+    }
+}
+
+trait IntoBoardOptions {
+    fn into_board_options(self) -> BoardOptions;
+}
+
+impl IntoBoardOptions for DisplayOptions {
+    fn into_board_options(self) -> BoardOptions {
+        BoardOptions {
+            group_by: match self.group_by {
+                GroupBy::Status => BoardGroupBy::Status,
+                GroupBy::Priority => BoardGroupBy::Priority,
+                GroupBy::Assignee => BoardGroupBy::Assignee,
+                GroupBy::Project => BoardGroupBy::Project,
+                GroupBy::Label => BoardGroupBy::Label,
+                GroupBy::Parent => BoardGroupBy::Parent,
+                GroupBy::None => BoardGroupBy::None,
+            },
+            order_by: match self.order_by {
+                OrderBy::Manual => BoardOrderBy::Manual,
+                OrderBy::Priority => BoardOrderBy::Priority,
+                OrderBy::DueDate => BoardOrderBy::DueDate,
+                OrderBy::Created => BoardOrderBy::Created,
+                OrderBy::Updated => BoardOrderBy::Updated,
+            },
+            show_completed: self.show_completed,
+            completed_within: match self.completed_within {
+                CompletedWithin::Nothing => BoardCompletedWithin::Nothing,
+                CompletedWithin::Day => BoardCompletedWithin::Day,
+                CompletedWithin::Week => BoardCompletedWithin::Week,
+                CompletedWithin::Month => BoardCompletedWithin::Month,
+            },
+            properties: self
+                .properties
+                .into_iter()
+                .map(|p| match p {
+                    CardProperty::Id => BoardProperty::Id,
+                    CardProperty::Priority => BoardProperty::Priority,
+                    CardProperty::Labels => BoardProperty::Labels,
+                    CardProperty::Assignee => BoardProperty::Assignee,
+                    CardProperty::Project => BoardProperty::Project,
+                    CardProperty::DueDate => BoardProperty::DueDate,
+                    CardProperty::Status => BoardProperty::Status,
+                    CardProperty::Estimate => BoardProperty::Estimate,
+                    CardProperty::Created => BoardProperty::Created,
+                    CardProperty::Updated => BoardProperty::Updated,
+                })
+                .collect(),
+            filters: BoardFilters::default(),
+        }
+    }
+}
+
+impl BoardOptions {
+    /// The core's own options and filters for these phone options. Everything the
+    /// phone has no setting for stays at the phone default.
+    pub(crate) fn to_core(&self) -> (DisplayOptions, Filters) {
+        let opts = DisplayOptions {
+            group_by: match self.group_by {
+                BoardGroupBy::Status => GroupBy::Status,
+                BoardGroupBy::Priority => GroupBy::Priority,
+                BoardGroupBy::Assignee => GroupBy::Assignee,
+                BoardGroupBy::Project => GroupBy::Project,
+                BoardGroupBy::Label => GroupBy::Label,
+                BoardGroupBy::Parent => GroupBy::Parent,
+                BoardGroupBy::None => GroupBy::None,
+            },
+            order_by: match self.order_by {
+                BoardOrderBy::Manual => OrderBy::Manual,
+                BoardOrderBy::Priority => OrderBy::Priority,
+                BoardOrderBy::DueDate => OrderBy::DueDate,
+                BoardOrderBy::Created => OrderBy::Created,
+                BoardOrderBy::Updated => OrderBy::Updated,
+            },
+            show_completed: self.show_completed,
+            completed_within: match self.completed_within {
+                BoardCompletedWithin::Nothing => CompletedWithin::Nothing,
+                BoardCompletedWithin::Day => CompletedWithin::Day,
+                BoardCompletedWithin::Week => CompletedWithin::Week,
+                BoardCompletedWithin::Month => CompletedWithin::Month,
+            },
+            properties: self
+                .properties
+                .iter()
+                .map(|p| match p {
+                    BoardProperty::Id => CardProperty::Id,
+                    BoardProperty::Priority => CardProperty::Priority,
+                    BoardProperty::Labels => CardProperty::Labels,
+                    BoardProperty::Assignee => CardProperty::Assignee,
+                    BoardProperty::Project => CardProperty::Project,
+                    BoardProperty::DueDate => CardProperty::DueDate,
+                    BoardProperty::Status => CardProperty::Status,
+                    BoardProperty::Estimate => CardProperty::Estimate,
+                    BoardProperty::Created => CardProperty::Created,
+                    BoardProperty::Updated => CardProperty::Updated,
+                })
+                .collect(),
+            ..data::default_options()
+        };
+        let f = &self.filters;
+        let filters = Filters {
+            assignees: f.assignees.clone(),
+            priorities: f.priorities.clone(),
+            labels: f.labels.clone(),
+            statuses: f.statuses.clone(),
+            projects: f.projects.clone(),
+        };
+        (opts, filters)
+    }
 }
 
 /// One page of the lane pager.
@@ -138,19 +326,34 @@ impl From<data::Board> for Board {
 
 #[uniffi::export]
 impl JaitCore {
-    /// A team's board under the phone's default display options: grouped by lane
-    /// in board order, completed and canceled issues hidden, cards in the
-    /// database's order. `team_id` is `TeamListItem.id`. Null when the team isn't
-    /// known (never synced, or purged).
+    /// A team's board under the phone's display options, narrowed by `search`
+    /// (title or identifier, case-insensitive; "" shows everything). Groups,
+    /// ordering, completed handling and filters are the desktop's own evaluation;
+    /// a group's `count` is its cards after the filters and the search.
+    /// `BoardOptions::default()` in Kotlin terms: by lane, completed hidden.
+    /// `team_id` is `TeamListItem.id`. Null when the team isn't known (never
+    /// synced, or purged).
     ///
     /// Synchronous blocking SQLite read: call off the main thread. Re-run it when
     /// a change event names `EntityKind.Issue`, `Lane`, `Label`, `Member`,
     /// `Project` or `Team`; don't diff, replace the screen state.
-    pub fn team_board(&self, team_id: String) -> Result<Option<Board>, CoreError> {
+    pub fn team_board(
+        &self,
+        team_id: String,
+        options: BoardOptions,
+        search: String,
+    ) -> Result<Option<Board>, CoreError> {
         let conn = self.storage().open().map_err(|e| CoreError::Storage(e.to_string()))?;
-        let board = data::team_board(&conn, &team_id, &data::default_options(), &Filters::default(), "")
+        let (opts, filters) = options.to_core();
+        let board = data::team_board(&conn, &team_id, &opts, &filters, &search)
             .map_err(|e| CoreError::Storage(e.to_string()))?;
         Ok(board.map(Board::from))
+    }
+
+    /// The options a phone board starts with: by lane, in the database's order,
+    /// completed hidden, ID/priority/labels/assignee/due date on cards, no filters.
+    pub fn default_board_options(&self) -> BoardOptions {
+        BoardOptions::default()
     }
 }
 
@@ -245,14 +448,14 @@ mod tests {
     fn an_unknown_team_has_no_board() {
         let rails = rails_with_board();
         let (core, _e, _t) = core_synced(&rails, "unknown");
-        assert!(core.team_board("nope".into()).unwrap().is_none());
+        assert!(core.team_board("nope".into(), BoardOptions::default(), String::new()).unwrap().is_none());
     }
 
     #[test]
     fn lanes_come_in_board_order_with_counts_and_cards_in_desktop_order() {
         let rails = rails_with_board();
         let (core, _e, team_id) = core_synced(&rails, "order");
-        let board = core.team_board(team_id.clone()).unwrap().unwrap();
+        let board = core.team_board(team_id.clone(), BoardOptions::default(), String::new()).unwrap().unwrap();
 
         // Lanes by position, whatever order Rails listed them.
         assert_eq!(board.groups.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(), ["Backlog", "Doing", "Done"]);
@@ -290,7 +493,7 @@ mod tests {
     fn completed_issues_are_hidden_by_default_as_the_desktop_hides_them() {
         let rails = rails_with_board();
         let (core, _e, team_id) = core_synced(&rails, "completed");
-        let board = core.team_board(team_id.clone()).unwrap().unwrap();
+        let board = core.team_board(team_id.clone(), BoardOptions::default(), String::new()).unwrap().unwrap();
         assert!(board.groups.iter().flat_map(|g| &g.cards).all(|c| c.title != "Delta"));
         // Showing them (what B5's option does) brings it back, via the same evaluation.
         let conn = core.storage().open().unwrap();
@@ -304,7 +507,7 @@ mod tests {
     fn cards_are_formatted_for_the_screen() {
         let rails = rails_with_board();
         let (core, _e, team_id) = core_synced(&rails, "format");
-        let board = core.team_board(team_id).unwrap().unwrap();
+        let board = core.team_board(team_id, BoardOptions::default(), String::new()).unwrap().unwrap();
         let alpha = board.groups[0].cards.iter().find(|c| c.title == "Alpha").unwrap();
         assert_eq!(alpha.key.as_deref(), Some("COR-1"));
         assert_eq!(alpha.team_key, "COR");
@@ -351,7 +554,7 @@ mod tests {
         let changes = events.recv_timeout(WAIT).expect("a change event");
         assert!(changes.iter().any(|c| c.kind == EntityKind::Issue && c.ids == vec![echo.id.clone()]));
 
-        let board = core.team_board(team_id).unwrap().unwrap();
+        let board = core.team_board(team_id, BoardOptions::default(), String::new()).unwrap().unwrap();
         assert_eq!(board.groups.iter().map(|g| g.count).collect::<Vec<_>>(), [2, 2, 0]);
         let moved = board.groups[1].cards.iter().find(|c| c.id == echo.id).expect("Echo now in Doing");
         assert!(moved.pending, "the move is queued for sync");
@@ -361,7 +564,7 @@ mod tests {
     fn an_issue_edited_on_the_server_fires_an_event_naming_it_after_the_next_pull() {
         let rails = rails_with_board();
         let (core, events, team_id) = core_synced(&rails, "pulled");
-        let before = core.team_board(team_id.clone()).unwrap().unwrap();
+        let before = core.team_board(team_id.clone(), BoardOptions::default(), String::new()).unwrap().unwrap();
         let charlie_id = before.groups[1].cards[0].id.clone();
 
         let mut c = issue(23, 3, "Charlie renamed", "high", (12, "Doing"));
@@ -377,7 +580,145 @@ mod tests {
         core.stop_sync();
         let issue_ids = &changes.iter().find(|c| c.kind == EntityKind::Issue).expect("issues changed").ids;
         assert!(issue_ids.contains(&charlie_id));
-        let after = core.team_board(team_id).unwrap().unwrap();
+        let after = core.team_board(team_id, BoardOptions::default(), String::new()).unwrap().unwrap();
         assert_eq!(after.groups[1].cards[0].title, "Charlie renamed");
+    }
+
+    // ---- JRAN-48: display options and search come from the app ----
+
+    /// The desktop's evaluation for the same options, as (title, issue ids) groups.
+    fn desktop(core: &JaitCore, team_id: &str, o: &BoardOptions, search: &str) -> Vec<(String, Vec<String>)> {
+        let conn = core.storage().open().unwrap();
+        let src = data::BoardData::for_team(&conn, team_id).unwrap().unwrap();
+        let (opts, filters) = o.to_core();
+        display::build_board(&src.data(), &opts, &filters, &jait_core::search_match::needle(search))
+            .iter()
+            .map(|c| (c.title.clone(), c.issues.iter().map(|i| i.id.clone()).collect()))
+            .collect()
+    }
+
+    fn phone(board: &Board) -> Vec<(String, Vec<String>)> {
+        board.groups.iter().map(|g| (g.title.clone(), g.cards.iter().map(|c| c.id.clone()).collect())).collect()
+    }
+
+    fn with(f: impl FnOnce(&mut BoardOptions)) -> BoardOptions {
+        let mut o = BoardOptions::default();
+        f(&mut o);
+        o
+    }
+
+    fn titles(board: &Board) -> Vec<Vec<&str>> {
+        board.groups.iter().map(|g| g.cards.iter().map(|c| c.title.as_str()).collect()).collect()
+    }
+
+    #[test]
+    fn every_grouping_matches_desktop() {
+        let rails = rails_with_board();
+        let (core, _e, team_id) = core_synced(&rails, "groupings");
+        for g in [
+            BoardGroupBy::Status, BoardGroupBy::Priority, BoardGroupBy::Assignee, BoardGroupBy::Project,
+            BoardGroupBy::Label, BoardGroupBy::Parent, BoardGroupBy::None,
+        ] {
+            let o = with(|o| { o.group_by = g; o.show_completed = true; });
+            let board = core.team_board(team_id.clone(), o.clone(), String::new()).unwrap().unwrap();
+            assert_eq!(phone(&board), desktop(&core, &team_id, &o, ""), "{g:?}");
+            assert!(board.groups.iter().all(|g| g.count as usize == g.cards.len()));
+        }
+        // Spot check: by priority the urgent page holds Bravo and Echo.
+        let o = with(|o| o.group_by = BoardGroupBy::Priority);
+        let board = core.team_board(team_id, o, String::new()).unwrap().unwrap();
+        let urgent = board.groups.iter().find(|g| g.title == "Urgent").unwrap();
+        assert_eq!(urgent.cards.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["Bravo", "Echo"]);
+    }
+
+    #[test]
+    fn every_ordering_matches_desktop() {
+        let rails = rails_with_board();
+        let (core, _e, team_id) = core_synced(&rails, "orderings");
+        for ob in [BoardOrderBy::Manual, BoardOrderBy::Priority, BoardOrderBy::DueDate, BoardOrderBy::Created, BoardOrderBy::Updated] {
+            let o = with(|o| { o.order_by = ob; o.group_by = BoardGroupBy::None; o.show_completed = true; });
+            let board = core.team_board(team_id.clone(), o.clone(), String::new()).unwrap().unwrap();
+            assert_eq!(phone(&board), desktop(&core, &team_id, &o, ""), "{ob:?}");
+        }
+        let o = with(|o| { o.order_by = BoardOrderBy::DueDate; o.group_by = BoardGroupBy::None; });
+        let board = core.team_board(team_id, o, String::new()).unwrap().unwrap();
+        // Dated issues first (Alpha is the only one left with a date), others after.
+        assert_eq!(board.groups[0].cards[0].title, "Alpha");
+    }
+
+    #[test]
+    fn the_completed_toggle_shows_and_hides_completed_issues() {
+        let rails = rails_with_board();
+        let (core, _e, team_id) = core_synced(&rails, "completed-toggle");
+        let hidden = core.team_board(team_id.clone(), BoardOptions::default(), String::new()).unwrap().unwrap();
+        assert_eq!(titles(&hidden)[2], Vec::<&str>::new());
+        let o = with(|o| o.show_completed = true);
+        let shown = core.team_board(team_id.clone(), o.clone(), String::new()).unwrap().unwrap();
+        assert_eq!(titles(&shown)[2], ["Delta"]);
+        assert_eq!(phone(&shown), desktop(&core, &team_id, &o, ""));
+    }
+
+    #[test]
+    fn card_properties_follow_the_options() {
+        let rails = rails_with_board();
+        let (core, _e, team_id) = core_synced(&rails, "properties");
+        let o = with(|o| o.properties = vec![BoardProperty::Status, BoardProperty::Created]);
+        let board = core.team_board(team_id, o, String::new()).unwrap().unwrap();
+        let alpha = board.groups[0].cards.iter().find(|c| c.title == "Alpha").unwrap();
+        assert_eq!(alpha.status.as_deref(), Some("Backlog"));
+        assert!(alpha.created_at.is_some());
+        assert!(alpha.key.is_none() && alpha.assignee.is_none() && alpha.priority.is_none() && alpha.labels.is_empty());
+    }
+
+    #[test]
+    fn each_filter_matches_desktop_and_narrows() {
+        let rails = rails_with_board();
+        let (core, _e, team_id) = core_synced(&rails, "filters");
+        let conn = core.storage().open().unwrap();
+        let ada = jait_data::db::queries::members_for_team(&conn, &team_id).unwrap()[0].id.clone();
+        let bug = jait_data::db::queries::labels_for_team(&conn, &team_id).unwrap()[0].id.clone();
+        let doing = jait_data::db::queries::lanes_for_team(&conn, &team_id)
+            .unwrap().into_iter().find(|l| l.name == "Doing").unwrap().id;
+        drop(conn);
+        let cases: Vec<(&str, BoardFilters, Vec<&str>)> = vec![
+            ("assignee", BoardFilters { assignees: vec![ada.clone()], ..Default::default() }, vec!["Alpha"]),
+            ("unassigned", BoardFilters { assignees: vec![String::new()], ..Default::default() }, vec!["Bravo", "Charlie", "Echo"]),
+            ("priority", BoardFilters { priorities: vec!["0".into()], ..Default::default() }, vec!["Bravo", "Echo"]),
+            ("label", BoardFilters { labels: vec![bug], ..Default::default() }, vec!["Alpha"]),
+            ("status", BoardFilters { statuses: vec![doing], ..Default::default() }, vec!["Charlie"]),
+            ("no project", BoardFilters { projects: vec![String::new()], ..Default::default() }, vec!["Alpha", "Bravo", "Charlie", "Echo"]),
+        ];
+        for (name, f, expect) in cases {
+            let o = with(|o| { o.group_by = BoardGroupBy::None; o.filters = f; });
+            let board = core.team_board(team_id.clone(), o.clone(), String::new()).unwrap().unwrap();
+            let mut got: Vec<&str> = board.groups.iter().flat_map(|g| g.cards.iter().map(|c| c.title.as_str())).collect();
+            got.sort();
+            assert_eq!(got, expect, "{name}");
+            assert_eq!(phone(&board), desktop(&core, &team_id, &o, ""), "{name}");
+        }
+    }
+
+    #[test]
+    fn search_narrows_cards_across_groups_and_counts_follow() {
+        let rails = rails_with_board();
+        let (core, _e, team_id) = core_synced(&rails, "search");
+        // "a" is in Alpha, Bravo, Charlie, Delta(hidden), Echo? No: Echo has none.
+        let board = core.team_board(team_id.clone(), BoardOptions::default(), "  ALPHA ".into()).unwrap().unwrap();
+        assert_eq!(titles(&board), [vec!["Alpha"], vec![], vec![]]);
+        assert_eq!(board.groups.iter().map(|g| g.count).collect::<Vec<_>>(), [1, 0, 0]);
+
+        // Across groups, and by identifier.
+        let board = core.team_board(team_id.clone(), BoardOptions::default(), "ar".into()).unwrap().unwrap();
+        assert_eq!(titles(&board), [vec![], vec!["Charlie"], vec![]]);
+        let board = core.team_board(team_id.clone(), BoardOptions::default(), "cor-5".into()).unwrap().unwrap();
+        assert_eq!(titles(&board), [vec!["Echo"], vec![], vec![]]);
+
+        // Search composes with grouping and filters, and matches desktop.
+        let o = with(|o| { o.group_by = BoardGroupBy::Priority; o.filters.priorities = vec!["0".into()]; });
+        let board = core.team_board(team_id.clone(), o.clone(), "o".into()).unwrap().unwrap();
+        assert_eq!(phone(&board), desktop(&core, &team_id, &o, "o"));
+        assert_eq!(board.groups.iter().map(|g| g.count).sum::<u32>(), 2); // Bravo, Echo
+        let board = core.team_board(team_id, BoardOptions::default(), "zzz".into()).unwrap().unwrap();
+        assert!(board.groups.iter().all(|g| g.count == 0));
     }
 }
