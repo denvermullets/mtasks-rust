@@ -69,6 +69,31 @@ pub struct IssueLatestEvent {
     pub pending: bool,
 }
 
+/// The parent shown on the Relations row.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IssueParent {
+    pub id: String,
+    /// "COR-12".
+    pub key: String,
+    pub title: String,
+}
+
+/// The Relations row's summary (ADR 0020). Show the row only when `has_any`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IssueRelations {
+    /// The issue has a parent, Sub-issues or any link.
+    pub has_any: bool,
+    pub parent: Option<IssueParent>,
+    pub sub_issues_done: u32,
+    pub sub_issues_total: u32,
+    /// Blockers that are not finished ("blocked by N", warning colour).
+    pub blocked_by_open: u32,
+    /// Issues this one blocks.
+    pub blocks: u32,
+    /// Relates-to and duplicate links, either direction.
+    pub related: u32,
+}
+
 /// Everything the issue screen shows, formatted for display.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct IssueScreen {
@@ -93,6 +118,8 @@ pub struct IssueScreen {
     pub latest_event: Option<IssueLatestEvent>,
     /// The issue or one of its comments has a change still waiting to sync (⏳).
     pub has_unsynced_changes: bool,
+    /// Empty (`has_any == false`, zero counts) when the issue has no relations.
+    pub relations: IssueRelations,
 }
 
 impl From<view::IssueView> for IssueScreen {
@@ -115,6 +142,15 @@ impl From<view::IssueView> for IssueScreen {
                 .latest_event
                 .map(|e| IssueLatestEvent { text: e.text, at: e.at, pending: e.pending }),
             has_unsynced_changes: v.has_unsynced_changes,
+            relations: IssueRelations {
+                has_any: v.relations.has_any,
+                parent: v.relations.parent.map(|p| IssueParent { id: p.id, key: p.key, title: p.title }),
+                sub_issues_done: v.relations.sub_issues_done as u32,
+                sub_issues_total: v.relations.sub_issues_total as u32,
+                blocked_by_open: v.relations.blocked_by_open as u32,
+                blocks: v.relations.blocks as u32,
+                related: v.relations.related as u32,
+            },
         }
     }
 }

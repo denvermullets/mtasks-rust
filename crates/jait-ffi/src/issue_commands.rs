@@ -241,7 +241,7 @@ mod tests {
     }
 
     fn cards(core: &JaitCore, team: &str) -> Vec<(String, Option<String>, String)> {
-        core.team_board(team.into()).unwrap().unwrap().groups.into_iter()
+        core.team_board(team.into(), crate::board::BoardOptions::default(), String::new()).unwrap().unwrap().groups.into_iter()
             .flat_map(|g| g.cards).map(|c| (c.id, c.key, c.title)).collect()
     }
 
