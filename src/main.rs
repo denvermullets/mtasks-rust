@@ -27,6 +27,7 @@ mod lane_icon;
 mod mcp_prompt;
 mod menu_bar;
 mod palette_results;
+mod phone_signin;
 mod quit;
 mod saved_view;
 mod scroll;

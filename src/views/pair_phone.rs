@@ -93,7 +93,7 @@ fn action<'a>(label: &'static str, on_press: Message) -> Element<'a, Message> {
     .into()
 }
 
-fn qr_view<'a>(payload: &str) -> Element<'a, Message> {
+pub(crate) fn qr_view<'a>(payload: &str) -> Element<'a, Message> {
     match pair::modules(payload) {
         Some(modules) => Canvas::new(Qr { modules })
             .width(Length::Fixed(QR_SIDE))

@@ -34,6 +34,7 @@ pub mod labels;
 pub mod new_tab_menu;
 pub mod approve_pairing;
 pub mod pair_phone;
+pub mod phone_signin;
 pub mod panel_card;
 pub mod scrollbar;
 pub mod placeholder;
