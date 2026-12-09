@@ -11,6 +11,7 @@ use jait_data::Storage;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::changes::{Emitter, Snapshot};
+use crate::session::Session;
 use crate::CoreSettings;
 
 /// What the app (or a command) can tell a running driver.
@@ -23,6 +24,7 @@ pub(crate) async fn run(
     storage: Storage,
     settings: Arc<Mutex<CoreSettings>>,
     emitter: Emitter,
+    session: Session,
     mut commands: UnboundedReceiver<Command>,
 ) {
     let mut scheduler = Scheduler::new(Instant::now());
@@ -34,7 +36,10 @@ pub(crate) async fn run(
                 Run::Data(kind) => kind,
                 Run::Poll => CycleKind::Full, // not scheduled: Scheduler::new has no poll cadence
             };
-            let ok = cycle(&storage, &settings, &emitter, kind).await;
+            let ok = cycle(&storage, &settings, &emitter, &session, kind).await;
+            if session.state() == crate::SessionState::SignedOut {
+                return; // a 401: sync stops, data and queue stay (ADR 0014)
+            }
             decision = scheduler.handle(Event::CycleFinished { success: ok }, Instant::now());
             continue;
         }
@@ -60,6 +65,7 @@ async fn cycle(
     storage: &Storage,
     settings: &Mutex<CoreSettings>,
     emitter: &Emitter,
+    session: &Session,
     kind: CycleKind,
 ) -> bool {
     let creds = settings.lock().unwrap().clone();
@@ -72,6 +78,9 @@ async fn cycle(
     };
     if let (Some(before), Ok(conn)) = (before, storage.open()) {
         emitter.emit(before.changes_to(&Snapshot::take(&conn)));
+    }
+    if report.auth_failed() {
+        session.token_rejected();
     }
     report.cycle_succeeded()
 }

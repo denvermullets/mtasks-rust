@@ -17,18 +17,20 @@ mod android;
 mod changes;
 mod driver;
 mod issue;
+mod session;
 
 pub use issue::{
     IssueAssignee, IssueDue, IssueEstimate, IssueLabel, IssueLane, IssueLatestEvent, IssuePriority, IssueProject,
     IssueScreen,
 };
 pub use changes::{ChangeListener, EntityChange, EntityKind};
+pub use session::{SessionListener, SessionState, SignInOutcome};
 
 uniffi::setup_scaffolding!();
 
 /// The Android-only migration list (numbers 2000+, ADR 0017). Empty until the
 /// phone needs a table of its own; a fresh phone runs only the shared list.
-const ANDROID_MIGRATIONS: &[jait_data::db::migrations::Migration] = &[];
+const ANDROID_MIGRATIONS: &[jait_data::db::migrations::Migration] = session::MIGRATIONS;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 #[uniffi(flat_error)]
@@ -45,6 +47,15 @@ pub enum CoreError {
     /// The runtime or HTTP client could not be built.
     #[error("setup: {0}")]
     Setup(String),
+    /// The server rejected the token (401).
+    #[error("unauthorized")]
+    Unauthorized,
+    /// The server could not be reached or answered badly.
+    #[error("network: {0}")]
+    Network(String),
+    /// Sync was asked to start while the session is `SignedOut`: sign in first.
+    #[error("signed out")]
+    SignedOut,
 }
 
 /// What the core currently knows about the server. `None` until set.
@@ -77,6 +88,7 @@ pub struct JaitCore {
     listener: changes::ListenerSlot,
     emitter: changes::Emitter,
     sync: Mutex<Option<Running>>,
+    session: session::Session,
 }
 
 /// A started sync: the driver task and the way to nudge it.
@@ -116,20 +128,14 @@ impl JaitCore {
             listener,
             emitter,
             sync: Mutex::new(None),
+            session: session::Session::new(),
         }))
     }
 
     /// Set the Rails base URL and the API token (the app keeps the token in the
     /// Keystore and hands it over each launch; the core holds it in memory only).
     pub fn set_credentials(&self, base_url: String, token: String) -> Result<(), CoreError> {
-        let base_url = base_url.trim().trim_end_matches('/').to_string();
-        if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
-            return Err(CoreError::InvalidBaseUrl(base_url));
-        }
-        let token = token.trim().to_string();
-        if token.is_empty() {
-            return Err(CoreError::MissingToken);
-        }
+        let (base_url, token) = normalise_credentials(base_url, token)?;
         *self.settings.lock().unwrap() = CoreSettings { base_url: Some(base_url), token: Some(token) };
         Ok(())
     }
@@ -154,8 +160,12 @@ impl JaitCore {
     ///
     /// [`stop_sync`]: JaitCore::stop_sync
     pub fn start_sync(&self) -> Result<(), CoreError> {
+        if self.session.state() == session::SessionState::SignedOut {
+            return Err(CoreError::SignedOut);
+        }
         let mut running = self.sync.lock().unwrap();
-        if running.is_some() {
+        // A driver that ended on its own (a 401) is not running.
+        if running.as_ref().is_some_and(|r| !r.task.is_finished()) {
             return Ok(());
         }
         {
@@ -171,6 +181,7 @@ impl JaitCore {
             self.storage.clone(),
             self.settings.clone(),
             self.emitter.clone(),
+            self.session.clone(),
             rx,
         ));
         *running = Some(Running { task, commands });
@@ -189,7 +200,7 @@ impl JaitCore {
 
     /// Whether `start_sync` is in effect.
     pub fn is_syncing(&self) -> bool {
-        self.sync.lock().unwrap().is_some()
+        self.sync.lock().unwrap().as_ref().is_some_and(|r| !r.task.is_finished())
     }
 
     /// The team list screen: every team the phone knows, ready to show. Active
@@ -246,6 +257,19 @@ impl JaitCore {
         let s = self.settings.lock().unwrap().clone();
         Some(ApiClient::new(s.base_url?, s.token?))
     }
+}
+
+/// Trim and check a base URL and token (shared by `set_credentials` and `sign_in`).
+pub(crate) fn normalise_credentials(base_url: String, token: String) -> Result<(String, String), CoreError> {
+    let base_url = base_url.trim().trim_end_matches('/').to_string();
+    if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
+        return Err(CoreError::InvalidBaseUrl(base_url));
+    }
+    let token = token.trim().to_string();
+    if token.is_empty() {
+        return Err(CoreError::MissingToken);
+    }
+    Ok((base_url, token))
 }
 
 #[cfg(test)]
