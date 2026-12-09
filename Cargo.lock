@@ -2583,6 +2583,10 @@ name = "jait-ffi"
 version = "0.0.0"
 dependencies = [
  "jait-data",
+ "jni 0.21.1",
+ "rusqlite",
+ "rustls-platform-verifier",
+ "serde_json",
  "thiserror 1.0.69",
  "tokio",
  "uniffi",

@@ -2,14 +2,22 @@
 //! Kotlin (and later Swift) holds for the life of the app.
 //!
 //! This is the shared FFI surface and it grows screen by screen (ADR 0017).
-//! Today: open at a path, take the Rails base URL and token. Sync, the change
-//! callback and queries arrive in later tickets on this same object.
+//! Today: open at a path, take the Rails base URL and token, `start_sync` /
+//! `stop_sync`, and the change-event callback. Queries arrive in later tickets
+//! on this same object.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use jait_data::api::{ApiClient, ApiError};
 use jait_data::Storage;
+
+#[cfg(target_os = "android")]
+mod android;
+mod changes;
+mod driver;
+
+pub use changes::{ChangeListener, EntityChange, EntityKind};
 
 uniffi::setup_scaffolding!();
 
@@ -47,7 +55,16 @@ pub struct CoreSettings {
 pub struct JaitCore {
     storage: Storage,
     runtime: tokio::runtime::Runtime,
-    settings: Mutex<CoreSettings>,
+    settings: Arc<Mutex<CoreSettings>>,
+    listener: changes::ListenerSlot,
+    emitter: changes::Emitter,
+    sync: Mutex<Option<Running>>,
+}
+
+/// A started sync: the driver task and the way to nudge it.
+struct Running {
+    task: tokio::task::JoinHandle<()>,
+    commands: tokio::sync::mpsc::UnboundedSender<driver::Command>,
 }
 
 #[uniffi::export]
@@ -74,10 +91,15 @@ impl JaitCore {
             .enable_all()
             .build()
             .map_err(|e| CoreError::Setup(e.to_string()))?;
+        let listener: changes::ListenerSlot = Arc::new(Mutex::new(None));
+        let emitter = changes::start_dispatcher(listener.clone()).map_err(|e| CoreError::Setup(e.to_string()))?;
         Ok(Arc::new(Self {
             storage,
             runtime,
-            settings: Mutex::new(CoreSettings { base_url: None, token: None }),
+            settings: Arc::new(Mutex::new(CoreSettings { base_url: None, token: None })),
+            listener,
+            emitter,
+            sync: Mutex::new(None),
         }))
     }
 
@@ -100,11 +122,81 @@ impl JaitCore {
     pub fn settings(&self) -> CoreSettings {
         self.settings.lock().unwrap().clone()
     }
+
+    /// Register (or, with `None`, remove) the one change-event listener. It hears
+    /// about local writes and about what each sync cycle pulled. See
+    /// [`ChangeListener`] for the thread it is called on.
+    pub fn set_change_listener(&self, listener: Option<Arc<dyn ChangeListener>>) {
+        *self.listener.lock().unwrap() = listener;
+    }
+
+    /// Start syncing in the background: one cycle now, then on the scheduler's
+    /// cadence (60 s focused, backing off on failure), plus a push after each
+    /// local write. Idempotent while running. Needs credentials first. Call from
+    /// app foreground and from the WorkManager job; pair with [`stop_sync`].
+    /// Credentials changed while running are picked up by the next cycle.
+    ///
+    /// [`stop_sync`]: JaitCore::stop_sync
+    pub fn start_sync(&self) -> Result<(), CoreError> {
+        let mut running = self.sync.lock().unwrap();
+        if running.is_some() {
+            return Ok(());
+        }
+        {
+            let s = self.settings.lock().unwrap();
+            if s.base_url.is_none() || s.token.is_none() {
+                return Err(CoreError::MissingToken);
+            }
+        }
+        let (commands, rx) = tokio::sync::mpsc::unbounded_channel();
+        // The task holds clones of storage, settings and the emitter, never
+        // `Arc<JaitCore>`: the last drop must not land on a runtime thread.
+        let task = self.runtime.spawn(driver::run(
+            self.storage.clone(),
+            self.settings.clone(),
+            self.emitter.clone(),
+            rx,
+        ));
+        *running = Some(Running { task, commands });
+        Ok(())
+    }
+
+    /// Stop syncing: no further cycles start, and the one in flight is dropped at
+    /// its next await point (its transactions roll back; queued edits stay
+    /// queued). Returns without waiting. Change events already queued may still
+    /// arrive shortly after. A no-op when not running; `start_sync` may follow.
+    pub fn stop_sync(&self) {
+        if let Some(r) = self.sync.lock().unwrap().take() {
+            r.task.abort();
+        }
+    }
+
+    /// Whether `start_sync` is in effect.
+    pub fn is_syncing(&self) -> bool {
+        self.sync.lock().unwrap().is_some()
+    }
 }
 
 // Used by the sync and query tickets that build on this object (JRAN-33/34).
 #[allow(dead_code)]
 impl JaitCore {
+    /// The shape every local command follows: write through `f` (which should
+    /// enqueue its `sync_queue` entry), tell the listener what changed, and only
+    /// then let a running sync push it.
+    pub(crate) fn local_write<T>(
+        &self,
+        changes: Vec<EntityChange>,
+        f: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T>,
+    ) -> Result<T, CoreError> {
+        let conn = self.storage.open().map_err(|e| CoreError::Storage(e.to_string()))?;
+        let out = f(&conn).map_err(|e| CoreError::Storage(e.to_string()))?;
+        self.emitter.emit(changes);
+        if let Some(r) = self.sync.lock().unwrap().as_ref() {
+            let _ = r.commands.send(driver::Command::LocalWrite);
+        }
+        Ok(out)
+    }
+
     pub(crate) fn storage(&self) -> &Storage {
         &self.storage
     }
@@ -124,6 +216,52 @@ impl JaitCore {
 mod tests {
     use super::*;
     use jait_data::fake_rails::FakeRails;
+    use std::sync::mpsc::{channel, Receiver, Sender};
+    use std::time::Duration;
+
+    struct Recorder(Mutex<Sender<(Option<String>, Vec<EntityChange>)>>);
+    impl ChangeListener for Recorder {
+        fn on_changes(&self, changes: Vec<EntityChange>) {
+            let thread = std::thread::current().name().map(String::from);
+            let _ = self.0.lock().unwrap().send((thread, changes));
+        }
+    }
+
+    fn listen(core: &JaitCore) -> Receiver<(Option<String>, Vec<EntityChange>)> {
+        let (tx, rx) = channel();
+        core.set_change_listener(Some(Arc::new(Recorder(Mutex::new(tx)))));
+        rx
+    }
+
+    fn rails_with_team() -> FakeRails {
+        let rails = FakeRails::start();
+        rails.json(
+            "GET",
+            "/api/v1/teams",
+            serde_json::json!([{"id": 5, "name": "Core", "identifier": "COR", "role": "owner"}]),
+        );
+        rails
+    }
+
+    fn core_for(rails: &FakeRails, tag: &str) -> Arc<JaitCore> {
+        let core = open(&tempdir(tag));
+        core.set_credentials(rails.base_url().to_string(), "tok".into()).unwrap();
+        core
+    }
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    fn team_change() -> Vec<EntityChange> {
+        vec![EntityChange { kind: EntityKind::Team, ids: vec!["t-local".into()] }]
+    }
+
+    fn insert_team(c: &rusqlite::Connection) -> rusqlite::Result<()> {
+        c.execute(
+            "INSERT INTO teams (id, name, identifier, created_at, updated_at) VALUES ('t-local','Local','LOC','2026-01-01','2026-01-01')",
+            [],
+        )?;
+        jait_data::db::sync_queue::enqueue(c, "team", "t-local", "create", None)
+    }
 
     fn tempdir(tag: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("jait-ffi-{tag}-{}", std::process::id()));
@@ -205,5 +343,113 @@ mod tests {
             tokio::spawn(async { std::thread::current().name().map(String::from) }).await.unwrap()
         });
         assert_eq!(name.as_deref(), Some("jait-tokio"));
+    }
+
+    #[test]
+    fn after_start_sync_the_pulled_teams_are_reported_as_changed() {
+        let rails = rails_with_team();
+        let core = core_for(&rails, "pull");
+        let events = listen(&core);
+        core.start_sync().unwrap();
+        let (_, changes) = events.recv_timeout(WAIT).expect("a change event");
+        let teams: Vec<_> = changes.iter().filter(|c| c.kind == EntityKind::Team).collect();
+        assert_eq!(teams.len(), 1);
+        assert_eq!(teams[0].ids.len(), 1);
+        let conn = core.storage().open().unwrap();
+        let local_ids: Vec<String> = jait_data::db::queries::all_teams(&conn).unwrap().into_iter().map(|t| t.id).collect();
+        assert_eq!(teams[0].ids, local_ids);
+        core.stop_sync();
+    }
+
+    #[test]
+    fn callbacks_arrive_on_the_documented_thread() {
+        let rails = rails_with_team();
+        let core = core_for(&rails, "thread-cb");
+        let events = listen(&core);
+        core.start_sync().unwrap();
+        let (thread, _) = events.recv_timeout(WAIT).unwrap();
+        assert_eq!(thread.as_deref(), Some("jait-events"));
+        core.stop_sync();
+    }
+
+    #[test]
+    fn after_stop_sync_no_more_cycles_run() {
+        let rails = rails_with_team();
+        let core = core_for(&rails, "stop");
+        let events = listen(&core);
+        core.start_sync().unwrap();
+        events.recv_timeout(WAIT).unwrap();
+        assert!(core.is_syncing());
+        core.stop_sync();
+        assert!(!core.is_syncing());
+        std::thread::sleep(Duration::from_millis(200));
+        let seen = rails.requests().len();
+        // A local write would make a running sync push at once.
+        core.local_write(team_change(), insert_team).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(rails.requests().len(), seen);
+    }
+
+    #[test]
+    fn sync_can_be_started_again_after_it_was_stopped() {
+        let rails = rails_with_team();
+        let core = core_for(&rails, "restart");
+        let events = listen(&core);
+        core.start_sync().unwrap();
+        events.recv_timeout(WAIT).unwrap();
+        core.stop_sync();
+        std::thread::sleep(Duration::from_millis(200));
+        let before = rails.requests_to("GET", "/api/v1/me").len();
+        core.start_sync().unwrap();
+        let deadline = std::time::Instant::now() + WAIT;
+        while rails.requests_to("GET", "/api/v1/me").len() == before {
+            assert!(std::time::Instant::now() < deadline, "no second cycle");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        core.stop_sync();
+    }
+
+    #[test]
+    fn starting_twice_runs_one_cycle_not_two() {
+        let rails = rails_with_team();
+        let core = core_for(&rails, "twice");
+        let events = listen(&core);
+        core.start_sync().unwrap();
+        core.start_sync().unwrap();
+        events.recv_timeout(WAIT).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(rails.requests_to("GET", "/api/v1/me").len(), 1);
+        core.stop_sync();
+    }
+
+    #[test]
+    fn start_sync_without_credentials_is_refused() {
+        let core = open(&tempdir("nocreds"));
+        assert!(matches!(core.start_sync(), Err(CoreError::MissingToken)));
+        assert!(!core.is_syncing());
+    }
+
+    #[test]
+    fn a_local_command_reports_its_change_before_anything_is_pushed() {
+        let rails = rails_with_team();
+        let core = core_for(&rails, "local");
+        let events = listen(&core);
+        core.local_write(team_change(), insert_team).unwrap();
+        let (_, changes) = events.recv_timeout(WAIT).expect("event for the local write");
+        assert_eq!(changes, team_change());
+        assert!(rails.requests().is_empty(), "nothing pushed yet");
+    }
+
+    #[test]
+    fn a_local_write_while_syncing_is_pushed_after_the_event() {
+        let rails = rails_with_team();
+        let core = core_for(&rails, "local-sync");
+        let events = listen(&core);
+        core.start_sync().unwrap();
+        events.recv_timeout(WAIT).unwrap(); // first cycle's pull
+        core.local_write(team_change(), insert_team).unwrap();
+        let (_, changes) = events.recv_timeout(WAIT).unwrap();
+        assert_eq!(changes, team_change());
+        core.stop_sync();
     }
 }
