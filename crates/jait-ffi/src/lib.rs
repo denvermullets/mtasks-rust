@@ -21,6 +21,7 @@ mod dashboard;
 mod dependencies;
 mod drawer;
 mod driver;
+mod hierarchy;
 mod links;
 mod lookup;
 mod members;
@@ -51,6 +52,7 @@ pub use issue_edit::{
     EstimateOption, IssueOptions, LabelOption, LaneOption, MemberOption, PriorityOption, ProjectOption,
 };
 pub use issue_commands::{CreateOutcome, DeleteOutcome, NewIssue};
+pub use hierarchy::{HierarchyRow, HierarchyScreen};
 pub use links::{LinkKind, LinkOutcome};
 pub use lookup::{IssueSummary, MemberSummary};
 pub use moves::{MoveGrouping, MoveOption, MoveOutcome};
