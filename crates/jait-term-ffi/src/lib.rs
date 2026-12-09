@@ -11,12 +11,14 @@
 mod changes;
 mod error;
 mod hosts;
+mod pairing;
 mod secrets;
 pub mod terminal_thread;
 
 pub use changes::{TermChange, TermListener};
 pub use error::TermError;
 pub use hosts::PairedHost;
+pub use pairing::{parse_pair_code, PairTarget};
 pub use secrets::{SecretStore, SecretStoreError};
 
 use std::path::PathBuf;
