@@ -1778,6 +1778,12 @@ impl TerminalState {
         self.dir_at(&scope.team, scope.project.as_deref())
     }
 
+    /// The folder a Terminal started on (`team`, `project`) begins in, as the
+    /// Host wants it: the project's, else the team's, else none.
+    pub fn start_dir(&self, team: &str, project: Option<&str>) -> Option<String> {
+        self.dir_at(team, project).map(|d| d.to_string_lossy().into_owned())
+    }
+
     fn dir_at(&self, team: &str, project: Option<&str>) -> Option<&std::path::PathBuf> {
         project.and_then(|p| self.project_dirs.get(p)).or_else(|| self.team_dirs.get(team))
     }
@@ -3118,6 +3124,19 @@ mod tests {
         assert!(unusable_dir_notice(&std::env::temp_dir()).is_none());
         let note = unusable_dir_notice(std::path::Path::new("/no/such/mtasks-dir")).unwrap();
         assert!(note.contains("/no/such/mtasks-dir"), "{note}");
+    }
+
+    #[test]
+    fn the_start_dir_for_a_tab_is_the_projects_else_the_teams_else_none() {
+        let mut t = TerminalState::new();
+        assert_eq!(t.start_dir("a", Some("p")), None, "neither set sends no cwd");
+        t.set_dir(&a(), Some("/work".into()));
+        assert_eq!(t.start_dir("a", None).as_deref(), Some("/work"));
+        assert_eq!(t.start_dir("a", Some("p")).as_deref(), Some("/work"));
+        t.set_dir(&Scope::project("a", "p"), Some("/work/api".into()));
+        assert_eq!(t.start_dir("a", Some("p")).as_deref(), Some("/work/api"));
+        assert_eq!(t.start_dir("b", None), None);
+        assert_eq!(t.start_dir(Scope::NO_TEAM, None), None);
     }
 
     #[test]
