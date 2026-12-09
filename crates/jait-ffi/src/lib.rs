@@ -17,6 +17,7 @@ mod android;
 mod activity;
 mod board;
 mod changes;
+mod dashboard;
 mod dependencies;
 mod drawer;
 mod driver;
@@ -36,6 +37,7 @@ pub use issue::{
     IssueProject, IssueRelations, IssueScreen,
 };
 pub use activity::{ActivityEntry, ActivityEntryKind, ActivityFilter};
+pub use dashboard::{DashboardFilter, DashboardScreenGroup, DashboardOptions, DashboardRow, DashboardScreen, DashboardSort};
 pub use dependencies::{ChainLevel, ChainRelated, ChainRow, DependencyChain, RelatedKind};
 pub use changes::{ChangeListener, EntityChange, EntityKind};
 pub use jump::{JumpKind, JumpResult};
