@@ -127,7 +127,7 @@ async fn serve(
         match ws.next().await {
             Some(Ok(Ws::Text(t))) => match serde_json::from_str::<HelloAnswer>(t.as_str()) {
                 Ok(HelloAnswer::Accepted { .. }) => break,
-                Ok(HelloAnswer::Refused { host_version, reason }) => {
+                Ok(HelloAnswer::Refused { host_version, reason, .. }) => {
                     let _ = out.send(Event::Refused { host: host_version, reason }).await;
                     return Ok(Ended::Refused);
                 }

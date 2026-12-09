@@ -122,6 +122,10 @@ impl Session {
     fn on_binary(&self, _ctx: &Ctx, _bytes: &[u8]) {}
 }
 
+fn refused(r: auth::Refusal) -> HelloAnswer {
+    HelloAnswer::Refused { host_version: ProtocolVersion::CURRENT, reason: r.reason, code: r.code }
+}
+
 fn close(code: CloseCode, reason: &str) -> Message {
     Message::Close(Some(CloseFrame { code, reason: reason.to_string().into() }))
 }
@@ -164,13 +168,9 @@ pub async fn serve<S>(
                     new_secret = Some(secret);
                 }
                 Ok(None) => return,
-                Err(reason) => {
-                    answer = HelloAnswer::Refused { host_version: ProtocolVersion::CURRENT, reason }
-                }
+                Err(r) => answer = refused(r),
             },
-            Err(reason) => {
-                answer = HelloAnswer::Refused { host_version: ProtocolVersion::CURRENT, reason }
-            }
+            Err(r) => answer = refused(r),
         }
     }
     // A newly approved device gets its secret now, once.
@@ -321,9 +321,9 @@ async fn wait_for_approval<S: AsyncRead + AsyncWrite + Unpin>(
     ws: &mut WebSocketStream<S>,
     stop: &mut watch::Receiver<bool>,
     req: auth::NeedsApproval,
-) -> Result<Option<(auth::Admitted, String)>, String> {
+) -> Result<Option<(auth::Admitted, String)>, auth::Refusal> {
     if !ctx.pairing.spend(&req.token) {
-        return Err("the pairing code is not valid".to_string());
+        return Err(auth::token_spent());
     }
     let (info, mut decision) = ctx.pairing.hold(&req.who.node_name, &req.who.login);
     let pending = HelloAnswer::Pending {
@@ -366,8 +366,8 @@ async fn wait_for_approval<S: AsyncRead + AsyncWrite + Unpin>(
     ctx.broadcast(Event::PairingEnded { pairing_id: info.pairing_id });
     match outcome {
         Some(true) => auth::approve(ctx, &req.who).map(Some),
-        Some(false) => Err(auth::DENIED.to_string()),
-        None => Err(auth::APPROVAL_TIMED_OUT.to_string()),
+        Some(false) => Err(auth::denied()),
+        None => Err(auth::approval_timed_out()),
     }
 }
 
