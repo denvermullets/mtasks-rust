@@ -56,13 +56,18 @@ pub fn store_batch(
     entries: &[ActivityEntry],
     cursor: Option<&str>,
     fully_fetched: bool,
-) -> Result<()> {
+) -> Result<usize> {
     store_batch_at(conn, issue_id, entries, cursor, fully_fetched, &super::now_iso())
 }
 
 /// [`store_batch`] with the local time (`db::now_iso()` format) at which the
 /// fetch began. Pending changes whose queue entry synced at or before that
 /// instant are pruned in the same transaction.
+///
+/// Returns how many rows actually changed: entries inserted or edited, plus
+/// pruned Pending changes. An entry re-delivered unchanged (overlapping or
+/// repeated fetches) counts for nothing, so callers can tell "new information"
+/// from "same history again".
 pub fn store_batch_at(
     conn: &Connection,
     issue_id: &str,
@@ -70,7 +75,8 @@ pub fn store_batch_at(
     cursor: Option<&str>,
     fully_fetched: bool,
     fetch_started_at: &str,
-) -> Result<()> {
+) -> Result<usize> {
+    let mut changed = 0;
     let tx = conn.unchecked_transaction()?;
     {
         let mut stmt = tx.prepare(
@@ -83,11 +89,14 @@ pub fn store_batch_at(
                 actor_remote_id = excluded.actor_remote_id,
                 actor_name = excluded.actor_name,
                 payload = excluded.payload,
-                description = excluded.description",
+                description = excluded.description
+             WHERE (entry_type, created_at, actor_remote_id, actor_name, payload, description)
+                IS NOT (excluded.entry_type, excluded.created_at, excluded.actor_remote_id,
+                        excluded.actor_name, excluded.payload, excluded.description)",
         )?;
         for entry in entries {
             let row = to_row(entry);
-            stmt.execute(params![
+            changed += stmt.execute(params![
                 issue_id,
                 row.cursor,
                 row.entry_type,
@@ -107,8 +116,9 @@ pub fn store_batch_at(
             fully_fetched = MAX(fully_fetched, excluded.fully_fetched)",
         params![issue_id, cursor, fully_fetched],
     )?;
-    prune_settled(&tx, issue_id, fetch_started_at)?;
-    tx.commit()
+    changed += prune_settled(&tx, issue_id, fetch_started_at)?;
+    tx.commit()?;
+    Ok(changed)
 }
 
 /// Remove the issue's settled Pending changes: Pending-change `issue_events` rows linked
@@ -805,6 +815,17 @@ mod tests {
         store_batch(&conn, "i1", &all[1..], None, false).unwrap();
         store_batch(&conn, "i1", &all, None, false).unwrap();
         assert_eq!(entries_for_issue(&conn, "i1").unwrap().len(), 3);
+    }
+
+    /// The count is of rows that changed, not rows delivered: a repeated batch
+    /// is not "new information" (callers announce a change only when it is > 0).
+    #[test]
+    fn store_count_ignores_entries_redelivered_unchanged() {
+        let conn = mem();
+        let all = feed(BATCH);
+        assert_eq!(store_batch(&conn, "i1", &all, None, false).unwrap(), 3);
+        assert_eq!(store_batch(&conn, "i1", &all, None, false).unwrap(), 0);
+        assert_eq!(store_batch(&conn, "i1", &all[1..], None, false).unwrap(), 0);
     }
 
     #[test]

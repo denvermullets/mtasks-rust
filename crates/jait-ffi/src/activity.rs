@@ -433,9 +433,13 @@ mod tests {
         assert_eq!(events.recv_timeout(Duration::from_secs(5)).unwrap(), vec![EntityChange { kind: EntityKind::Issue, ids: vec![a.clone()] }]);
         let changes = core.activity(a.clone(), ActivityFilter::Changes).unwrap();
         assert!(changes.iter().any(|e| e.actor.as_deref() == Some("Ann") && e.text.contains("priority")), "{changes:?}");
-        // Nothing new stored: no event.
-        core.refresh_issue_activity(a).unwrap();
-        assert!(events.try_recv().is_err());
+        // Nothing new stored: no event. Events reach the listener through the dispatcher thread,
+        // so an empty channel proves nothing; a marker comment queues behind any stray event,
+        // making the marker the very next one we may receive.
+        core.refresh_issue_activity(a.clone()).unwrap();
+        let marker = core.add_comment(a, "marker".into()).unwrap().unwrap();
+        let next = events.recv_timeout(Duration::from_secs(60)).unwrap();
+        assert_eq!(next[0], EntityChange { kind: EntityKind::Comment, ids: vec![marker] }, "a repeat refresh announced {next:?}");
     }
 
     #[test]
