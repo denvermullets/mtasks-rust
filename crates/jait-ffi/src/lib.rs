@@ -23,6 +23,7 @@ mod drawer;
 mod driver;
 mod links;
 mod lookup;
+mod members;
 mod moves;
 mod project;
 mod notice;
