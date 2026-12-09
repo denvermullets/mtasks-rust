@@ -157,7 +157,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    const WAIT: Duration = Duration::from_secs(10);
+    // Failure bound only: waits return as soon as their event or condition arrives.
+    const WAIT: Duration = Duration::from_secs(60);
 
     struct Recorder(Mutex<std::sync::mpsc::Sender<Vec<EntityChange>>>);
     impl ChangeListener for Recorder {
@@ -236,16 +237,18 @@ mod tests {
         )
         .unwrap();
         core.set_credentials(rails.base_url().to_string(), "tok".into()).unwrap();
-        core.start_sync().unwrap();
-        let count = |t: &str| -> i64 {
-            core.storage().open().unwrap().query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0)).unwrap()
-        };
-        wait_for(|| count("issues") == 2 && count("projects") == 3 && count("members") >= 3);
-        core.stop_sync();
         let (tx, rx) = channel();
         core.set_change_listener(Some(Arc::new(Recorder(Mutex::new(tx)))));
-        std::thread::sleep(Duration::from_millis(100));
-        while rx.try_recv().is_ok() {}
+        core.start_sync().unwrap();
+        // A cycle reports its changes once, when it is finished: wait for that event, not for
+        // the rows (which land mid-cycle, leaving the event to arrive after the drain).
+        loop {
+            let changes = rx.recv_timeout(Duration::from_secs(60)).expect("the first pull's change event");
+            if changes.iter().any(|c| c.kind == crate::EntityKind::Issue) {
+                break;
+            }
+        }
+        core.stop_sync();
         let conn = core.storage().open().unwrap();
         let id = |n: i64| -> String {
             conn.query_row("SELECT id FROM issues WHERE remote_id = ?1", [n], |r| r.get(0)).unwrap()

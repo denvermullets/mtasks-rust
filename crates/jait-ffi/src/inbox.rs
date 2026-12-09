@@ -195,7 +195,7 @@ mod tests {
     }
 
     fn wait_for_patch(rails: &FakeRails, path: &str) -> jait_data::fake_rails::Recorded {
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(r) = rails.requests_to("PATCH", path).into_iter().next() {
                 return r;

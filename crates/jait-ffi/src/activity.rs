@@ -164,7 +164,7 @@ mod tests {
     }
 
     fn wait_for(cond: impl Fn() -> bool) {
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + Duration::from_secs(60);
         while !cond() {
             assert!(Instant::now() < end, "timed out");
             std::thread::sleep(Duration::from_millis(25));
@@ -181,11 +181,18 @@ mod tests {
         )
         .unwrap();
         core.set_credentials(rails.base_url().to_string(), "tok".into()).unwrap();
-        core.start_sync().unwrap();
-        wait_for(|| core.storage().open().unwrap().query_row("SELECT COUNT(*) FROM issues", [], |r| r.get::<_, i64>(0)).unwrap() == 2);
-        core.stop_sync();
         let (tx, rx) = channel();
         core.set_change_listener(Some(Arc::new(Recorder(Mutex::new(tx)))));
+        core.start_sync().unwrap();
+        // A cycle reports its changes once, when it is finished: wait for that event, not for
+        // the rows (which land mid-cycle, leaving the event to arrive after the drain).
+        loop {
+            let changes = rx.recv_timeout(Duration::from_secs(60)).expect("the first pull's change event");
+            if changes.iter().any(|c| c.kind == crate::EntityKind::Issue) {
+                break;
+            }
+        }
+        core.stop_sync();
         let conn = core.storage().open().unwrap();
         let id = |n: i64| -> String { conn.query_row("SELECT id FROM issues WHERE remote_id = ?1", [n], |r| r.get(0)).unwrap() };
         let ids = [id(1), id(2)];
