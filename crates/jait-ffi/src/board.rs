@@ -3,8 +3,8 @@
 //! the same code the desktop board runs; Kotlin only pages through the result.
 //!
 //! JRAN-48: the app passes the phone's display options and a search text in.
-//! JRAN-51 (My Issues) extends this module with other data, through
-//! `jait_data::db::board::{BoardData, render}`.
+//! JRAN-51: `my_issues` is the same query over every team
+//! (`jait_data::db::board::BoardData::for_all_teams`).
 
 use jait_core::display::{CardProperty, CompletedWithin, DisplayOptions, Filters, GroupBy, OrderBy};
 use jait_core::lane_icon::LaneIcon;
