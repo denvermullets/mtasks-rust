@@ -19,6 +19,7 @@ mod board;
 mod changes;
 mod dashboard;
 mod dependencies;
+mod home;
 mod drawer;
 mod driver;
 mod links;
@@ -42,6 +43,7 @@ pub use issue::{
 };
 pub use activity::{ActivityEntry, ActivityEntryKind, ActivityFilter};
 pub use dashboard::{DashboardFilter, DashboardScreenGroup, DashboardOptions, DashboardRow, DashboardScreen, DashboardSort};
+pub use home::HomePage;
 pub use dependencies::{ChainLevel, ChainRelated, ChainRow, DependencyChain, RelatedKind};
 pub use changes::{ChangeListener, EntityChange, EntityKind};
 pub use jump::{JumpKind, JumpResult};
