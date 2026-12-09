@@ -10,9 +10,9 @@
 use std::sync::Mutex;
 
 use jait_data::api::hosts::{self, HostDto};
-use jait_data::api::{ApiError, Conditional};
+use jait_data::api::{ApiClient, ApiError, Conditional};
 
-use crate::{CoreError, JaitCore};
+use crate::{CoreError, CoreSettings, JaitCore};
 
 /// A Host's status as Rails reports it (silent for 25 min is already `Offline`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -90,23 +90,33 @@ impl JaitCore {
     /// Fetch the Hosts (conditionally) and return the current rows. Shared by
     /// the one-shot refresh and the Live connection's reconnect (L4).
     pub(crate) async fn refresh_rails_hosts_async(&self) -> Result<Vec<RailsHost>, CoreError> {
-        let client = match self.client() {
-            None => return Err(CoreError::Unauthorized),
-            Some(c) => c.map_err(|e| CoreError::Setup(e.to_string()))?,
-        };
-        let etag = self.rails_hosts.0.lock().unwrap().etag.clone();
-        match hosts::list_conditional(&client, etag.as_deref()).await {
-            Ok(Conditional::NotModified) => Ok(self.rails_hosts.0.lock().unwrap().hosts.clone()),
-            Ok(Conditional::Modified { data, etag }) => {
-                let rows: Vec<RailsHost> = data.into_iter().map(RailsHost::from_dto).collect();
-                let mut last = self.rails_hosts.0.lock().unwrap();
-                last.etag = etag;
-                last.hosts = rows.clone();
-                Ok(rows)
-            }
-            Err(ApiError::Unauthorized(_)) | Err(ApiError::MissingToken) => Err(CoreError::Unauthorized),
-            Err(e) => Err(CoreError::Network(e.to_string())),
+        refresh(&self.settings, &self.rails_hosts).await
+    }
+}
+
+/// The fetch behind `refresh_rails_hosts_async`, free of `&JaitCore` so the
+/// Live connection's worker task can run it.
+pub(crate) async fn refresh(settings: &Mutex<CoreSettings>, cache: &HostsCache) -> Result<Vec<RailsHost>, CoreError> {
+    let (base_url, token) = {
+        let s = settings.lock().unwrap();
+        (s.base_url.clone(), s.token.clone())
+    };
+    let client = match (base_url, token) {
+        (Some(b), Some(t)) => ApiClient::new(b, t).map_err(|e| CoreError::Setup(e.to_string()))?,
+        _ => return Err(CoreError::Unauthorized),
+    };
+    let etag = cache.0.lock().unwrap().etag.clone();
+    match hosts::list_conditional(&client, etag.as_deref()).await {
+        Ok(Conditional::NotModified) => Ok(cache.0.lock().unwrap().hosts.clone()),
+        Ok(Conditional::Modified { data, etag }) => {
+            let rows: Vec<RailsHost> = data.into_iter().map(RailsHost::from_dto).collect();
+            let mut last = cache.0.lock().unwrap();
+            last.etag = etag;
+            last.hosts = rows.clone();
+            Ok(rows)
         }
+        Err(ApiError::Unauthorized(_)) | Err(ApiError::MissingToken) => Err(CoreError::Unauthorized),
+        Err(e) => Err(CoreError::Network(e.to_string())),
     }
 }
 
