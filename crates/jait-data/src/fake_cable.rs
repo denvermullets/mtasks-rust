@@ -37,6 +37,8 @@ pub struct Handshake {
     pub path: String,
     pub authorization: Option<String>,
     pub origin: Option<String>,
+    /// When the handshake arrived (for asserting backoff gaps).
+    pub at: Instant,
 }
 
 enum Out {
@@ -48,6 +50,10 @@ enum Out {
 struct State {
     required_token: Option<String>,
     reject_subscriptions: bool,
+    /// Refuse (503) this many more handshakes, then accept again.
+    refuse_handshakes: usize,
+    /// Send `{"type":"ping"}` on each new socket at this interval.
+    ping_every: Option<Duration>,
     handshakes: Vec<Handshake>,
     subscribes: Vec<String>,
     open: Vec<(u64, UnboundedSender<Out>)>,
@@ -91,6 +97,19 @@ impl FakeCable {
     /// Answer `subscribe` with `reject_subscription` instead of confirming it.
     pub fn reject_subscriptions(&self, on: bool) {
         self.state.lock().unwrap().reject_subscriptions = on;
+    }
+
+    /// Refuse the next `n` handshakes with a 503 (a server that is down), then
+    /// accept again. They are recorded in [`FakeCable::handshakes`].
+    pub fn refuse_handshakes(&self, n: usize) {
+        self.state.lock().unwrap().refuse_handshakes = n;
+    }
+
+    /// Ping every new socket every `every` (ActionCable beats every 3 s), or
+    /// with `None` stay silent, which is the default: a mute server, for the
+    /// missed-ping watchdog. Applies to sockets opened after the call.
+    pub fn ping_every(&self, every: Option<Duration>) {
+        self.state.lock().unwrap().ping_every = every;
     }
 
     /// Every handshake so far, oldest first (refused ones included).
@@ -159,10 +178,16 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
     let st = Arc::clone(&state);
     let callback = move |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
         let header = |name: &str| req.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
-        let hs = Handshake { path: req.uri().path().to_string(), authorization: header("authorization"), origin: header("origin") };
+        let hs = Handshake { path: req.uri().path().to_string(), authorization: header("authorization"), origin: header("origin"), at: Instant::now() };
         let mut s = st.lock().unwrap();
+        s.handshakes.push(hs.clone());
+        if s.refuse_handshakes > 0 {
+            s.refuse_handshakes -= 1;
+            let mut r = ErrorResponse::new(Some("unavailable".to_string()));
+            *r.status_mut() = http::StatusCode::SERVICE_UNAVAILABLE;
+            return Err(r);
+        }
         let refused = s.required_token.as_ref().is_some_and(|t| hs.authorization.as_deref() != Some(format!("Bearer {t}").as_str()));
-        s.handshakes.push(hs);
         if refused {
             let mut r = ErrorResponse::new(Some("unauthorized".to_string()));
             *r.status_mut() = http::StatusCode::UNAUTHORIZED;
@@ -181,8 +206,15 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
         id
     };
     let _ = ws.send(Message::text(json!({ "type": "welcome" }).to_string())).await;
+    let ping_every = state.lock().unwrap().ping_every;
+    let mut beat = tokio::time::interval(ping_every.unwrap_or(Duration::from_secs(3600)));
+    beat.tick().await; // the first tick is immediate
     loop {
         tokio::select! {
+            _ = beat.tick(), if ping_every.is_some() => {
+                let ping = json!({ "type": "ping", "message": 0 }).to_string();
+                if ws.send(Message::text(ping)).await.is_err() { break }
+            }
             out = rx.recv() => match out {
                 Some(Out::Text(t)) => { if ws.send(Message::text(t)).await.is_err() { break } }
                 Some(Out::Drop) | None => break,
