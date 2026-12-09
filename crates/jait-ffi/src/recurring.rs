@@ -11,6 +11,7 @@ use jait_data::db::recurring_issues::{
     self as db, NewRecurringIssue, RecurringEdit, RecurringIssueRow, ScheduleEdit,
 };
 
+use crate::issue_edit::LaneOption;
 use crate::{CoreError, EntityChange, EntityKind, JaitCore};
 
 /// A label chip on a row.
@@ -189,6 +190,47 @@ impl JaitCore {
     pub fn recurring_issues(&self, team_id: String) -> Result<Vec<RecurringIssueItem>, CoreError> {
         let conn = self.storage().open().map_err(storage)?;
         Ok(db::list_rows(&conn, &team_id).map_err(storage)?.into_iter().map(Into::into).collect())
+    }
+
+    /// The stored Recurring issue as the form's input, so Edit can prefill
+    /// without overwriting fields; `None` if the row is gone. Like desktop's
+    /// edit form, `starts_on` is today (the server keeps its own schedule
+    /// anchor) and `starts_on_moved` is false: leave both alone unless the
+    /// user changes Starts on. Saving the prefilled form unchanged is
+    /// `Unchanged`.
+    pub fn recurring_issue_input(&self, id: String) -> Result<Option<RecurringInput>, CoreError> {
+        let conn = self.storage().open().map_err(storage)?;
+        let Some(r) = db::get(&conn, &id).map_err(storage)? else {
+            return Ok(None);
+        };
+        let label_ids = db::label_ids(&conn, &id).map_err(storage)?;
+        Ok(Some(RecurringInput {
+            title: r.title,
+            description: r.description,
+            priority: r.priority as i32,
+            frequency: r.frequency,
+            interval: r.interval,
+            weekday: r.weekday,
+            day_of_month: r.day_of_month,
+            starts_on: chrono::Local::now().date_naive().format("%Y-%m-%d").to_string(),
+            starts_on_moved: false,
+            time_zone: r.time_zone,
+            assignee_id: r.assignee_id,
+            project_id: r.project_id,
+            lane_id: r.lane_id,
+            label_ids,
+        }))
+    }
+
+    /// A team's Lanes in board order, for the form's Lane picker (`laneId`).
+    /// Empty for an unknown team. Re-run on Lane change events.
+    pub fn team_lanes(&self, team_id: String) -> Result<Vec<LaneOption>, CoreError> {
+        let conn = self.storage().open().map_err(storage)?;
+        Ok(jait_data::db::queries::lanes_for_team(&conn, &team_id)
+            .map_err(storage)?
+            .into_iter()
+            .map(|l| LaneOption { id: l.id, name: l.name, color: l.color })
+            .collect())
     }
 
     /// Create a Recurring issue on `team_id`. Active, with no next run until the
@@ -516,5 +558,48 @@ mod tests {
         // Gone already: no event, no error.
         core.delete_recurring_issue(row).unwrap();
         assert!(events.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+
+    #[test]
+    fn the_form_prefills_from_the_stored_row() {
+        let rails = rails();
+        let (core, _events, team, row) = synced(&rails, "prefill");
+        let got = core.recurring_issue_input(row.clone()).unwrap().expect("input");
+        assert_eq!(
+            got,
+            RecurringInput {
+                title: "Weekly report".into(),
+                description: None,
+                priority: 2,
+                frequency: "weekly".into(),
+                interval: 2,
+                weekday: Some(3),
+                day_of_month: None,
+                starts_on: got.starts_on.clone(),
+                starts_on_moved: false,
+                time_zone: Some("Eastern Time (US & Canada)".into()),
+                assignee_id: None,
+                project_id: None,
+                lane_id: None,
+                label_ids: vec![],
+            }
+        );
+        assert!(NaiveDate::parse_from_str(&got.starts_on, "%Y-%m-%d").is_ok());
+        // Saving the prefilled form back changes nothing.
+        assert_eq!(core.update_recurring_issue(row, got).unwrap(), RecurringSaveOutcome::Unchanged);
+        assert_eq!(core.recurring_issues(team).unwrap().len(), 1);
+        assert_eq!(core.recurring_issue_input("nope".into()).unwrap(), None);
+    }
+
+    #[test]
+    fn team_lanes_are_in_board_order_and_team_remote_id_is_railss() {
+        let rails = rails();
+        let (core, _events, team, _row) = synced(&rails, "lanes");
+        let lanes = core.team_lanes(team.clone()).unwrap();
+        assert_eq!(lanes.len(), 1);
+        assert_eq!((lanes[0].name.as_str(), lanes[0].color.as_deref()), ("Backlog", Some("#6B7280")));
+        assert!(core.team_lanes("nope".into()).unwrap().is_empty());
+        assert_eq!(core.team_remote_id(team).unwrap(), Some(5));
+        assert_eq!(core.team_remote_id("nope".into()).unwrap(), None);
     }
 }
