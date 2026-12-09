@@ -256,7 +256,7 @@ mod tests {
             dir.join("files").to_string_lossy().into(),
         )
         .unwrap();
-        core.sign_in(rails.base_url().to_string(), "tok".into()).unwrap();
+        core.sign_in(rails.base_url().to_string(), "tok".into(), false).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         struct L(std::sync::Mutex<std::sync::mpsc::Sender<()>>);
         impl crate::ChangeListener for L {
