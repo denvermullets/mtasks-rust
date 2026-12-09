@@ -39,6 +39,7 @@ mod issue;
 mod project_dependencies;
 mod jump;
 mod issue_edit;
+mod labels;
 mod issue_commands;
 mod session;
 mod suggest;
@@ -64,6 +65,7 @@ pub use jump::{JumpKind, JumpResult};
 pub use issue_edit::{
     EstimateOption, IssueOptions, LabelOption, LaneOption, MemberOption, PriorityOption, ProjectOption,
 };
+pub use labels::LabelSearch;
 pub use issue_commands::{CreateOutcome, DeleteOutcome, NewIssue};
 pub use hierarchy::{HierarchyRow, HierarchyScreen};
 pub use links::{LinkKind, LinkOutcome};

@@ -10,6 +10,7 @@ pub mod hierarchy_view;
 pub mod home_page;
 pub mod inbox;
 pub mod issue_edit;
+pub mod label_edit;
 pub mod issue_view;
 pub mod team_projects;
 pub mod migrations;
