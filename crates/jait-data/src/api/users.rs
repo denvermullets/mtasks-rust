@@ -92,6 +92,12 @@ pub async fn me(client: &ApiClient) -> Result<MeDto, ApiError> {
     client.get("api/v1/me").await
 }
 
+/// `DELETE /api/v1/tokens/current`: revoke the token this client is using.
+/// 204 for any valid token; 401 when it is missing, invalid or already revoked.
+pub async fn revoke_current_token(client: &ApiClient) -> Result<(), ApiError> {
+    client.delete("api/v1/tokens/current").await
+}
+
 /// `PUT /api/v1/me/home_page {kind, id}`. The response is not needed; the
 /// next `/me` read reports the stored value.
 pub async fn set_home_page(client: &ApiClient, kind: &str, id: i64) -> Result<(), ApiError> {
