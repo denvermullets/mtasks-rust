@@ -26,6 +26,7 @@ mod lookup;
 mod moves;
 mod project;
 mod project_edit;
+mod notice;
 mod inbox;
 mod issue;
 mod jump;
@@ -58,7 +59,7 @@ uniffi::setup_scaffolding!();
 
 /// The Android-only migration list (numbers 2000+, ADR 0017). Empty until the
 /// phone needs a table of its own; a fresh phone runs only the shared list.
-const ANDROID_MIGRATIONS: &[jait_data::db::migrations::Migration] = session::MIGRATIONS;
+const ANDROID_MIGRATIONS: &[jait_data::db::migrations::Migration] = &[session::MIGRATION_2000, notice::MIGRATION_2001];
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 #[uniffi(flat_error)]
