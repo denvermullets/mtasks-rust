@@ -20,14 +20,14 @@ use jait_data::db::migrations::Migration;
 use crate::{CoreError, EntityChange, EntityKind, JaitCore};
 
 /// Android migration 2000: which user the local data belongs to. One row.
-pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
+pub(crate) const MIGRATION_2000: Migration = Migration {
     version: 2000,
     name: "session_owner",
     up: "CREATE TABLE IF NOT EXISTS session_owner (
             id INTEGER PRIMARY KEY CHECK (id = 1),
             user_id INTEGER NOT NULL
          );",
-}];
+};
 
 /// Whether the core may sync. Starts `Active`; a 401 or a sign-out flips it,
 /// and a successful [`JaitCore::sign_in`] flips it back.
@@ -514,7 +514,7 @@ mod tests {
 
     #[test]
     fn the_android_list_does_not_reuse_a_shared_number_and_stays_in_its_range() {
-        for m in MIGRATIONS {
+        for m in [&MIGRATION_2000] {
             assert!(m.version >= 2000);
             assert!(jait_data::db::migrations::SHARED.iter().all(|s| s.version != m.version));
         }
