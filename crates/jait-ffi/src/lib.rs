@@ -17,6 +17,7 @@ mod android;
 mod board;
 mod changes;
 mod driver;
+mod inbox;
 mod issue;
 mod session;
 
