@@ -46,6 +46,8 @@ pub struct Recorded {
     pub query: String,
     /// The JSON body, when the request had one.
     pub body: Option<Value>,
+    /// The `If-None-Match` header, when the request had one.
+    pub if_none_match: Option<String>,
 }
 
 type Handler = Box<dyn Fn(&Recorded) -> Reply + Send + Sync>;
@@ -60,6 +62,9 @@ struct Route {
 struct State {
     routes: Vec<Route>,
     requests: Vec<Recorded>,
+    /// `GET` path -> the ETag its 200 carries; a request whose `If-None-Match`
+    /// equals it gets a bodiless 304 instead.
+    etags: std::collections::HashMap<String, String>,
 }
 
 /// A running fake Rails. Dropping it leaves the listener thread parked until
@@ -119,6 +124,12 @@ impl FakeRails {
         });
     }
 
+    /// Make `GET path` carry `ETag: etag` and answer `304 Not Modified` to a
+    /// request whose `If-None-Match` is that same tag.
+    pub fn set_etag(&self, path: &str, etag: &str) {
+        self.state.lock().unwrap().etags.insert(path.into(), etag.into());
+    }
+
     /// Make `GET /api/v1/me` report a token with exactly these scopes.
     pub fn set_scopes(&self, scopes: &[&str]) {
         self.json("GET", "/api/v1/me", me(scopes));
@@ -150,27 +161,35 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
     let Some(req) = read_request(&mut stream) else {
         return;
     };
-    let reply = {
+    let (reply, etag) = {
         let mut s = state.lock().unwrap();
         s.requests.push(req.clone());
+        let etag = if req.method == "GET" { s.etags.get(&req.path).cloned() } else { None };
+        if etag.is_some() && req.if_none_match == etag {
+            let head = "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(head.as_bytes());
+            return;
+        }
         let hit = s
             .routes
             .iter()
             .find(|r| r.method == req.method && r.path == req.path);
-        match hit {
+        let reply = match hit {
             Some(r) => (r.handler)(&req),
             None if req.method == "GET" => Reply::ok(json!([])),
             None => Reply {
                 status: 404,
                 body: json!({ "error": "not found" }),
             },
-        }
+        };
+        (reply, etag)
     };
+    let etag = etag.map(|t| format!("ETag: {t}\r\n")).unwrap_or_default();
     let body = reply.body.to_string();
     // Cursor endpoints send the server clock; the Activity feeds need it to page.
     let clock = if req.path.ends_with("/activity") { "X-Server-Time: 2026-12-09T10:00:00.000Z\r\n" } else { "" };
     let head = format!(
-        "HTTP/1.1 {} X\r\nContent-Type: application/json\r\n{clock}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} X\r\nContent-Type: application/json\r\n{clock}{etag}Content-Length: {}\r\nConnection: close\r\n\r\n",
         reply.status,
         body.len()
     );
@@ -208,6 +227,11 @@ fn read_request(stream: &mut TcpStream) -> Option<Recorded> {
         }
         buf.extend_from_slice(&chunk[..n]);
     }
+    let if_none_match = head
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.eq_ignore_ascii_case("if-none-match"))
+        .map(|(_, v)| v.trim().to_string());
     let body = serde_json::from_slice(&buf[header_end..]).ok();
     let (path, query) = target.split_once('?').unwrap_or((&target, ""));
     Some(Recorded {
@@ -215,5 +239,6 @@ fn read_request(stream: &mut TcpStream) -> Option<Recorded> {
         path: path.to_string(),
         query: query.to_string(),
         body,
+        if_none_match,
     })
 }

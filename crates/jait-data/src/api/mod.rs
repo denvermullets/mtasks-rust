@@ -9,6 +9,7 @@ pub mod deleted;
 pub mod device_tokens;
 pub mod dashboards;
 pub mod dependencies;
+pub mod hosts;
 pub mod issues;
 pub mod labels;
 pub mod lanes;
