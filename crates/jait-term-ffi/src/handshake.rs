@@ -52,6 +52,26 @@ fn url_for(endpoint: &Endpoint) -> (String, Option<String>) {
     }
 }
 
+/// The one dial every connection to a Host uses (pairing, the check, unpair
+/// and the long-lived connection): `wss://` to the tailnet name (or plain `ws://`
+/// under test), WebSocket upgrade done. The caller sends `hello` and bounds the
+/// time. Never bound to a specific network (JRAN-138).
+pub(crate) async fn dial(endpoint: &Endpoint) -> Result<Socket, String> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let (url, forwarded) = url_for(endpoint);
+    let mut req = url.into_client_request().map_err(|e| e.to_string())?;
+    if let Some(ip) = forwarded {
+        req.headers_mut().insert("x-forwarded-for", ip.parse().map_err(|_| "bad header".to_string())?);
+    }
+    let (ws, _) = tokio_tungstenite::connect_async_tls_with_config(req, None, false, tls::connector())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(ws)
+}
+
+/// What [`dial`] returns.
+pub(crate) type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
 /// Run the handshake with `token`. `on_pending` is called once when the Host
 /// says the Mac is waiting for Approve. Dropping the future (or `cancel`)
 /// closes the connection.
@@ -62,20 +82,12 @@ pub(crate) async fn run(
     cancel: &Notify,
     mut on_pending: impl FnMut(),
 ) -> Ended {
-    let (url, forwarded) = url_for(endpoint);
     let mut hello = Hello::new(ClientKind::Device);
     hello.pairing_token = Some(token.to_string());
     let hello = serde_json::to_string(&hello).expect("hello encodes");
 
     let connect = async {
-        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-        let mut req = url.into_client_request().map_err(|e| e.to_string())?;
-        if let Some(ip) = forwarded {
-            req.headers_mut().insert("x-forwarded-for", ip.parse().map_err(|_| "bad header".to_string())?);
-        }
-        let (mut ws, _) = tokio_tungstenite::connect_async_tls_with_config(req, None, false, tls::connector())
-            .await
-            .map_err(|e| e.to_string())?;
+        let mut ws = dial(endpoint).await?;
         ws.send(Message::text(hello)).await.map_err(|e| e.to_string())?;
         let first = next_answer(&mut ws).await?;
         Ok::<_, String>((ws, first))
@@ -119,19 +131,11 @@ pub(crate) enum Reached {
 /// Dial `endpoint` as a Paired device with `secret`. With `unpair`, also send
 /// `Unpair` and wait for the Host's `Done`.
 pub(crate) async fn reach_with_secret(endpoint: &Endpoint, secret: &str, connect_timeout: Duration, unpair: bool) -> Reached {
-    let (url, forwarded) = url_for(endpoint);
     let mut hello = Hello::new(ClientKind::Device);
     hello.device_secret = Some(secret.to_string());
     let hello = serde_json::to_string(&hello).expect("hello encodes");
     let work = async {
-        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-        let mut req = url.into_client_request().map_err(|e| e.to_string())?;
-        if let Some(ip) = forwarded {
-            req.headers_mut().insert("x-forwarded-for", ip.parse().map_err(|_| "bad header".to_string())?);
-        }
-        let (mut ws, _) = tokio_tungstenite::connect_async_tls_with_config(req, None, false, tls::connector())
-            .await
-            .map_err(|e| e.to_string())?;
+        let mut ws = dial(endpoint).await?;
         ws.send(Message::text(hello)).await.map_err(|e| e.to_string())?;
         match next_answer(&mut ws).await? {
             HelloAnswer::Accepted { .. } => {}

@@ -78,6 +78,14 @@ impl HostBook {
         Ok(())
     }
 
+    /// Record a successful connection at `at` (unix seconds). Not saved if the
+    /// Host is gone; a save failure is returned but the in-memory time stays.
+    pub(crate) fn touch_connected(&mut self, host_id: &str, at: i64) -> Result<(), TermError> {
+        let Some(h) = self.hosts.iter_mut().find(|h| h.host_id == host_id) else { return Ok(()) };
+        h.last_connected = Some(at);
+        self.save()
+    }
+
     /// Set the "not paired" mark; returns whether it changed.
     pub(crate) fn mark_not_paired(&mut self, host_id: &str) -> Result<bool, TermError> {
         let Some(h) = self.hosts.iter_mut().find(|h| h.host_id == host_id) else { return Ok(false) };
