@@ -8,6 +8,7 @@ pub mod db;
 pub mod fake_rails;
 pub mod files;
 pub mod storage;
+pub mod sidebar_layout;
 pub mod sync;
 
 pub use storage::Storage;

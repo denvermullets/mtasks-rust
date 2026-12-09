@@ -14,11 +14,21 @@ use jait_data::Storage;
 
 #[cfg(target_os = "android")]
 mod android;
+mod board;
 mod changes;
+mod drawer;
 mod driver;
 mod links;
+mod inbox;
+mod issue;
 mod session;
 
+pub use drawer::{DrawerDashboard, DrawerProject, DrawerSection, DrawerSectionKind, DrawerTeam, DrawerTree};
+pub use board::{Board, BoardCard, BoardCardLabel, BoardGroup, GroupIcon};
+pub use issue::{
+    IssueAssignee, IssueDue, IssueEstimate, IssueLabel, IssueLane, IssueLatestEvent, IssuePriority, IssueProject,
+    IssueScreen,
+};
 pub use changes::{ChangeListener, EntityChange, EntityKind};
 pub use links::{LinkKind, LinkOutcome};
 pub use session::{SessionListener, SessionState, SignInOutcome};
@@ -578,5 +588,183 @@ mod tests {
         let (_, changes) = events.recv_timeout(WAIT).unwrap();
         assert_eq!(changes, team_change());
         core.stop_sync();
+    }
+
+    // ---- JRAN-53: issue query ----
+
+    fn issue_json(description: Option<&str>) -> serde_json::Value {
+        serde_json::json!({
+            "id": 21, "identifier": "COR-7", "title": "Fix the thing", "priority": "high",
+            "estimate": 3, "due_date": "2026-01-05", "description": description,
+            "lane": { "id": 11, "name": "In Progress" },
+            "assignee": { "id": 7, "name": "Ann" }, "creator": { "id": 7, "name": "Ann" },
+            "project": { "id": 31, "name": "Launch" },
+            "labels": [{ "id": 41, "name": "bug" }, { "id": 42, "name": "Backend" }],
+            "created_at": "2026-01-01T00:00:00.000Z", "updated_at": "2026-01-02T00:00:00.000Z"
+        })
+    }
+
+    /// A fake Rails with one team holding one fully-populated issue.
+    fn rails_with_issue() -> FakeRails {
+        let rails = rails_with_team();
+        rails.json("GET", "/api/v1/teams/5/lanes", serde_json::json!([
+            { "id": 11, "name": "In Progress", "color": "#3B82F6", "position": 1 }
+        ]));
+        rails.json("GET", "/api/v1/teams/5/members", serde_json::json!([
+            { "id": 7, "team_id": 5, "name": "Ann", "email": "ann@example.com" }
+        ]));
+        rails.json("GET", "/api/v1/teams/5/labels", serde_json::json!([
+            { "id": 41, "team_id": 5, "name": "bug", "color": "#EF4444" },
+            { "id": 42, "team_id": 5, "name": "Backend", "color": null }
+        ]));
+        let project = serde_json::json!({
+            "id": 31, "name": "Launch", "description": null, "status": "started", "priority": "no_priority",
+            "lead": null, "start_date": null, "due_date": null, "velocity_score": 0,
+            "completed_issues_count": 0, "total_issues_count": 1, "progress_percentage": 0,
+            "behind_schedule": false, "roadmap_commitment": null,
+            "created_at": "2026-01-01T00:00:00.000Z", "updated_at": "2026-01-01T00:00:00.000Z"
+        });
+        rails.json("GET", "/api/v1/teams/5/projects", serde_json::json!([project.clone()]));
+        rails.json("GET", "/api/v1/teams/5/projects/31", project);
+        rails.json("GET", "/api/v1/teams/5/issues", serde_json::json!([issue_json(Some("# Hello\n\nSome **body**."))]));
+        rails.json("GET", "/api/v1/teams/5/issues/21", issue_json(Some("# Hello\n\nSome **body**.")));
+        rails
+    }
+
+    /// One full pull on the core's runtime; returns the local id of the issue.
+    fn synced_issue(core: &JaitCore) -> String {
+        let client = core.client().unwrap().unwrap();
+        let report = core.runtime().block_on(jait_data::sync::engine::SyncEngine::full_cycle(&client, core.storage()));
+        assert_eq!(report.pull.last_error, None, "{report:?}");
+        let conn = core.storage().open().unwrap();
+        let team = jait_data::db::queries::all_teams(&conn).unwrap().remove(0);
+        jait_data::db::queries::issues_for_team(&conn, &team.id).unwrap().remove(0).id
+    }
+
+    #[test]
+    fn an_unknown_issue_is_none() {
+        let core = open(&tempdir("issue-none"));
+        assert_eq!(core.issue("nope".into()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_synced_issue_comes_back_with_every_field_formatted_for_display() {
+        let rails = rails_with_issue();
+        let core = core_for(&rails, "issue-synced");
+        let id = synced_issue(&core);
+
+        let s = core.issue(id.clone()).unwrap().expect("the issue");
+
+        assert_eq!(s.id, id);
+        assert_eq!(s.key, "COR-7");
+        assert_eq!(s.title, "Fix the thing");
+        assert_eq!(s.body, "# Hello\n\nSome **body**.");
+        assert_eq!(s.lane.name, "In Progress");
+        assert_eq!(s.lane.color.as_deref(), Some("#3B82F6"));
+        assert_eq!((s.priority.value, s.priority.label.as_str()), (1, "High"));
+        assert_eq!(s.assignee.as_ref().map(|a| a.name.as_str()), Some("Ann"));
+        assert_eq!(
+            s.labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
+            vec!["Backend", "bug"],
+            "labels by name, ignoring case"
+        );
+        assert_eq!(s.labels[1].color.as_deref(), Some("#EF4444"));
+        assert_eq!(s.estimate.as_ref().map(|e| e.label.as_str()), Some("3pt"));
+        let due = s.due.expect("due date");
+        assert_eq!((due.date.as_str(), due.label.as_str()), ("2026-01-05", "Jan 5"));
+        assert!(due.overdue, "long past and the issue is still open");
+        assert_eq!(s.project.as_ref().map(|p| p.name.as_str()), Some("Launch"));
+        assert_eq!(s.comment_count, 0);
+        assert!(!s.has_unsynced_changes);
+        assert_eq!(s.latest_event.as_ref().map(|e| (e.text.as_str(), e.pending)), Some(("Ann created the issue", false)));
+    }
+
+    #[test]
+    fn a_bare_issue_has_no_optional_fields() {
+        let rails = rails_with_team();
+        rails.json("GET", "/api/v1/teams/5/lanes", serde_json::json!([{ "id": 11, "name": "Backlog", "position": 0 }]));
+        let mut bare = issue_json(None);
+        bare["assignee"] = serde_json::Value::Null;
+        bare["project"] = serde_json::Value::Null;
+        bare["labels"] = serde_json::json!([]);
+        bare["estimate"] = serde_json::Value::Null;
+        bare["due_date"] = serde_json::Value::Null;
+        bare["priority"] = "no_priority".into();
+        bare["lane"] = serde_json::json!({ "id": 11, "name": "Backlog" });
+        rails.json("GET", "/api/v1/teams/5/issues", serde_json::json!([bare.clone()]));
+        rails.json("GET", "/api/v1/teams/5/issues/21", bare);
+        let core = core_for(&rails, "issue-bare");
+        let id = synced_issue(&core);
+
+        let s = core.issue(id).unwrap().unwrap();
+
+        assert_eq!(s.body, "");
+        assert_eq!(s.priority.label, "No priority");
+        assert!(s.assignee.is_none() && s.estimate.is_none() && s.due.is_none() && s.project.is_none());
+        assert!(s.labels.is_empty());
+    }
+
+    #[test]
+    fn comments_are_counted_and_the_latest_event_can_be_a_comment() {
+        let rails = rails_with_issue();
+        let core = core_for(&rails, "issue-comments");
+        let id = synced_issue(&core);
+        {
+            let conn = core.storage().open().unwrap();
+            let ann: String = conn.query_row("SELECT id FROM members WHERE name='Ann'", [], |r| r.get(0)).unwrap();
+            for (cid, parent, at) in [("c1", None, "2026-02-01T00:00:00.000Z"), ("c2", Some("c1"), "2026-02-02T00:00:00.000Z")] {
+                conn.execute(
+                    "INSERT INTO comments (id, issue_id, author_id, body, parent_id, created_at, updated_at) VALUES (?1,?2,?3,'hi',?4,?5,?5)",
+                    rusqlite::params![cid, id, ann, parent, at],
+                )
+                .unwrap();
+            }
+        }
+
+        let s = core.issue(id).unwrap().unwrap();
+
+        assert_eq!(s.comment_count, 2, "replies count");
+        let e = s.latest_event.unwrap();
+        assert_eq!((e.text.as_str(), e.at.as_str()), ("Ann commented", "2026-02-02T00:00:00.000Z"));
+    }
+
+    #[test]
+    fn a_local_edit_shows_at_once_is_flagged_unsynced_and_fires_a_change_event() {
+        let rails = rails_with_issue();
+        let core = core_for(&rails, "issue-edit");
+        let id = synced_issue(&core);
+        let events = listen(&core);
+
+        let edited = core
+            .local_write(vec![EntityChange { kind: EntityKind::Issue, ids: vec![id.clone()] }], |c| {
+                let mut issue = jait_data::db::queries::get_issue(c, &id)?.unwrap();
+                issue.title = "Renamed on the phone".into();
+                jait_data::db::queries::update_issue_queued(c, &issue).map(|_| ())
+            });
+        edited.unwrap();
+
+        let (_, changes) = events.recv_timeout(WAIT).expect("a change event for the issue");
+        assert_eq!(changes, vec![EntityChange { kind: EntityKind::Issue, ids: vec![id.clone()] }]);
+        let s = core.issue(id.clone()).unwrap().unwrap();
+        assert_eq!(s.title, "Renamed on the phone");
+        assert!(s.has_unsynced_changes);
+        assert!(
+            s.latest_event.as_ref().is_some_and(|e| e.pending),
+            "the edit is a Pending change: {:?}",
+            s.latest_event
+        );
+
+        // Once the push lands the flag clears.
+        rails.on("PATCH", "/api/v1/teams/5/issues/21", |_| {
+            jait_data::fake_rails::Reply::ok(serde_json::json!({
+                "id": 21, "identifier": "COR-7", "title": "Renamed on the phone", "priority": "high",
+                "estimate": 3, "due_date": "2026-01-05", "lane": {"id": 11, "name": "In Progress"},
+                "assignee": {"id": 7, "name": "Ann"}, "creator": null, "project": {"id": 31, "name": "Launch"},
+                "labels": [], "created_at": "2026-01-01T00:00:00.000Z", "updated_at": "2026-03-01T00:00:00.000Z"
+            }))
+        });
+        let client = core.client().unwrap().unwrap();
+        core.runtime().block_on(jait_data::sync::engine::SyncEngine::push_cycle(&client, core.storage()));
+        assert!(!core.issue(id).unwrap().unwrap().has_unsynced_changes);
     }
 }

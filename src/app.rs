@@ -2983,6 +2983,7 @@ impl App {
                 .groups
                 .into_iter()
                 .map(|g| display::Column {
+                    key: String::new(),
                     title: g.group.name.clone(),
                     lane_icon: None,
                     issues: g.issues,
