@@ -11,6 +11,7 @@ fn info(id: &str, team: Option<&str>, project: Option<&str>) -> TabInfo {
         name: format!("Tab {id}"),
         team: team.map(Into::into),
         project: project.map(Into::into),
+        cwd: None,
     }
 }
 
@@ -79,5 +80,44 @@ async fn create_inherits_the_tabs_start_label_unless_it_has_its_own() {
     assert_eq!(created_label(&host, &mut c, create("t1", Some("mine"), None)).await.as_deref(), Some("mine"));
     assert_eq!(created_label(&host, &mut c, create("t1", None, Some("p2"))).await.as_deref(), Some("/p2"));
     assert_eq!(created_label(&host, &mut c, create("t2", None, None)).await, None);
+    host.shutdown().await;
+}
+
+fn info_cwd(id: &str, cwd: Option<&str>) -> TabInfo {
+    TabInfo { cwd: cwd.map(Into::into), ..info(id, None, None) }
+}
+
+fn create_cwd(tab_id: &str, cwd: Option<&str>) -> Call {
+    Call::Create {
+        tab_id: tab_id.into(),
+        name: "sh".into(),
+        cwd: cwd.map(Into::into),
+        team_id: None,
+        project_id: None,
+    }
+}
+
+async fn created_cwd(c: &mut TestClient, host: &TestHost, call: Call) -> Option<String> {
+    let r = c.call(call).await.result_as::<CreateResult>().unwrap();
+    let db = host.host().ctx().db.lock().unwrap();
+    terminals::get(&db, &r.terminal_id).unwrap().unwrap().cwd
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn create_starts_in_the_tabs_folder_unless_it_names_its_own() {
+    let host = TestHost::start();
+    let mut a = TestClient::connect_as(&host, ClientKind::Desktop).await;
+    let _ = a.next_event().await;
+    let tabs = vec![info_cwd("t1", Some("/work/t1")), info_cwd("old", None)];
+    a.call(Call::SetTabs { tabs: tabs.clone() }).await;
+    // The Tab's folder is broadcast and listed.
+    let got = a.call(Call::ListTabs).await.result_as::<TabsResult>().unwrap();
+    assert_eq!(got.tabs, tabs);
+    // No cwd on create: the Tab's.
+    assert_eq!(created_cwd(&mut a, &host, create_cwd("t1", None)).await.as_deref(), Some("/work/t1"));
+    // A cwd on create wins.
+    assert_eq!(created_cwd(&mut a, &host, create_cwd("t1", Some("/x"))).await.as_deref(), Some("/x"));
+    // A Tab with no folder (older desktop): the Host's default.
+    assert_eq!(created_cwd(&mut a, &host, create_cwd("old", None)).await, None);
     host.shutdown().await;
 }

@@ -14,7 +14,7 @@ use jait_term::engine::Cmd;
 
 fn seed(host: &TestHost) {
     let db = host.host().ctx().db.lock().unwrap();
-    tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None }]).unwrap();
+    tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None, cwd: None }]).unwrap();
 }
 
 async fn make(c: &mut TestClient) -> String {

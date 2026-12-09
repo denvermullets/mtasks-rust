@@ -259,7 +259,7 @@ async fn removing_a_connected_device_closes_it_and_frees_its_input() {
     let ctx = host.host().ctx().clone();
     {
         let db = ctx.db.lock().unwrap();
-        tabs::replace_all(&db, &[Tab { id: "tab".into(), name: "t".into(), team: None, project: None }]).unwrap();
+        tabs::replace_all(&db, &[Tab { id: "tab".into(), name: "t".into(), team: None, project: None, cwd: None }]).unwrap();
     }
     let mut desktop = TestClient::connect_as(&host, ClientKind::Desktop).await;
     let _ = desktop.next_event().await;

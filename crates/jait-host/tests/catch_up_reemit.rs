@@ -29,7 +29,7 @@ async fn a_reemit_client_that_stops_reading_gets_a_reemit_catch_up() {
     let host = TestHost::start();
     {
         let db = host.host().ctx().db.lock().unwrap();
-        tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None }]).unwrap();
+        tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None, cwd: None }]).unwrap();
     }
     let mut c = TestClient::connect(host.socket_path()).await;
     let mut h = Hello::new(ClientKind::Desktop);

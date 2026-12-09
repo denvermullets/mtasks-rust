@@ -38,7 +38,7 @@ fn repo(name: &str) -> PathBuf {
 async fn setup(host: &TestHost, cwd: &Path) -> (TestClient, String) {
     {
         let db = host.host().ctx().db.lock().unwrap();
-        tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None }]).unwrap();
+        tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None, cwd: None }]).unwrap();
     }
     host.host().ctx().live.set_program(Some(("/bin/sh".into(), vec!["-c".into(), "sleep 60".into()])));
     let mut c = TestClient::connect_as(host, ClientKind::Desktop).await;

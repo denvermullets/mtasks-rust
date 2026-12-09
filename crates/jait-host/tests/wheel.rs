@@ -6,7 +6,7 @@ use jait_proto::envelope::{Body, Frame};
 async fn start(host: &TestHost, prelude: &str) -> (TestClient, String, Vec<u8>) {
     {
         let db = host.host().ctx().db.lock().unwrap();
-        tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None }]).unwrap();
+        tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None, cwd: None }]).unwrap();
     }
     let script = format!("stty raw -echo; {prelude} echo READY; exec cat -v");
     host.host().ctx().live.set_program(Some(("/bin/sh".into(), vec!["-c".into(), script])));

@@ -71,7 +71,7 @@ async fn setup() -> (TestHost, TestClient, TestClient, String) {
     let host = TestHost::start();
     {
         let db = host.host().ctx().db.lock().unwrap();
-        tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None }]).unwrap();
+        tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None, cwd: None }]).unwrap();
     }
     host.host().ctx().live.set_program(Some((
         "/bin/sh".into(),

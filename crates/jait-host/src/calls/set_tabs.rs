@@ -11,7 +11,7 @@ use crate::session::Session;
 use crate::store::tabs::{self, Tab};
 
 fn to_info(t: Tab) -> TabInfo {
-    TabInfo { id: t.id, name: t.name, team: t.team, project: t.project }
+    TabInfo { id: t.id, name: t.name, team: t.team, project: t.project, cwd: t.cwd }
 }
 
 pub async fn handle(ctx: &Ctx, session: &Session, id: RequestId, infos: Vec<TabInfo>) -> Response {
@@ -20,7 +20,7 @@ pub async fn handle(ctx: &Ctx, session: &Session, id: RequestId, infos: Vec<TabI
     }
     let rows: Vec<Tab> = infos
         .into_iter()
-        .map(|t| Tab { id: t.id, name: t.name, team: t.team, project: t.project })
+        .map(|t| Tab { id: t.id, name: t.name, team: t.team, project: t.project, cwd: t.cwd })
         .collect();
     let changed = {
         let db = ctx.db.lock().unwrap_or_else(|p| p.into_inner());

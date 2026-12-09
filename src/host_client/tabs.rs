@@ -22,7 +22,7 @@ pub struct TabFacts<'a> {
 pub fn build<'a>(tabs: impl IntoIterator<Item = TabFacts<'a>>) -> Vec<TabInfo> {
     let some = |s: Option<&str>| s.filter(|s| !s.is_empty()).map(str::to_string);
     tabs.into_iter()
-        .map(|t| TabInfo { id: t.id, name: t.name.to_string(), team: some(t.team), project: some(t.project) })
+        .map(|t| TabInfo { id: t.id, name: t.name.to_string(), team: some(t.team), project: some(t.project), cwd: None })
         .collect()
 }
 
@@ -65,8 +65,8 @@ mod tests {
     #[test]
     fn builds_in_order_with_empty_parts_as_none() {
         let tabs = build([facts("a", "PROJ", Some("t1"), Some("p1")), facts("b", "Inbox", Some(""), None)]);
-        assert_eq!(tabs[0], TabInfo { id: "a".into(), name: "PROJ".into(), team: Some("t1".into()), project: Some("p1".into()) });
-        assert_eq!(tabs[1], TabInfo { id: "b".into(), name: "Inbox".into(), team: None, project: None });
+        assert_eq!(tabs[0], TabInfo { id: "a".into(), name: "PROJ".into(), team: Some("t1".into()), project: Some("p1".into()), cwd: None });
+        assert_eq!(tabs[1], TabInfo { id: "b".into(), name: "Inbox".into(), team: None, project: None, cwd: None });
     }
 
     #[test]

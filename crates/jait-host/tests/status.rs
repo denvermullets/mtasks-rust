@@ -9,7 +9,7 @@ use jait_term::engine::Cmd;
 async fn open(host: &TestHost, program: Vec<&str>) -> (TestClient, String) {
     {
         let db = host.host().ctx().db.lock().unwrap();
-        tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None }]).unwrap();
+        tabs::replace_all(&db, &[Tab { id: "t1".into(), name: "t1".into(), team: None, project: None, cwd: None }]).unwrap();
     }
     let args = program[1..].iter().map(|s| s.to_string()).collect();
     host.host().ctx().live.set_program(Some((program[0].into(), args)));

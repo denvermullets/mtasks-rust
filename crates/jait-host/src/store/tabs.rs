@@ -25,7 +25,12 @@ pub struct Tab {
     pub name: String,
     pub team: Option<String>,
     pub project: Option<String>,
+    /// The Tab's folder; a `create` without its own `cwd` starts here.
+    pub cwd: Option<String>,
 }
+
+/// Migration 7: the Tab's folder.
+pub(super) const CWD_MIGRATION_SQL: &str = "ALTER TABLE tabs ADD COLUMN cwd TEXT;";
 
 /// Replace the whole list (one transaction). Order is preserved. Later
 /// duplicates of an id win.
@@ -34,11 +39,11 @@ pub fn replace_all(conn: &Connection, tabs: &[Tab]) -> Result<(), StoreError> {
     tx.execute("DELETE FROM tabs", [])?;
     {
         let mut stmt = tx.prepare(
-            "INSERT OR REPLACE INTO tabs (id, name, team, project, position)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR REPLACE INTO tabs (id, name, team, project, position, cwd)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         )?;
         for (i, t) in tabs.iter().enumerate() {
-            stmt.execute(params![t.id, t.name, t.team, t.project, i as i64])?;
+            stmt.execute(params![t.id, t.name, t.team, t.project, i as i64, t.cwd])?;
         }
     }
     tx.commit()?;
@@ -47,18 +52,18 @@ pub fn replace_all(conn: &Connection, tabs: &[Tab]) -> Result<(), StoreError> {
 
 /// All Tabs in the order last set.
 pub fn list(conn: &Connection) -> Result<Vec<Tab>, StoreError> {
-    let mut stmt = conn.prepare("SELECT id, name, team, project FROM tabs ORDER BY position")?;
+    let mut stmt = conn.prepare("SELECT id, name, team, project, cwd FROM tabs ORDER BY position")?;
     let rows = stmt.query_map([], |r| {
-        Ok(Tab { id: r.get(0)?, name: r.get(1)?, team: r.get(2)?, project: r.get(3)? })
+        Ok(Tab { id: r.get(0)?, name: r.get(1)?, team: r.get(2)?, project: r.get(3)?, cwd: r.get(4)? })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// One Tab by id.
 pub fn get(conn: &Connection, id: &str) -> Result<Option<Tab>, StoreError> {
-    let mut stmt = conn.prepare("SELECT id, name, team, project FROM tabs WHERE id = ?1")?;
+    let mut stmt = conn.prepare("SELECT id, name, team, project, cwd FROM tabs WHERE id = ?1")?;
     let mut rows = stmt.query_map([id], |r| {
-        Ok(Tab { id: r.get(0)?, name: r.get(1)?, team: r.get(2)?, project: r.get(3)? })
+        Ok(Tab { id: r.get(0)?, name: r.get(1)?, team: r.get(2)?, project: r.get(3)?, cwd: r.get(4)? })
     })?;
     Ok(rows.next().transpose()?)
 }
@@ -75,7 +80,7 @@ mod tests {
     }
 
     fn tab(id: &str, name: &str) -> Tab {
-        Tab { id: id.into(), name: name.into(), team: Some("47".into()), project: None }
+        Tab { id: id.into(), name: name.into(), team: Some("47".into()), project: None, cwd: None }
     }
 
     #[test]
@@ -89,7 +94,7 @@ mod tests {
         let tabs = vec![
             tab("b", "Second"),
             Tab { project: Some("349".into()), ..tab("a", "First") },
-            Tab { team: None, ..tab("c", "Third") },
+            Tab { team: None, cwd: Some("/work/c".into()), ..tab("c", "Third") },
         ];
         replace_all(&c, &tabs).unwrap();
         assert_eq!(list(&c).unwrap(), tabs);

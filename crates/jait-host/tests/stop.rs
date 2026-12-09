@@ -22,7 +22,7 @@ async fn make(c: &mut TestClient) -> String {
 fn seeded() -> TestHost {
     let host = TestHost::start();
     let db = host.host().ctx().db.lock().unwrap();
-    tabs::replace_all(&db, &[Tab { id: "tab".into(), name: "tab".into(), team: None, project: None }]).unwrap();
+    tabs::replace_all(&db, &[Tab { id: "tab".into(), name: "tab".into(), team: None, project: None, cwd: None }]).unwrap();
     drop(db);
     host
 }
