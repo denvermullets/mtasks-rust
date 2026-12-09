@@ -276,7 +276,7 @@ mod tests {
     fn option_keys_match_the_board_group_keys_for_every_grouping() {
         let (core, _e, id, _) = synced(&rails(), "keys");
         let team_id = core.team_list().unwrap().into_iter().find(|t| t.name == "Core").unwrap().id;
-        let board = core.team_board(team_id).unwrap().unwrap();
+        let board = core.team_board(team_id, core.default_board_options(), String::new()).unwrap().unwrap();
         let lane_keys: Vec<String> = board.groups.iter().map(|g| g.key.clone()).collect();
         let opt_keys: Vec<String> =
             core.move_options(id, MoveGrouping::Lane).unwrap().into_iter().map(|o| o.key).collect();
@@ -309,7 +309,7 @@ mod tests {
         let changes = events.recv_timeout(WAIT).expect("a change event");
         assert_eq!(changes, vec![EntityChange { kind: EntityKind::Issue, ids: vec![id.clone()] }]);
 
-        let board = core.team_board(team_id).unwrap().unwrap();
+        let board = core.team_board(team_id, core.default_board_options(), String::new()).unwrap().unwrap();
         let group = board.groups.iter().find(|g| g.key == doing.key).unwrap();
         let card = group.cards.iter().find(|c| c.id == id).expect("card is in Doing at once");
         assert!(card.pending, "the move shows as unsynced");
