@@ -96,7 +96,7 @@ pub struct ParentValue {
 }
 
 /// SQL: the issue row `i` (with its lane joined as `l`) is finished.
-const FINISHED: &str = "(i.completed_at IS NOT NULL OR i.canceled_at IS NOT NULL OR l.category IN ('completed','canceled'))";
+const FINISHED: &str = "(i.completed_at IS NOT NULL OR i.canceled_at IS NOT NULL OR COALESCE(l.category, '') IN ('completed','canceled'))";
 
 fn count(conn: &Connection, sql: &str, id: &str) -> Result<usize> {
     conn.query_row(sql, params![id], |r| r.get::<_, i64>(0)).map(|n| n as usize)
