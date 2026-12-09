@@ -86,6 +86,14 @@ struct ValidationErrorBody {
 }
 
 impl ApiClient {
+    /// A client with no token, for the one call made before sign-in (trading a
+    /// pairing code for a token). It sends no `Authorization` header.
+    pub fn anonymous(base_url: impl Into<String>) -> Result<Self, ApiError> {
+        let http = tls::builder()?.build()?;
+        let base_url = base_url.into().trim_end_matches('/').to_string();
+        Ok(Self { http, base_url, token: String::new() })
+    }
+
     pub fn new(base_url: impl Into<String>, token: impl Into<String>) -> Result<Self, ApiError> {
         let token = token.into();
         if token.trim().is_empty() {
@@ -326,11 +334,8 @@ impl ApiClient {
     }
 
     async fn dispatch(&self, req: RequestBuilder) -> Result<Response, ApiError> {
-        let resp = req
-            .bearer_auth(&self.token)
-            .header(header::ACCEPT, "application/json")
-            .send()
-            .await?;
+        let req = if self.token.is_empty() { req } else { req.bearer_auth(&self.token) };
+        let resp = req.header(header::ACCEPT, "application/json").send().await?;
         Ok(resp)
     }
 
