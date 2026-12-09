@@ -2615,6 +2615,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "jait-host-client"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "jait-proto",
+ "qrcode",
+]
+
+[[package]]
 name = "jait-proto"
 version = "0.0.0"
 dependencies = [
@@ -3126,6 +3135,7 @@ dependencies = [
  "jait-core",
  "jait-data",
  "jait-host",
+ "jait-host-client",
  "jait-proto",
  "jait-term",
  "libc",

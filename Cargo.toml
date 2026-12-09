@@ -2,9 +2,9 @@
 # crates (Terminal Host protocol/core, jait-host) go under crates/ and are added
 # to `members`. Shared dependency pins live in [workspace.dependencies]. Shared build output stays in the root target/.
 [workspace]
-members = [".", "crates/jait-core", "crates/jait-data", "crates/jait-ffi", "crates/jait-proto", "crates/jait-host", "crates/jait-term"]
+members = [".", "crates/jait-core", "crates/jait-data", "crates/jait-ffi", "crates/jait-proto", "crates/jait-host", "crates/jait-term", "crates/jait-host-client"]
 # Plain `cargo build` / `cargo test` cover the app and the Host (jait-proto comes in as its dependency).
-default-members = [".", "crates/jait-core", "crates/jait-data", "crates/jait-host", "crates/jait-term"]
+default-members = [".", "crates/jait-core", "crates/jait-data", "crates/jait-host", "crates/jait-term", "crates/jait-host-client"]
 resolver = "2"
 
 [workspace.dependencies]
@@ -26,6 +26,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net",
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs.git", rev = "3d8befe806d9c0801919b7c0209d4e13be943fd1" }
 portable-pty = "=0.9.0"
 libc = "0.2"
+# Encoder only (no image/svg features): the Pair a phone QR (jait-host-client).
+qrcode = { version = "0.15", default-features = false }
 
 [package]
 name = "mtasks-rusty"
@@ -57,6 +59,8 @@ jait-core = { path = "crates/jait-core", features = ["rusqlite"] }
 # The db layer, API client, sync engine and migration runner (ADR 0017, step 3).
 jait-data = { path = "crates/jait-data" }
 jait-host = { path = "crates/jait-host" }
+# Pairing and Paired-devices client logic (ADR 0017); re-exported from src/host_client.
+jait-host-client = { path = "crates/jait-host-client" }
 tokio-tungstenite = "0.26"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 dirs = "5"
@@ -74,7 +78,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 pulldown-cmark = { version = "0.13", default-features = false }
 semver = "1"
 # Encoder only (no image/svg features): the Pair a phone sheet draws the modules itself (JRST-854).
-qrcode = { version = "0.15", default-features = false }
+qrcode = { workspace = true }
 sha2 = "0.10"
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-syntaxes", "regex-fancy"] }
 
