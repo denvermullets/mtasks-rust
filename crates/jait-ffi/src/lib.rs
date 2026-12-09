@@ -18,13 +18,16 @@ mod activity;
 mod board;
 mod changes;
 mod dashboard;
+mod dependencies;
 mod drawer;
 mod driver;
 mod links;
 mod moves;
 mod inbox;
 mod issue;
+mod jump;
 mod session;
+mod suggest;
 
 pub use drawer::{DrawerDashboard, DrawerProject, DrawerSection, DrawerSectionKind, DrawerTeam, DrawerTree};
 pub use board::{Board, BoardCard, BoardCardLabel, BoardGroup, GroupIcon};
@@ -34,7 +37,9 @@ pub use issue::{
 };
 pub use activity::{ActivityEntry, ActivityEntryKind, ActivityFilter};
 pub use dashboard::{DashboardFilter, DashboardScreenGroup, DashboardOptions, DashboardRow, DashboardScreen, DashboardSort};
+pub use dependencies::{ChainLevel, ChainRelated, ChainRow, DependencyChain, RelatedKind};
 pub use changes::{ChangeListener, EntityChange, EntityKind};
+pub use jump::{JumpKind, JumpResult};
 pub use links::{LinkKind, LinkOutcome};
 pub use moves::{MoveGrouping, MoveOption, MoveOutcome};
 pub use session::{SessionListener, SessionState, SignInOutcome};
