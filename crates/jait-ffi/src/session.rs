@@ -1,0 +1,522 @@
+//! Session handling (JRAN-124, ADR 0014): who the local data belongs to, the
+//! 401 "signed out" state, the sign-out wipe, and same vs different user on
+//! sign-in. Its own `#[uniffi::export]` block, as the recipe asks.
+//!
+//! The rules, as the screens see them:
+//! - A 401 on any sync cycle stops sync and flips [`SessionState`] to
+//!   `SignedOut`. Data and the queue stay. Local writes keep queuing.
+//! - [`JaitCore::sign_in`] asks the server who the token belongs to. The same
+//!   user as the data's owner keeps everything (the queue replays on the next
+//!   cycle); a different user, or data with no known owner, is wiped first.
+//! - [`JaitCore::sign_out`] stops sync, wipes the database and the Files root,
+//!   and forgets the credentials. The app reports [`JaitCore::unsynced_count`]
+//!   to the user before calling it.
+
+use std::sync::{Arc, Mutex};
+
+use jait_data::api::{users, ApiError};
+use jait_data::db::migrations::Migration;
+
+use crate::{CoreError, EntityChange, EntityKind, JaitCore};
+
+/// Android migration 2000: which user the local data belongs to. One row.
+pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
+    version: 2000,
+    name: "session_owner",
+    up: "CREATE TABLE IF NOT EXISTS session_owner (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            user_id INTEGER NOT NULL
+         );",
+}];
+
+/// Whether the core may sync. Starts `Active`; a 401 or a sign-out flips it,
+/// and a successful [`JaitCore::sign_in`] flips it back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SessionState {
+    Active,
+    /// The server rejected the token (revoked or expired), or the user signed
+    /// out. Sync will not start until `sign_in` succeeds.
+    SignedOut,
+}
+
+/// What `sign_in` did with the data already on the phone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SignInOutcome {
+    /// The local database was empty (or had no known owner and was cleared).
+    NewUser,
+    /// Same user as the data's owner: data and queued edits kept, the queue
+    /// replays on the next cycle.
+    SameUser,
+    /// A different user: everything of the previous user was wiped first.
+    DifferentUser,
+}
+
+/// Told when the session state flips because of the server (a 401).
+///
+/// THREADING: unlike `ChangeListener`, this is called on a `jait-tokio` runtime
+/// thread (a JNA-attached `Thread-N` in Kotlin). Hop off it before touching UI
+/// and return quickly. Never called for changes the app itself made
+/// (`sign_in`, `sign_out`), which return the new state directly.
+#[uniffi::export(with_foreign)]
+pub trait SessionListener: Send + Sync {
+    fn on_session_state(&self, state: SessionState);
+}
+
+#[derive(Clone)]
+pub(crate) struct Session(Arc<Mutex<Inner>>);
+
+struct Inner {
+    state: SessionState,
+    listener: Option<Arc<dyn SessionListener>>,
+}
+
+impl Session {
+    pub(crate) fn new() -> Self {
+        Session(Arc::new(Mutex::new(Inner { state: SessionState::Active, listener: None })))
+    }
+
+    pub(crate) fn state(&self) -> SessionState {
+        self.0.lock().unwrap().state
+    }
+
+    fn set(&self, state: SessionState) -> bool {
+        let mut i = self.0.lock().unwrap();
+        let changed = i.state != state;
+        i.state = state;
+        changed
+    }
+
+    /// The driver saw a 401: flip to `SignedOut` and tell the listener once.
+    pub(crate) fn token_rejected(&self) {
+        let listener = {
+            let mut i = self.0.lock().unwrap();
+            if i.state == SessionState::SignedOut {
+                return;
+            }
+            i.state = SessionState::SignedOut;
+            i.listener.clone()
+        };
+        if let Some(l) = listener {
+            l.on_session_state(SessionState::SignedOut);
+        }
+    }
+}
+
+fn storage_err(e: impl std::fmt::Display) -> CoreError {
+    CoreError::Storage(e.to_string())
+}
+
+#[uniffi::export]
+impl JaitCore {
+    /// Register (or remove, with `None`) the listener for a 401 flipping the
+    /// session to `SignedOut`. Also read [`JaitCore::session_state`] at launch.
+    pub fn set_session_listener(&self, listener: Option<Arc<dyn SessionListener>>) {
+        self.session.0.lock().unwrap().listener = listener;
+    }
+
+    /// `Active`, or `SignedOut` after a 401 or a sign-out.
+    pub fn session_state(&self) -> SessionState {
+        self.session.state()
+    }
+
+    /// How many edits are queued and not yet on the server. Show it in the
+    /// sign-out warning. Blocking SQLite read; call off the main thread.
+    pub fn unsynced_count(&self) -> Result<u32, CoreError> {
+        let conn = self.storage.open().map_err(storage_err)?;
+        let n = jait_data::db::sync_queue::pending_count(&conn).map_err(storage_err)?;
+        Ok(n.max(0) as u32)
+    }
+
+    /// Sign in with a token: check it with the server, decide what to do with
+    /// the data already on the phone, then adopt the credentials and make the
+    /// session `Active`. Does not start sync; call `start_sync` after.
+    ///
+    /// Blocks on one `GET /me`: call it off the main thread, never from a
+    /// callback. Errors: `Unauthorized` (token rejected; nothing changes),
+    /// `Network`, `InvalidBaseUrl`, `MissingToken`, `Storage`.
+    pub fn sign_in(&self, base_url: String, token: String) -> Result<SignInOutcome, CoreError> {
+        let (base_url, token) = crate::normalise_credentials(base_url, token)?;
+        let client = jait_data::api::ApiClient::new(&base_url, &token).map_err(|e| CoreError::Setup(e.to_string()))?;
+        let me = self.runtime.block_on(users::me(&client)).map_err(|e| match e {
+            ApiError::Unauthorized(_) => CoreError::Unauthorized,
+            other => CoreError::Network(other.to_string()),
+        })?;
+        let owner = self.owner().map_err(storage_err)?;
+        let outcome = match owner {
+            Some(id) if id == me.id => SignInOutcome::SameUser,
+            Some(_) => {
+                self.wipe_everything()?;
+                SignInOutcome::DifferentUser
+            }
+            None => {
+                // Data of unknown ownership must not leak into this account.
+                self.wipe_everything()?;
+                SignInOutcome::NewUser
+            }
+        };
+        let conn = self.storage.open().map_err(storage_err)?;
+        conn.execute("INSERT OR REPLACE INTO session_owner (id, user_id) VALUES (1, ?1)", [me.id])
+            .map_err(storage_err)?;
+        *self.settings.lock().unwrap() = crate::CoreSettings { base_url: Some(base_url), token: Some(token) };
+        self.session.set(SessionState::Active);
+        Ok(outcome)
+    }
+
+    /// Sign out locally: stop sync, delete every row (database and queue) and
+    /// the cached files, forget the credentials, and go `SignedOut`. The
+    /// unsynced edits are gone: warn with `unsynced_count` first. Revoking the
+    /// token on the server is the app's separate step (JRAN-126).
+    ///
+    /// Blocks until the sync task has really stopped; call off the main thread.
+    pub fn sign_out(&self) -> Result<(), CoreError> {
+        self.wipe_everything()?;
+        *self.settings.lock().unwrap() = crate::CoreSettings { base_url: None, token: None };
+        self.session.set(SessionState::SignedOut);
+        Ok(())
+    }
+}
+
+impl JaitCore {
+    fn owner(&self) -> rusqlite::Result<Option<i64>> {
+        let conn = self.storage.open()?;
+        match conn.query_row("SELECT user_id FROM session_owner WHERE id = 1", [], |r| r.get(0)) {
+            Ok(id) => Ok(Some(id)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Stop sync (and wait for the task to be gone, so it cannot write into the
+    /// wiped database), empty every table but the migration ledger, empty the
+    /// Files root, and tell the listener every kind changed.
+    fn wipe_everything(&self) -> Result<(), CoreError> {
+        let running = self.sync.lock().unwrap().take();
+        if let Some(r) = running {
+            r.task.abort();
+            let _ = self.runtime.block_on(r.task);
+        }
+        let mut conn = self.storage.open().map_err(storage_err)?;
+        let had_rows: bool = ["teams", "sync_queue"].iter().any(|t| {
+            conn.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {t})"), [], |r| r.get(0)).unwrap_or(false)
+        });
+        // Foreign keys off: the tables are emptied in one transaction, in any order.
+        conn.pragma_update(None, "foreign_keys", "OFF").map_err(storage_err)?;
+        let result = (|| -> rusqlite::Result<()> {
+            let tx = conn.transaction()?;
+            let tables: Vec<String> = {
+                let mut stmt = tx.prepare(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'
+                       AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'",
+                )?;
+                let rows = stmt.query_map([], |r| r.get(0))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            for t in tables {
+                tx.execute(&format!("DELETE FROM \"{t}\""), [])?;
+            }
+            tx.execute("DELETE FROM sqlite_sequence", []).ok();
+            tx.commit()
+        })();
+        let _ = conn.pragma_update(None, "foreign_keys", "ON");
+        result.map_err(storage_err)?;
+        let root = self.storage.files_root();
+        if root.exists() {
+            std::fs::remove_dir_all(root).map_err(storage_err)?;
+        }
+        std::fs::create_dir_all(root).map_err(storage_err)?;
+        if had_rows {
+            self.emitter.emit(EntityKind::ALL.iter().map(|k| EntityChange { kind: *k, ids: vec![] }).collect());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jait_data::db::queries;
+    use jait_data::fake_rails::{FakeRails, Reply};
+    use serde_json::json;
+    use std::path::Path;
+    use std::sync::mpsc::{channel, Sender};
+    use std::time::{Duration, Instant};
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    struct Recorder(Mutex<Sender<SessionState>>);
+    impl SessionListener for Recorder {
+        fn on_session_state(&self, state: SessionState) {
+            let _ = self.0.lock().unwrap().send(state);
+        }
+    }
+
+    fn issue_json(title: &str) -> serde_json::Value {
+        json!({
+            "id": 21, "identifier": "COR-1", "title": title, "priority": "medium",
+            "estimate": null, "due_date": null, "lane": { "id": 11, "name": "Backlog" },
+            "assignee": null, "creator": null, "project": null, "labels": [],
+            "created_at": "2026-01-01T00:00:00.000Z", "updated_at": "2026-01-01T00:00:00.000Z"
+        })
+    }
+
+    fn rails() -> FakeRails {
+        let rails = FakeRails::start();
+        rails.json("GET", "/api/v1/teams", json!([{ "id": 5, "name": "Core", "identifier": "COR", "role": "owner" }]));
+        rails.json("GET", "/api/v1/teams/5/lanes", json!([{ "id": 11, "name": "Backlog", "color": "#6B7280", "position": 0 }]));
+        rails.json("GET", "/api/v1/teams/5/issues", json!([issue_json("From the server")]));
+        rails.on("PATCH", "/api/v1/teams/5/issues/21", |_| Reply::ok(issue_json("Edited offline")));
+        rails
+    }
+
+    fn me_as(rails: &FakeRails, id: i64) {
+        rails.json(
+            "GET",
+            "/api/v1/me",
+            json!({"id": id, "name": "U", "email": "u@example.com", "token": {"name": "t", "scopes": ["read", "write"]}}),
+        );
+    }
+
+    /// The token was revoked: real Rails answers 401 to everything.
+    fn reject_token(rails: &FakeRails) {
+        for (method, path) in [("GET", "/api/v1/me"), ("GET", "/api/v1/teams"), ("PATCH", "/api/v1/teams/5/issues/21")] {
+            rails.on(method, path, |_| Reply { status: 401, body: json!({"error": "unauthorized"}) });
+        }
+    }
+
+    /// A new, valid token for user `id`: the routes answer again.
+    fn accept_token(rails: &FakeRails, id: i64) {
+        me_as(rails, id);
+        rails.json("GET", "/api/v1/teams", json!([{ "id": 5, "name": "Core", "identifier": "COR", "role": "owner" }]));
+        rails.on("PATCH", "/api/v1/teams/5/issues/21", |_| Reply::ok(issue_json("Edited offline")));
+    }
+
+    fn core(tag: &str) -> (Arc<JaitCore>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("jait-ffi-session-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = JaitCore::new(
+            dir.join("jait.db").to_string_lossy().into(),
+            dir.join("files").to_string_lossy().into(),
+        )
+        .unwrap();
+        (core, dir)
+    }
+
+    fn wait_until(what: &str, f: impl Fn() -> bool) {
+        let end = Instant::now() + WAIT;
+        while !f() {
+            assert!(Instant::now() < end, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Signed in as user 7 and synced once, so the phone holds a team and an issue.
+    fn synced(tag: &str, rails: &FakeRails) -> (Arc<JaitCore>, std::path::PathBuf) {
+        let (core, dir) = core(tag);
+        assert_eq!(core.sign_in(rails.base_url().into(), "tok".into()).unwrap(), SignInOutcome::NewUser);
+        core.start_sync().unwrap();
+        wait_until("first pull", || {
+            let conn = core.storage.open().unwrap();
+            queries::all_teams(&conn)
+                .unwrap()
+                .first()
+                .is_some_and(|t| !queries::issues_for_team(&conn, &t.id).unwrap().is_empty())
+        });
+        // Stop, and wait for the task to be gone so it holds no SQLite lock.
+        let running = core.sync.lock().unwrap().take().unwrap();
+        running.task.abort();
+        let _ = core.runtime.block_on(running.task);
+        (core, dir)
+    }
+
+    /// An edit made on the phone, left in the queue.
+    fn queue_an_edit(core: &JaitCore) {
+        let conn = core.storage.open().unwrap();
+        let team = queries::all_teams(&conn).unwrap().remove(0);
+        let mut issue = queries::issues_for_team(&conn, &team.id).unwrap().remove(0);
+        issue.title = "Edited offline".into();
+        queries::update_issue_queued(&conn, &issue).unwrap();
+    }
+
+    fn table_rows(core: &JaitCore) -> i64 {
+        let conn = core.storage.open().unwrap();
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('schema_migrations','session_owner')")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .flatten()
+            .collect();
+        tables
+            .iter()
+            .map(|t| conn.query_row(&format!("SELECT COUNT(*) FROM \"{t}\""), [], |r| r.get::<_, i64>(0)).unwrap())
+            .sum()
+    }
+
+    #[test]
+    fn a_401_stops_sync_and_reports_signed_out_but_keeps_data_and_queue() {
+        let rails = rails();
+        let (core, _dir) = synced("401", &rails);
+        queue_an_edit(&core);
+        let (tx, states) = channel();
+        core.set_session_listener(Some(Arc::new(Recorder(Mutex::new(tx)))));
+        assert_eq!(core.session_state(), SessionState::Active);
+
+        reject_token(&rails);
+        core.start_sync().unwrap();
+
+        assert_eq!(states.recv_timeout(WAIT).unwrap(), SessionState::SignedOut);
+        assert_eq!(core.session_state(), SessionState::SignedOut);
+        wait_until("the driver to stop", || !core.is_syncing());
+        assert_eq!(core.team_list().unwrap().len(), 1, "data kept");
+        assert_eq!(core.unsynced_count().unwrap(), 1, "queue kept");
+        // No more cycles run, and sync will not start until sign-in.
+        let seen = rails.requests().len();
+        assert!(matches!(core.start_sync(), Err(CoreError::SignedOut)));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(rails.requests().len(), seen);
+    }
+
+    #[test]
+    fn edits_made_while_signed_out_still_queue() {
+        let rails = rails();
+        let (core, _dir) = synced("queue-while-out", &rails);
+        reject_token(&rails);
+        core.start_sync().unwrap();
+        wait_until("signed out", || core.session_state() == SessionState::SignedOut);
+        queue_an_edit(&core);
+        assert_eq!(core.unsynced_count().unwrap(), 1);
+    }
+
+    #[test]
+    fn signing_back_in_as_the_same_user_replays_the_queue() {
+        let rails = rails();
+        let (core, _dir) = synced("same", &rails);
+        queue_an_edit(&core);
+        reject_token(&rails);
+        core.start_sync().unwrap();
+        wait_until("signed out", || core.session_state() == SessionState::SignedOut);
+        let rejected_pushes = rails.requests_to("PATCH", "/api/v1/teams/5/issues/21").len();
+
+        accept_token(&rails, 7);
+        assert_eq!(core.sign_in(rails.base_url().into(), "new-token".into()).unwrap(), SignInOutcome::SameUser);
+        assert_eq!(core.session_state(), SessionState::Active);
+        assert_eq!(core.unsynced_count().unwrap(), 1, "nothing was dropped by signing in");
+        core.start_sync().unwrap();
+
+        wait_until("the queued edit to land", || {
+            rails.requests_to("PATCH", "/api/v1/teams/5/issues/21").len() > rejected_pushes
+        });
+        wait_until("the queue to drain", || core.unsynced_count().unwrap() == 0);
+        assert_eq!(core.team_list().unwrap().len(), 1);
+        core.stop_sync();
+    }
+
+    #[test]
+    fn a_different_user_wipes_everything_before_the_first_pull() {
+        let rails = rails();
+        let (core, _dir) = synced("other", &rails);
+        queue_an_edit(&core);
+        reject_token(&rails);
+        core.start_sync().unwrap();
+        wait_until("signed out", || core.session_state() == SessionState::SignedOut);
+
+        let pushes_before = rails.requests_to("PATCH", "/api/v1/teams/5/issues/21").len();
+        accept_token(&rails, 8);
+        rails.json("GET", "/api/v1/teams", json!([])); // user 8 has no teams
+        let pulls_before = rails.requests_to("GET", "/api/v1/teams").len();
+        assert_eq!(core.sign_in(rails.base_url().into(), "other-token".into()).unwrap(), SignInOutcome::DifferentUser);
+
+        // Wiped at sign-in, before any pull ran.
+        assert_eq!(rails.requests_to("GET", "/api/v1/teams").len(), pulls_before);
+        assert!(core.team_list().unwrap().is_empty());
+        assert_eq!(core.unsynced_count().unwrap(), 0);
+        core.start_sync().unwrap();
+        wait_until("first cycle", || rails.requests_to("GET", "/api/v1/teams").len() > pulls_before);
+        assert_eq!(
+            rails.requests_to("PATCH", "/api/v1/teams/5/issues/21").len(),
+            pushes_before,
+            "user 7's edit was never sent as user 8"
+        );
+        core.stop_sync();
+    }
+
+    #[test]
+    fn sign_out_leaves_an_empty_database_and_no_credentials() {
+        let rails = rails();
+        let (core, dir) = synced("out", &rails);
+        queue_an_edit(&core);
+        std::fs::create_dir_all(dir.join("files/cache")).unwrap();
+        std::fs::write(dir.join("files/cache/x.png"), b"x").unwrap();
+        core.start_sync().unwrap();
+        assert_eq!(core.unsynced_count().unwrap(), 1, "the warning count");
+
+        core.sign_out().unwrap();
+
+        assert!(!core.is_syncing());
+        assert_eq!(table_rows(&core), 0);
+        assert_eq!(core.unsynced_count().unwrap(), 0);
+        assert!(core.team_list().unwrap().is_empty());
+        assert_eq!(core.settings(), crate::CoreSettings { base_url: None, token: None });
+        assert!(!Path::new(&dir.join("files/cache/x.png")).exists());
+        assert_eq!(core.session_state(), SessionState::SignedOut);
+        assert!(core.start_sync().is_err());
+    }
+
+    #[test]
+    fn after_sign_out_the_next_sign_in_starts_clean_even_as_the_same_user() {
+        let rails = rails();
+        let (core, _dir) = synced("out-in", &rails);
+        queue_an_edit(&core);
+        core.sign_out().unwrap();
+        assert_eq!(core.sign_in(rails.base_url().into(), "tok".into()).unwrap(), SignInOutcome::NewUser);
+        assert_eq!(core.unsynced_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn a_wipe_tells_the_listener_every_kind_changed() {
+        let rails = rails();
+        let (core, _dir) = synced("event", &rails);
+        let (tx, rx) = channel();
+        struct L(Mutex<Sender<Vec<EntityChange>>>);
+        impl crate::ChangeListener for L {
+            fn on_changes(&self, c: Vec<EntityChange>) {
+                let _ = self.0.lock().unwrap().send(c);
+            }
+        }
+        core.set_change_listener(Some(Arc::new(L(Mutex::new(tx)))));
+        core.sign_out().unwrap();
+        let changes = rx.recv_timeout(WAIT).unwrap();
+        assert!(changes.iter().any(|c| c.kind == EntityKind::Team));
+        assert_eq!(changes.len(), EntityKind::ALL.len());
+    }
+
+    #[test]
+    fn a_rejected_token_at_sign_in_changes_nothing() {
+        let rails = rails();
+        let (core, _dir) = synced("bad-token", &rails);
+        queue_an_edit(&core);
+        reject_token(&rails);
+        let err = core.sign_in(rails.base_url().into(), "revoked".into()).unwrap_err();
+        assert!(matches!(err, CoreError::Unauthorized));
+        assert_eq!(core.unsynced_count().unwrap(), 1);
+        assert_eq!(core.team_list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn data_with_no_known_owner_is_not_handed_to_whoever_signs_in() {
+        let rails = rails();
+        let (core, _dir) = synced("no-owner", &rails);
+        core.storage.open().unwrap().execute("DELETE FROM session_owner", []).unwrap();
+        assert_eq!(core.sign_in(rails.base_url().into(), "tok".into()).unwrap(), SignInOutcome::NewUser);
+        assert!(core.team_list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_android_list_does_not_reuse_a_shared_number_and_stays_in_its_range() {
+        for m in MIGRATIONS {
+            assert!(m.version >= 2000);
+            assert!(jait_data::db::migrations::SHARED.iter().all(|s| s.version != m.version));
+        }
+    }
+}

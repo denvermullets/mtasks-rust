@@ -2,6 +2,10 @@
 
 Core releases are git tags named `core-vX.Y.Z` (ADR 0017); the crate version matches the tag. The desktop app's user-facing notes stay in the repo-root CHANGELOG.md.
 
+## Unreleased
+
+- Session handling (JRAN-124): `signIn(baseUrl, token)` (same user keeps data and replays the queue, a different user or unknown owner is wiped first), `signOut()` (wipes database, queue and files; revocation on the server is the app's job), `unsyncedCount()`, `sessionState()` (`Active` / `SignedOut`) and `setSessionListener`. A 401 on a sync cycle stops sync and keeps data and queue; `startSync` then fails with `CoreException.SignedOut` until `signIn`. New errors `Unauthorized`, `Network`, `SignedOut`. Android migration 2000 (`session_owner`).
+
 ## core-v0.1.0
 
 First tag: open the core, sign in, sync, and list teams. Kotlin package `uniffi.jait_ffi`, library `libjait_ffi.so`, UniFFI 0.33.0 (pinned).
