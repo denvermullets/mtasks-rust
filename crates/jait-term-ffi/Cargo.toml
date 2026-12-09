@@ -19,6 +19,23 @@ uniffi = { version = "=0.33.0" }
 thiserror = "1"
 serde = { workspace = true }
 serde_json = "1"
+tokio = { version = "1", features = ["rt", "time", "net", "sync", "macros"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+
+# TLS for the dial to a Host (wss through Tailscale Serve), chosen by target the
+# same way jait-data does: system TLS on the desktop (tests), rustls with the
+# platform verifier on Android.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "native-tls"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+rustls-platform-verifier = "0.6.2"
+
+[dev-dependencies]
+jait-host = { path = "../jait-host" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
 
 [features]
 # Builds the `uniffi-bindgen` binary (run it with `--features bindgen`).

@@ -10,6 +10,7 @@
 
 mod changes;
 mod error;
+mod handshake;
 mod hosts;
 mod pairing;
 mod secrets;
@@ -18,7 +19,7 @@ pub mod terminal_thread;
 pub use changes::{TermChange, TermListener};
 pub use error::TermError;
 pub use hosts::PairedHost;
-pub use pairing::{parse_pair_code, PairTarget};
+pub use pairing::{parse_pair_code, PairListener, PairProgress, PairTarget, RefuseKind};
 pub use secrets::{SecretStore, SecretStoreError};
 
 use std::path::PathBuf;
@@ -30,14 +31,13 @@ uniffi::setup_scaffolding!();
 #[derive(uniffi::Object)]
 pub struct TermCore {
     dir: PathBuf,
-    // Read by C3 (pairing stores each device secret here). Held now so the
-    // constructor shape is final.
-    #[allow(dead_code)]
     secrets: Arc<dyn SecretStore>,
     listener: changes::ListenerSlot,
-    #[allow(dead_code)]
     emitter: changes::Emitter,
     hosts: Mutex<hosts::HostBook>,
+    /// The running `pair` call's cancel switch.
+    pairing: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    pair_settings: Mutex<pairing::PairSettings>,
 }
 
 #[uniffi::export]
@@ -52,7 +52,10 @@ impl TermCore {
         let book = hosts::HostBook::open(&dir)?;
         let listener: changes::ListenerSlot = Arc::new(Mutex::new(None));
         let emitter = changes::start_dispatcher(listener.clone()).map_err(|e| TermError::Setup(e.to_string()))?;
-        Ok(Arc::new(Self { dir, secrets, listener, emitter, hosts: Mutex::new(book) }))
+        Ok(Arc::new(Self { dir, secrets, listener, emitter, hosts: Mutex::new(book),
+            pairing: Mutex::new(None),
+            pair_settings: Mutex::new(Default::default()),
+        }))
     }
 
     /// Register (or, with `None`, remove) the one change listener. See

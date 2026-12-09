@@ -46,9 +46,21 @@ impl HostBook {
         self.hosts.clone()
     }
 
+    /// Add `host`, replacing any entry for the same Host (same `host_id` or the
+    /// same tailnet name), and save. On a save failure the list is unchanged.
+    pub(crate) fn replace(&mut self, host: PairedHost) -> Result<(), TermError> {
+        let before = self.hosts.clone();
+        self.hosts.retain(|h| h.host_id != host.host_id && h.tailnet_name != host.tailnet_name);
+        self.hosts.push(host);
+        if let Err(e) = self.save() {
+            self.hosts = before;
+            return Err(e);
+        }
+        Ok(())
+    }
+
     /// Write the list (temp file then rename, so a crash never leaves half a file).
-    #[allow(dead_code)] // first writer is C3 (pairing)
-    pub(crate) fn save(&self) -> Result<(), TermError> {
+    fn save(&self) -> Result<(), TermError> {
         let tmp = self.path.with_extension("json.tmp");
         let bytes = serde_json::to_vec_pretty(&self.hosts).map_err(|e| TermError::Storage(e.to_string()))?;
         std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, &self.path)).map_err(|e| TermError::Storage(e.to_string()))

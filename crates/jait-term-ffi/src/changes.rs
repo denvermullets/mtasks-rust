@@ -29,12 +29,10 @@ pub trait TermListener: Send + Sync {
 pub(crate) type ListenerSlot = Arc<Mutex<Option<Arc<dyn TermListener>>>>;
 
 #[derive(Clone)]
-#[allow(dead_code)] // first emitter is C3 (pairing)
 pub(crate) struct Emitter {
     tx: Sender<Vec<TermChange>>,
 }
 
-#[allow(dead_code)]
 impl Emitter {
     pub(crate) fn emit(&self, changes: Vec<TermChange>) {
         if !changes.is_empty() {
