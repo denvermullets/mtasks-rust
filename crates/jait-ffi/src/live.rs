@@ -132,6 +132,14 @@ impl JaitCore {
         state.lock().unwrap().set_name(host_id, terminal_id, name);
     }
 
+    /// Tell the core which Terminal is on screen (`None` when none is). A Needs
+    /// you for it raises nothing, live or in the reconnect catch-up; clearing
+    /// focus doesn't raise an alert the user already saw.
+    pub fn set_focused_terminal(&self, host_id: Option<String>, terminal_id: Option<String>) {
+        let state = self.live.0.lock().unwrap().needs_you.clone();
+        state.lock().unwrap().set_focused(host_id.zip(terminal_id));
+    }
+
     /// Where the Live connection is now (`Stopped` before the first start).
     pub fn live_state(&self) -> LiveState {
         self.live.0.lock().unwrap().state

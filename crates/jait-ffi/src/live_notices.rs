@@ -123,7 +123,7 @@ impl InboxFeed {
                 let (decision, quiet_failure) = match work {
                     Work::NeedsYou(event) => {
                         let d = needs_you.lock().unwrap().apply_event(event);
-                        if current() {
+                        if current() && !d.is_empty() {
                             if let Some(l) = listener() {
                                 l.on_needs_you_decision(d);
                             }
@@ -439,6 +439,20 @@ mod tests {
         cable.broadcast(json!({"type": "needs_you", "host_id": 13, "terminal_id": "z"})); // sentinel
         assert_eq!(tags(&d.wait_needs_you().raise), ["needs-you-13-z"]);
         assert!(d.take().is_empty());
+    }
+
+    #[test]
+    fn the_terminal_on_screen_raises_no_notice() {
+        let (_rails, cable, core, d) = live("ny-focus");
+        core.set_focused_terminal(Some("12".into()), Some("t1".into()));
+        cable.broadcast(json!({"type": "needs_you", "host_id": 12, "terminal_id": "t1"}));
+        cable.broadcast(json!({"type": "needs_you", "host_id": 12, "terminal_id": "t2"})); // sentinel
+        assert_eq!(tags(&d.wait_needs_you().raise), ["needs-you-12-t2"]);
+        core.set_focused_terminal(None, None);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(d.take().is_empty());
+        cable.broadcast(json!({"type": "needs_you", "host_id": 12, "terminal_id": "t1"}));
+        assert_eq!(tags(&d.wait_needs_you().raise), ["needs-you-12-t1"]);
     }
 
     #[test]

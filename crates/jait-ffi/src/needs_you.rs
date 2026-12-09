@@ -55,6 +55,14 @@ type Key = (String, String);
 pub(crate) struct NeedsYouState {
     raised: BTreeSet<Key>,
     names: HashMap<Key, String>,
+    /// The Terminal on screen on the phone: its raises are suppressed.
+    focused: Option<Key>,
+}
+
+impl NeedsYouDecision {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.raise.is_empty() && self.clear.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,6 +103,17 @@ impl NeedsYouState {
         };
     }
 
+    /// Set (or clear, with `None`) the Terminal on screen. Raises for it are
+    /// suppressed but still counted as raised, so clearing focus never
+    /// retro-raises an alert the user already saw.
+    pub(crate) fn set_focused(&mut self, focused: Option<(String, String)>) {
+        self.focused = focused;
+    }
+
+    fn is_focused(&self, key: &Key) -> bool {
+        self.focused.as_ref() == Some(key)
+    }
+
     fn notice(&self, key: &Key) -> NeedsYouNotice {
         let headline = match self.names.get(key) {
             Some(name) => format!("{name} needs you"),
@@ -124,9 +143,9 @@ impl NeedsYouState {
     pub(crate) fn apply_event(&mut self, event: Event) -> NeedsYouDecision {
         match event {
             Event::Raise(key) => {
-                let n = self.notice(&key);
+                let raise = if self.is_focused(&key) { vec![] } else { vec![self.notice(&key)] };
                 self.raised.insert(key);
-                NeedsYouDecision { raise: vec![n], clear: vec![] }
+                NeedsYouDecision { raise, clear: vec![] }
             }
             Event::Clear(key) => {
                 self.raised.remove(&key);
@@ -148,7 +167,8 @@ impl NeedsYouState {
                     .map(|t| (h.host_id.clone(), t.id.clone()))
             })
             .collect();
-        let raise: Vec<_> = now.difference(&self.raised).map(|k| self.notice(k)).collect();
+        let raise: Vec<_> =
+            now.difference(&self.raised).filter(|k| !self.is_focused(k)).map(|k| self.notice(k)).collect();
         let clear: Vec<_> = self.raised.difference(&now).map(Self::reference).collect();
         self.raised = now;
         (!raise.is_empty() || !clear.is_empty()).then_some(NeedsYouDecision { raise, clear })
@@ -210,5 +230,49 @@ mod tests {
         let d = s.catch_up(&hosts).unwrap();
         assert_eq!(d.raise.iter().map(|n| n.tag.as_str()).collect::<Vec<_>>(), ["needs-you-2-d"]);
         assert_eq!(d.clear.iter().map(|n| n.tag.as_str()).collect::<Vec<_>>(), ["needs-you-1-a"]);
+    }
+
+    #[test]
+    fn the_focused_terminal_raises_nothing_live_or_on_catch_up() {
+        let mut s = NeedsYouState::default();
+        let ny = RailsTerminalState::NeedsYou;
+        s.set_focused(Some(("1".into(), "a".into())));
+        // Live: suppressed; other Terminals and other Hosts' same id still raise.
+        assert!(s.apply_event(Event::Raise(k("1", "a"))).is_empty());
+        assert_eq!(s.apply_event(Event::Raise(k("1", "b"))).raise.len(), 1);
+        assert_eq!(s.apply_event(Event::Raise(k("2", "a"))).raise.len(), 1);
+        // Catch-up skips it too.
+        let mut s2 = NeedsYouState::default();
+        s2.set_focused(Some(("1".into(), "a".into())));
+        let d = s2.catch_up(&[host("1", &[("a", ny), ("b", ny)])]).unwrap();
+        assert_eq!(d.raise.iter().map(|n| n.tag.as_str()).collect::<Vec<_>>(), ["needs-you-1-b"]);
+        // A clear still goes out for the focused Terminal.
+        assert_eq!(s.apply_event(Event::Clear(k("1", "a"))).clear.len(), 1);
+    }
+
+    #[test]
+    fn clearing_focus_does_not_retro_raise_but_a_new_event_does() {
+        let mut s = NeedsYouState::default();
+        let ny = RailsTerminalState::NeedsYou;
+        s.set_focused(Some(("1".into(), "a".into())));
+        assert!(s.apply_event(Event::Raise(k("1", "a"))).is_empty());
+        s.set_focused(None);
+        assert_eq!(s.catch_up(&[host("1", &[("a", ny)])]), None);
+        assert_eq!(s.apply_event(Event::Raise(k("1", "a"))).raise.len(), 1);
+        // Catch-up while focused also counts as seen.
+        let mut s = NeedsYouState::default();
+        s.set_focused(Some(("1".into(), "a".into())));
+        assert_eq!(s.catch_up(&[host("1", &[("a", ny)])]), None);
+        s.set_focused(None);
+        assert_eq!(s.catch_up(&[host("1", &[("a", ny)])]), None);
+    }
+
+    #[test]
+    fn moving_focus_suppresses_only_the_new_terminal() {
+        let mut s = NeedsYouState::default();
+        s.set_focused(Some(("1".into(), "a".into())));
+        s.set_focused(Some(("1".into(), "b".into())));
+        assert_eq!(s.apply_event(Event::Raise(k("1", "a"))).raise.len(), 1);
+        assert!(s.apply_event(Event::Raise(k("1", "b"))).is_empty());
     }
 }
