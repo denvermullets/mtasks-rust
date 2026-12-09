@@ -17,6 +17,7 @@ mod android;
 mod activity;
 mod board;
 mod changes;
+mod dashboard;
 mod dependencies;
 mod drawer;
 mod driver;
@@ -27,6 +28,7 @@ mod project_edit;
 mod inbox;
 mod issue;
 mod jump;
+mod issue_edit;
 mod session;
 mod suggest;
 
@@ -37,9 +39,13 @@ pub use issue::{
     IssueProject, IssueRelations, IssueScreen,
 };
 pub use activity::{ActivityEntry, ActivityEntryKind, ActivityFilter};
+pub use dashboard::{DashboardFilter, DashboardScreenGroup, DashboardOptions, DashboardRow, DashboardScreen, DashboardSort};
 pub use dependencies::{ChainLevel, ChainRelated, ChainRow, DependencyChain, RelatedKind};
 pub use changes::{ChangeListener, EntityChange, EntityKind};
 pub use jump::{JumpKind, JumpResult};
+pub use issue_edit::{
+    EstimateOption, IssueOptions, LabelOption, LaneOption, MemberOption, PriorityOption, ProjectOption,
+};
 pub use links::{LinkKind, LinkOutcome};
 pub use moves::{MoveGrouping, MoveOption, MoveOutcome};
 pub use project_edit::{ProjectOption, ProjectPriorityChoice, ProjectStatusChoice};
@@ -264,6 +270,23 @@ impl JaitCore {
         Ok(out)
     }
 
+    /// Like [`local_write`](Self::local_write) for commands that may refuse or
+    /// find nothing to change: `f` returns the changes to announce, or `None`
+    /// when it wrote nothing (no event, no push nudge).
+    pub(crate) fn local_command(
+        &self,
+        f: impl FnOnce(&rusqlite::Connection) -> Result<Option<Vec<EntityChange>>, CoreError>,
+    ) -> Result<(), CoreError> {
+        let conn = self.storage.open().map_err(|e| CoreError::Storage(e.to_string()))?;
+        if let Some(changes) = f(&conn)? {
+            self.emitter.emit(changes);
+            if let Some(r) = self.sync.lock().unwrap().as_ref() {
+                let _ = r.commands.send(driver::Command::LocalWrite);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn storage(&self) -> &Storage {
         &self.storage
     }
@@ -307,13 +330,13 @@ mod tests {
         }
     }
 
-    fn listen(core: &JaitCore) -> Receiver<(Option<String>, Vec<EntityChange>)> {
+    pub(crate) fn listen(core: &JaitCore) -> Receiver<(Option<String>, Vec<EntityChange>)> {
         let (tx, rx) = channel();
         core.set_change_listener(Some(Arc::new(Recorder(Mutex::new(tx)))));
         rx
     }
 
-    fn rails_with_team() -> FakeRails {
+    pub(crate) fn rails_with_team() -> FakeRails {
         let rails = FakeRails::start();
         rails.json(
             "GET",
@@ -323,13 +346,13 @@ mod tests {
         rails
     }
 
-    fn core_for(rails: &FakeRails, tag: &str) -> Arc<JaitCore> {
+    pub(crate) fn core_for(rails: &FakeRails, tag: &str) -> Arc<JaitCore> {
         let core = open(&tempdir(tag));
         core.set_credentials(rails.base_url().to_string(), "tok".into()).unwrap();
         core
     }
 
-    const WAIT: Duration = Duration::from_secs(10);
+    pub(crate) const WAIT: Duration = Duration::from_secs(10);
 
     fn team_change() -> Vec<EntityChange> {
         vec![EntityChange { kind: EntityKind::Team, ids: vec!["t-local".into()] }]
@@ -605,7 +628,7 @@ mod tests {
 
     // ---- JRAN-53: issue query ----
 
-    fn issue_json(description: Option<&str>) -> serde_json::Value {
+    pub(crate) fn issue_json(description: Option<&str>) -> serde_json::Value {
         serde_json::json!({
             "id": 21, "identifier": "COR-7", "title": "Fix the thing", "priority": "high",
             "estimate": 3, "due_date": "2026-01-05", "description": description,
@@ -618,7 +641,7 @@ mod tests {
     }
 
     /// A fake Rails with one team holding one fully-populated issue.
-    fn rails_with_issue() -> FakeRails {
+    pub(crate) fn rails_with_issue() -> FakeRails {
         let rails = rails_with_team();
         rails.json("GET", "/api/v1/teams/5/lanes", serde_json::json!([
             { "id": 11, "name": "In Progress", "color": "#3B82F6", "position": 1 }
@@ -645,7 +668,7 @@ mod tests {
     }
 
     /// One full pull on the core's runtime; returns the local id of the issue.
-    fn synced_issue(core: &JaitCore) -> String {
+    pub(crate) fn synced_issue(core: &JaitCore) -> String {
         let client = core.client().unwrap().unwrap();
         let report = core.runtime().block_on(jait_data::sync::engine::SyncEngine::full_cycle(&client, core.storage()));
         assert_eq!(report.pull.last_error, None, "{report:?}");

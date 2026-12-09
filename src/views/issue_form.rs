@@ -177,7 +177,7 @@ impl IssueFormState {
 }
 
 /// The web form's estimate choices, in points.
-const ESTIMATES: [f64; 6] = [1.0, 2.0, 3.0, 5.0, 8.0, 13.0];
+use jait_data::db::issue_edit::ESTIMATES;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EstimateOption(pub Option<f64>);

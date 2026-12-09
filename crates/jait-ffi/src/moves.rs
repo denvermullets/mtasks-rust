@@ -6,6 +6,7 @@
 
 use jait_core::lane_icon::icon_for;
 use jait_core::models::Issue;
+use jait_data::db::issue_edit as edit;
 use jait_data::db::queries;
 
 use crate::board::GroupIcon;
@@ -123,7 +124,7 @@ impl JaitCore {
         target_key: String,
     ) -> Result<MoveOutcome, CoreError> {
         let conn = self.storage().open().map_err(storage)?;
-        let Some(mut issue) = queries::get_issue(&conn, &issue_id).map_err(storage)? else {
+        let Some(issue) = queries::get_issue(&conn, &issue_id).map_err(storage)? else {
             return Ok(MoveOutcome::Refused { reason: "That issue no longer exists".into() });
         };
         let options = options_for(&conn, &issue, grouping).map_err(storage)?;
@@ -133,17 +134,14 @@ impl JaitCore {
         if target.current {
             return Ok(MoveOutcome::Done);
         }
+        // One write path: the same field setters the Issue screen uses.
         let some = |k: &str| (!k.is_empty()).then(|| k.to_string());
-        match grouping {
-            MoveGrouping::Lane => issue.lane_id = target_key.clone(),
-            MoveGrouping::Priority => issue.priority = target_key.parse().unwrap_or(4),
-            MoveGrouping::Assignee => issue.assignee_id = some(&target_key),
-            MoveGrouping::Project => issue.project_id = some(&target_key),
-        }
-        issue.updated_at = jait_data::db::now_iso();
         drop(conn);
-        self.local_write(vec![EntityChange { kind: EntityKind::Issue, ids: vec![issue_id] }], |c| {
-            queries::update_issue_queued(c, &issue).map(|_| ())
+        self.edit_issue(&issue_id, |c| match grouping {
+            MoveGrouping::Lane => edit::set_lane(c, &issue_id, &target_key),
+            MoveGrouping::Priority => edit::set_priority(c, &issue_id, target_key.parse().unwrap_or(4)),
+            MoveGrouping::Assignee => edit::set_assignee(c, &issue_id, some(&target_key).as_deref()),
+            MoveGrouping::Project => edit::set_project(c, &issue_id, some(&target_key).as_deref()),
         })?;
         Ok(MoveOutcome::Done)
     }
