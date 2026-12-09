@@ -47,7 +47,9 @@ impl EntityKind {
                 "SELECT id, updated_at || '|' || COALESCE(archived_at, '') || '|' || COALESCE(role, '') FROM teams"
             }
             EntityKind::Lane => "SELECT id, updated_at FROM lanes",
-            EntityKind::Issue => "SELECT id, updated_at FROM issues",
+            // A created issue gets its number from Rails within the same second as its
+            // `updated_at`, so the number is part of the version.
+            EntityKind::Issue => "SELECT id, updated_at || '|' || COALESCE(team_number, '') FROM issues",
             EntityKind::Project => "SELECT id, updated_at FROM projects",
             EntityKind::Label => "SELECT id, updated_at FROM labels",
             EntityKind::Member => "SELECT id, updated_at FROM members",

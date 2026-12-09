@@ -22,8 +22,10 @@ mod dashboard_edit;
 mod dependencies;
 mod drawer;
 mod driver;
+mod hierarchy;
 mod links;
 mod lookup;
+mod members;
 mod moves;
 mod project;
 mod notice;
@@ -32,6 +34,7 @@ mod inbox;
 mod issue;
 mod jump;
 mod issue_edit;
+mod issue_commands;
 mod session;
 mod suggest;
 
@@ -53,6 +56,8 @@ pub use jump::{JumpKind, JumpResult};
 pub use issue_edit::{
     EstimateOption, IssueOptions, LabelOption, LaneOption, MemberOption, PriorityOption, ProjectOption,
 };
+pub use issue_commands::{CreateOutcome, DeleteOutcome, NewIssue};
+pub use hierarchy::{HierarchyRow, HierarchyScreen};
 pub use links::{LinkKind, LinkOutcome};
 pub use lookup::{IssueSummary, MemberSummary};
 pub use moves::{MoveGrouping, MoveOption, MoveOutcome};
@@ -359,7 +364,9 @@ mod tests {
         core
     }
 
-    pub(crate) const WAIT: Duration = Duration::from_secs(10);
+    // Failure bound only: every wait returns the moment its event or condition arrives. A full
+    // pull is ~45 serial requests, so on an oversubscribed machine 10s was too tight.
+    pub(crate) const WAIT: Duration = Duration::from_secs(60);
 
     fn team_change() -> Vec<EntityChange> {
         vec![EntityChange { kind: EntityKind::Team, ids: vec!["t-local".into()] }]
