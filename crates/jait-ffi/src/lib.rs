@@ -21,6 +21,7 @@ mod driver;
 mod links;
 mod inbox;
 mod issue;
+mod issue_commands;
 mod session;
 
 pub use drawer::{DrawerDashboard, DrawerProject, DrawerSection, DrawerSectionKind, DrawerTeam, DrawerTree};
@@ -30,6 +31,7 @@ pub use issue::{
     IssueScreen,
 };
 pub use changes::{ChangeListener, EntityChange, EntityKind};
+pub use issue_commands::{CreateOutcome, DeleteOutcome, NewIssue};
 pub use links::{LinkKind, LinkOutcome};
 pub use session::{SessionListener, SessionState, SignInOutcome};
 

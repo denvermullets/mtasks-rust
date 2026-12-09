@@ -1796,6 +1796,16 @@ pub fn set_issue_remote_id(conn: &Connection, issue_id: &str, remote_id: i64) ->
     Ok(())
 }
 
+/// Adopt the number Rails gave a created issue (its key's tail). Bumps
+/// `updated_at` so the change reaches the event stream.
+pub fn set_issue_team_number(conn: &Connection, issue_id: &str, team_number: i32) -> Result<()> {
+    conn.execute(
+        "UPDATE issues SET team_number = ?1, updated_at = ?3 WHERE id = ?2 AND team_number IS NOT ?1",
+        params![team_number, issue_id, crate::db::now_iso()],
+    )?;
+    Ok(())
+}
+
 pub fn set_project_remote_id(conn: &Connection, project_id: &str, remote_id: i64) -> Result<()> {
     conn.execute(
         "UPDATE projects SET remote_id = ?1 WHERE id = ?2",
