@@ -12,8 +12,6 @@
 //! the task (Host-down); Retry bumps `HostState::attempt`, the subscription's
 //! identity, so iced starts a fresh task. No timers, no polling.
 
-pub mod approve;
-pub mod attach;
 pub mod background;
 mod connection;
 pub mod crash_loop;
@@ -23,63 +21,15 @@ pub mod git;
 pub mod import;
 mod link;
 pub mod quit;
-pub mod report;
-pub mod resume;
 pub mod login_item;
 mod spawn;
 pub mod theme;
 pub mod version;
 pub mod update;
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-
-use jait_proto::control::{Call, Event as HostEvent, Request, RequestId, Response};
-use tokio::sync::mpsc;
-
 // Moved to crates/jait-host-client (JRAN-144, JRAN-149); re-exported so paths stay put.
-pub use jait_host_client::{devices, holder, pair, roster, tabs, terminals};
+pub use jait_host_client::connection::{Event, Handle};
+pub use jait_host_client::{approve, attach, devices, holder, pair, report, resume, roster, tabs, terminals};
 pub use connection::stream;
 pub use spawn::{owns_host, stop_owned, wait_until_gone};
 pub use link::{Answer, HostState, Link, Pending};
-
-/// What the connection task tells the app.
-#[derive(Debug, Clone)]
-pub enum Event {
-    /// `hello` was accepted. Keep the handle to send calls.
-    Connected(Handle),
-    /// The answer to a call made through [`Handle::call`].
-    Response(Response),
-    /// A Host-pushed event (roster, notify, ...).
-    Host(HostEvent),
-    /// Terminal stream frames (binary WebSocket messages), batched: everything
-    /// that was already waiting on the socket arrives as one event.
-    Binary(Vec<Vec<u8>>),
-    /// The Host could not be started or reached.
-    Failed(String),
-    /// The Host answered `hello` with a refusal (JRST-843): `host` is its
-    /// protocol version, `reason` its words.
-    Refused { host: jait_proto::hello::ProtocolVersion, reason: String },
-    /// The connection closed after it was up.
-    Disconnected,
-}
-
-/// Sends calls to the Host. Cheap to clone; sending never blocks.
-#[derive(Debug, Clone)]
-pub struct Handle {
-    tx: mpsc::UnboundedSender<Request>,
-    next_id: Arc<AtomicU64>,
-}
-
-impl Handle {
-    fn new(tx: mpsc::UnboundedSender<Request>) -> Handle {
-        Handle { tx, next_id: Arc::new(AtomicU64::new(1)) }
-    }
-
-    /// Queue a call; its `Response` arrives as `Event::Response` with this id.
-    pub fn call(&self, call: Call) -> RequestId {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let _ = self.tx.send(Request::new(id, call));
-        id
-    }
-}

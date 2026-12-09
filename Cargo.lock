@@ -2621,8 +2621,13 @@ name = "jait-host-client"
 version = "0.0.0"
 dependencies = [
  "chrono",
+ "futures-channel",
+ "futures-util",
  "jait-proto",
  "qrcode",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]

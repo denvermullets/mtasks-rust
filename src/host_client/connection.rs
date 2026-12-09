@@ -4,25 +4,22 @@
 use std::path::Path;
 use std::time::Duration;
 
-use futures_util::{FutureExt, SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt};
 use iced::futures::channel::mpsc as iced_mpsc;
 use iced::futures::Stream;
 use jait_host::store::DataDir;
-use jait_proto::control::{ClientKind, Decoded, Request, ServerMessage};
-use jait_proto::hello::{Hello, HelloAnswer};
+use jait_host_client::connection::{upgrade, Ended};
+use jait_proto::control::ClientKind;
+use jait_proto::hello::Hello;
 use tokio::net::UnixStream;
-use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::Message as Ws;
 use tokio_tungstenite::WebSocketStream;
 
-use super::{login_item, spawn, Event, Handle};
+use super::{login_item, spawn, Event};
 
 /// A fresh Host needs a moment to bind its socket; retry for this long, once,
 /// right after spawning it. (Not a poll: it ends as soon as the socket is up.)
 const START_WAIT: Duration = Duration::from_secs(5);
 const START_STEP: Duration = Duration::from_millis(50);
-/// Stop adding to one binary batch past this many bytes (keeps the UI fed during a flood).
-const BATCH_BYTES: usize = 512 * 1024;
 
 /// The subscription stream. Emits events until the connection ends, then parks.
 pub fn stream(answer: login_item::Answer) -> impl Stream<Item = Event> {
@@ -78,13 +75,6 @@ async fn spawn_and_connect(
     connect_fresh(socket, child.as_mut()).await
 }
 
-async fn upgrade(stream: UnixStream) -> Result<WebSocketStream<UnixStream>, String> {
-    tokio_tungstenite::client_async("ws://host/", stream)
-        .await
-        .map(|(ws, _)| ws)
-        .map_err(|e| format!("websocket handshake failed: {e}"))
-}
-
 async fn connect_fresh(
     socket: &Path,
     mut child: Option<&mut tokio::process::Child>,
@@ -106,120 +96,15 @@ async fn connect_fresh(
     }
 }
 
-/// How a served connection ended.
-enum Ended {
-    Closed,
-    /// The Host refused `hello`; the `Refused` event is already sent.
-    Refused,
-}
-
-/// `hello` as the desktop client, then pump until the socket closes. `Err` is
-/// a socket error.
+/// `hello` as the desktop client (with the resume points the app published),
+/// then pump until the socket closes.
 async fn serve(
-    mut ws: WebSocketStream<UnixStream>,
+    ws: WebSocketStream<UnixStream>,
     out: &mut iced_mpsc::Sender<Event>,
 ) -> Result<Ended, String> {
     let mut hello = Hello::new(ClientKind::Desktop);
     hello.resume = super::resume::current();
-    let hello = serde_json::to_string(&hello).map_err(|e| e.to_string())?;
-    ws.send(Ws::text(hello)).await.map_err(|e| format!("hello send failed: {e}"))?;
-    loop {
-        match ws.next().await {
-            Some(Ok(Ws::Text(t))) => match serde_json::from_str::<HelloAnswer>(t.as_str()) {
-                Ok(HelloAnswer::Accepted { .. }) => break,
-                Ok(HelloAnswer::Refused { host_version, reason, .. }) => {
-                    let _ = out.send(Event::Refused { host: host_version, reason }).await;
-                    return Ok(Ended::Refused);
-                }
-                _ => return Err("unrecognised hello answer".into()),
-            },
-            Some(Ok(Ws::Close(_))) | None => return Err("Host closed before hello answer".into()),
-            Some(Ok(_)) => {}
-            Some(Err(e)) => return Err(format!("socket error before hello answer: {e}")),
-        }
-    }
-
-    let (tx, mut rx) = mpsc::unbounded_channel::<Request>();
-    // Held so `rx` stays open even if the app drops every Handle.
-    let handle = Handle::new(tx);
-    if out.send(Event::Connected(handle.clone())).await.is_err() {
-        return Ok(Ended::Closed);
-    }
-    let _keep = handle;
-    loop {
-        tokio::select! {
-            frame = ws.next() => match frame {
-                Some(Ok(Ws::Text(t))) => {
-                    let event = match ServerMessage::decode(t.as_str()) {
-                        Ok(Decoded::Message(ServerMessage::Response(r))) => Event::Response(r),
-                        Ok(Decoded::Message(ServerMessage::Event(e))) => Event::Host(e),
-                        _ => continue,
-                    };
-                    if out.send(event).await.is_err() {
-                        return Ok(Ended::Closed);
-                    }
-                }
-                // Terminal stream frames: take everything already waiting on
-                // the socket as one batch, so a flood is one UI wake, not one
-                // per 64 KB frame.
-                Some(Ok(Ws::Binary(first))) => {
-                    let mut batch = vec![first.to_vec()];
-                    let mut bytes = batch[0].len();
-                    let mut closed = false;
-                    while bytes < BATCH_BYTES {
-                        match ws.next().now_or_never() {
-                            Some(Some(Ok(Ws::Binary(b)))) => {
-                                bytes += b.len();
-                                batch.push(b.to_vec());
-                            }
-                            Some(Some(Ok(Ws::Ping(_) | Ws::Pong(_) | Ws::Frame(_)))) => {}
-                            // A text message in the middle: flush the batch first
-                            // (order matters), forward it, and end the batch.
-                            Some(Some(Ok(Ws::Text(t)))) => {
-                                if out.send(Event::Binary(std::mem::take(&mut batch))).await.is_err() {
-                                    return Ok(Ended::Closed);
-                                }
-                                match ServerMessage::decode(t.as_str()) {
-                                    Ok(Decoded::Message(ServerMessage::Response(r))) => {
-                                        if out.send(Event::Response(r)).await.is_err() {
-                                            return Ok(Ended::Closed);
-                                        }
-                                    }
-                                    Ok(Decoded::Message(ServerMessage::Event(e))) => {
-                                        if out.send(Event::Host(e)).await.is_err() {
-                                            return Ok(Ended::Closed);
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                                break;
-                            }
-                            Some(Some(Ok(Ws::Close(_)))) | Some(None) => {
-                                closed = true;
-                                break;
-                            }
-                            Some(Some(Err(e))) => return Err(format!("socket error: {e}")),
-                            None => break,
-                        }
-                    }
-                    if !batch.is_empty() && out.send(Event::Binary(batch)).await.is_err() {
-                        return Ok(Ended::Closed);
-                    }
-                    if closed {
-                        return Ok(Ended::Closed);
-                    }
-                }
-                Some(Ok(Ws::Ping(_) | Ws::Pong(_) | Ws::Frame(_))) => {}
-                Some(Ok(Ws::Close(_))) | None => return Ok(Ended::Closed),
-                Some(Err(e)) => return Err(format!("socket error: {e}")),
-            },
-            Some(req) = rx.recv() => {
-                ws.send(Ws::text(req.encode()))
-                    .await
-                    .map_err(|e| format!("send failed: {e}"))?;
-            }
-        }
-    }
+    jait_host_client::connection::serve(ws, &hello, out).await
 }
 
 #[cfg(test)]
