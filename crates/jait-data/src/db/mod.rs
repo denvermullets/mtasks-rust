@@ -4,6 +4,7 @@ pub mod board;
 pub mod connection;
 pub mod dashboards;
 pub mod home_page;
+pub mod issue_view;
 pub mod migrations;
 pub mod notifications;
 pub mod queries;
