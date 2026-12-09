@@ -14,6 +14,7 @@ pub mod migrations;
 pub mod notifications;
 pub mod project_view;
 pub mod queries;
+pub mod quick_lookup;
 pub mod recurring_issues;
 pub mod saved_views;
 pub mod sidebar_layout;

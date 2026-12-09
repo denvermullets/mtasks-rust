@@ -22,6 +22,7 @@ mod dependencies;
 mod drawer;
 mod driver;
 mod links;
+mod lookup;
 mod moves;
 mod project;
 mod inbox;
@@ -46,6 +47,7 @@ pub use issue_edit::{
     EstimateOption, IssueOptions, LabelOption, LaneOption, MemberOption, PriorityOption, ProjectOption,
 };
 pub use links::{LinkKind, LinkOutcome};
+pub use lookup::{IssueSummary, MemberSummary};
 pub use moves::{MoveGrouping, MoveOption, MoveOutcome};
 pub use project::{BurndownPoint, ProgressNumbers, ProjectDate, ProjectLead, ProjectScreen};
 pub use session::{SessionListener, SessionState, SignInOutcome};
@@ -887,5 +889,66 @@ mod tests {
 
         assert_eq!(r.blocked_by_open, 0);
         assert!(r.has_any, "the links still exist");
+    }
+
+    // ---- JRAN-65: quick lookups ----
+
+    #[test]
+    fn an_unknown_key_or_handle_is_none_not_an_error() {
+        let core = open(&tempdir("lookup-none"));
+        assert_eq!(core.issue_summary("COR-7".into()).unwrap(), None);
+        assert_eq!(core.issue_summary("junk".into()).unwrap(), None);
+        assert_eq!(core.issue_summary("COR-x".into()).unwrap(), None);
+        assert_eq!(core.member_summary("ann".into()).unwrap(), None);
+        assert_eq!(core.member_summary("".into()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_known_key_returns_the_hover_card_summary() {
+        let rails = rails_with_issue();
+        let core = core_for(&rails, "lookup-issue");
+        let id = synced_issue(&core);
+
+        let s = core.issue_summary("COR-7".into()).unwrap().expect("the issue");
+        assert_eq!(s.id, id);
+        assert_eq!(s.key, "COR-7");
+        assert_eq!(s.title, "Fix the thing");
+        assert_eq!(s.lane_name, "In Progress");
+        assert_eq!(s.lane_color.as_deref(), Some("#3B82F6"));
+        assert_eq!(s.assignee_name.as_deref(), Some("Ann"));
+        assert_eq!(s.priority_label, "High");
+
+        // Case and a leading # do not matter; another number or team is unknown.
+        assert_eq!(core.issue_summary("#cor-7".into()).unwrap(), Some(s));
+        assert_eq!(core.issue_summary("COR-8".into()).unwrap(), None);
+        assert_eq!(core.issue_summary("XYZ-7".into()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_known_handle_returns_the_member_and_an_unknown_one_none() {
+        let rails = rails_with_issue();
+        let core = core_for(&rails, "lookup-member");
+        synced_issue(&core);
+
+        let m = core.member_summary("@ann".into()).unwrap().expect("the member");
+        assert_eq!((m.name.as_str(), m.handle.as_str()), ("Ann", "Ann"));
+        assert_eq!(core.member_summary("ANN".into()).unwrap(), Some(m));
+        assert_eq!(core.member_summary("bob".into()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_local_edit_shows_in_the_summary_at_once() {
+        let rails = rails_with_issue();
+        let core = core_for(&rails, "lookup-edit");
+        let id = synced_issue(&core);
+        core.storage()
+            .open()
+            .and_then(|c| {
+                let mut issue = jait_data::db::queries::get_issue(&c, &id)?.unwrap();
+                issue.title = "Renamed".into();
+                jait_data::db::queries::update_issue_queued(&c, &issue).map(|_| ())
+            })
+            .unwrap();
+        assert_eq!(core.issue_summary("COR-7".into()).unwrap().unwrap().title, "Renamed");
     }
 }
