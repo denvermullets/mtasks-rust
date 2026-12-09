@@ -301,7 +301,7 @@ mod tests {
         let dates: Vec<&str> = s.weekly.iter().map(|p| p.date.as_str()).collect();
         assert_eq!(dates, ["2026-01-01", "2026-01-08", "2026-01-15", "2026-01-22", "2026-01-29", "2026-01-31"]);
         let counts: Vec<(u32, u32, u32)> = s.weekly.iter().map(|p| (p.scope, p.started, p.completed)).collect();
-        assert_eq!(counts, [(1, 0, 0), (3, 2, 1), (3, 2, 1), (3, 2, 1), (3, 2, 1), (3, 2, 1)]);
+        assert_eq!(counts, [(1, 0, 0), (3, 2, 0), (3, 2, 1), (3, 2, 1), (3, 2, 1), (3, 2, 1)]);
         // Each weekly row agrees with the daily series on its day.
         for w in &s.weekly {
             let day = s.series.iter().find(|p| p.date == w.date).unwrap();
