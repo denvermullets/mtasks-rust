@@ -192,7 +192,9 @@ mod tests {
 
     #[test]
     fn the_historical_split_matches_adr_0017() {
+        // Shared migrations added after the split (57..=999) are not historical.
         let mut shared_got = versions(SHARED);
+        shared_got.retain(|v| *v <= HISTORICAL_MAX);
         shared_got.sort();
         assert_eq!(shared_got, shared_historical());
 
@@ -241,9 +243,14 @@ mod tests {
 
         run(&old).unwrap();
 
-        // Nothing re-ran: every row keeps its old stamp. The only addition is the
-        // first desktop-range migration (1000), which is not in the old list.
+        // Nothing re-ran: every row keeps its old stamp. The only additions are the
+        // shared migrations added after the split (57..=999) and the first
+        // desktop-range migration (1000), none of which is in the old list.
         let mut expected: Vec<u32> = (1..=56).collect();
+        let mut added: Vec<u32> = versions(SHARED).into_iter().filter(|v| *v > HISTORICAL_MAX).collect();
+        added.sort();
+        let added_count = added.len() as i64;
+        expected.extend(added);
         expected.push(DESKTOP_MIN);
         assert_eq!(applied_versions(&old), expected);
         let restamped: i64 = old
@@ -253,12 +260,19 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(restamped, 1);
-        // Only the trigger (migration 1000) is new to the schema.
+        assert_eq!(restamped, 1 + added_count);
+        // New to the schema: the trigger (migration 1000), plus objects created by
+        // shared migrations added after the split.
+        let post_split_sql: String = SHARED
+            .iter()
+            .filter(|m| m.version > HISTORICAL_MAX)
+            .map(|m| m.up)
+            .collect();
         let new_objects: Vec<_> = schema(&old)
             .into_iter()
             .filter(|row| !schema_before.contains(row))
             .map(|(kind, name, _)| (kind, name))
+            .filter(|(_, name)| !post_split_sql.contains(name.as_str()))
             .collect();
         assert_eq!(
             new_objects,

@@ -887,7 +887,7 @@ pub const SHARED: &[Migration] = &[
         ",
     },
     Migration {
-        version: 52,
+        version: 57,
         name: "project_activity_entries",
         up: "
             -- Cached server Activity entries for a project (JRAN-100), same
