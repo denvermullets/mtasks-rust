@@ -29,6 +29,7 @@ mod moves;
 mod project;
 mod notice;
 mod projects;
+mod recurring;
 mod inbox;
 mod issue;
 mod jump;
@@ -57,6 +58,7 @@ pub use links::{LinkKind, LinkOutcome};
 pub use lookup::{IssueSummary, MemberSummary};
 pub use moves::{MoveGrouping, MoveOption, MoveOutcome};
 pub use project::{BurndownPoint, ProgressNumbers, ProjectDate, ProjectLead, ProjectScreen};
+pub use recurring::{RecurringFormErrors, RecurringInput, RecurringIssueItem, RecurringLabel, RecurringSaveOutcome};
 pub use session::{SessionListener, SessionState, SignInOutcome};
 
 uniffi::setup_scaffolding!();
@@ -292,6 +294,11 @@ impl JaitCore {
             }
         }
         Ok(())
+    }
+
+    /// Tell the listener about a change whose ids are only known after the write.
+    pub(crate) fn announce(&self, changes: Vec<EntityChange>) {
+        self.emitter.emit(changes);
     }
 
     pub(crate) fn storage(&self) -> &Storage {
