@@ -308,13 +308,22 @@ mod tests {
 
     #[test]
     fn removing_a_project_from_the_roadmap_moves_it_to_the_last_section() {
-        let (core, _e, team) = synced(&rails(), "remove");
+        let rails = rails();
+        let (core, _e, team) = synced(&rails, "remove");
         let late = project_id(&core, "Late");
         core.set_roadmap_commitment(late, None).unwrap();
         let screen = core.team_projects(team).unwrap().unwrap();
         assert_eq!(names(&screen.sections[0]), ["Early", "Undated"]);
         assert_eq!(names(&screen.sections[3]), ["apple", "Late", "Zebra"]);
         assert_eq!(queue_len(&core), 1);
+
+        // The push sends an explicit null (JRAN-98's tri-state ProjectParams), so Rails clears it.
+        core.start_sync().unwrap();
+        wait_for(|| queue_len(&core) == 0);
+        core.stop_sync();
+        let sent = rails.requests_to("PATCH", "/api/v1/teams/5/projects/31");
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].body.clone().unwrap().to_string().contains("\"roadmap_commitment\":null"));
     }
 
     #[test]
