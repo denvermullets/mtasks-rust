@@ -14,6 +14,7 @@ use jait_data::Storage;
 
 #[cfg(target_os = "android")]
 mod android;
+mod attachments;
 mod board;
 mod changes;
 mod drawer;
@@ -30,6 +31,7 @@ pub use issue::{
     IssueAssignee, IssueDue, IssueEstimate, IssueLabel, IssueLane, IssueLatestEvent, IssuePriority, IssueProject,
     IssueScreen,
 };
+pub use attachments::{AttachOutcome, AttachmentItem, AttachmentKind, InlineImageOutcome, UploadStatus};
 pub use changes::{ChangeListener, EntityChange, EntityKind};
 pub use links::{LinkKind, LinkOutcome};
 pub use moves::{MoveGrouping, MoveOption, MoveOutcome};
@@ -251,6 +253,11 @@ impl JaitCore {
             let _ = r.commands.send(driver::Command::LocalWrite);
         }
         Ok(out)
+    }
+
+    /// Tell the listener what a command changed (for ids only known after the write).
+    pub(crate) fn announce(&self, changes: Vec<EntityChange>) {
+        self.emitter.emit(changes);
     }
 
     pub(crate) fn storage(&self) -> &Storage {

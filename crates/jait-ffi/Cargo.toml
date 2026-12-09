@@ -19,6 +19,7 @@ tokio = { workspace = true }
 chrono = { workspace = true }
 thiserror = "1"
 rusqlite = { workspace = true }
+uuid = { workspace = true }
 
 # Android only: the JNI entry point that hands rustls-platform-verifier a Context.
 [target.'cfg(target_os = "android")'.dependencies]
