@@ -55,6 +55,8 @@ pub struct DashboardRow {
     /// The due date has passed: show it red.
     pub due_overdue: bool,
     pub assignee: Option<String>,
+    /// The issue has an unsynced local edit: show the Pending mark.
+    pub pending: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -110,6 +112,7 @@ impl From<data::Screen> for DashboardScreen {
                             due: r.due,
                             due_overdue: r.due_overdue,
                             assignee: r.assignee,
+                            pending: r.pending,
                         })
                         .collect(),
                     no_sources: g.no_sources,
@@ -279,6 +282,21 @@ mod tests {
 
     fn titles(g: &DashboardScreenGroup) -> Vec<&str> {
         g.rows.iter().map(|r| r.title.as_str()).collect()
+    }
+
+    #[test]
+    fn a_row_is_pending_while_its_issue_has_an_unsynced_edit() {
+        let (core, id) = core(&rails(), "pending");
+        let rows = |core: &JaitCore| {
+            core.dashboard(id.clone(), opts(DashboardFilter::AllOpen, false, DashboardSort::DueDate)).unwrap().unwrap().groups.remove(0).rows
+        };
+        let before = rows(&core);
+        assert!(before.iter().all(|r| !r.pending));
+        let a = before.iter().find(|r| r.title == "A").unwrap().id.clone();
+        core.set_issue_title(a.clone(), "A edited".into()).unwrap();
+        let after = rows(&core);
+        assert!(after.iter().find(|r| r.id == a).unwrap().pending, "the edited row is Pending");
+        assert_eq!(after.iter().filter(|r| r.pending).count(), 1, "and only that one");
     }
 
     #[test]

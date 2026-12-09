@@ -3,7 +3,7 @@
 //! team's mirror, then formatted into rows for a screen. Kotlin never groups,
 //! filters or sorts. A group with nothing matching stays, with zero rows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::NaiveDate;
 use jait_core::dashboard_eval::{self, GroupConfig, Header, Input, Mirror};
@@ -29,6 +29,8 @@ pub struct Row {
     pub due: Option<String>,
     pub due_overdue: bool,
     pub assignee: Option<String>,
+    /// The issue has an unsynced local edit (the board cards' Pending mark).
+    pub pending: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -67,6 +69,8 @@ pub struct DashboardData {
     pub members: Vec<Member>,
     pub issues: Vec<Issue>,
     pub issue_labels: HashMap<String, Vec<Label>>,
+    /// Issues with an unpushed edit.
+    pub pending: HashSet<String>,
 }
 
 impl DashboardData {
@@ -89,6 +93,7 @@ impl DashboardData {
             members: Vec::new(),
             issues: Vec::new(),
             issue_labels: HashMap::new(),
+            pending: super::board::pending_issue_ids(conn)?,
             teams: Vec::new(),
         };
         for team in teams.iter().filter(|t| t.archived_at.is_none()) {
@@ -143,6 +148,7 @@ pub fn render(data: &DashboardData, header: Header, me: Option<i64>, today: Naiv
             due_overdue: due.as_ref().is_some_and(|d| d.overdue),
             due: due.map(|d| d.text),
             assignee: i.assignee_id.as_deref().and_then(|a| member.get(a)).map(|s| s.to_string()),
+            pending: data.pending.contains(&i.id),
         }
     };
     Screen {

@@ -107,6 +107,18 @@ pub struct BoardData {
     pub pending: HashSet<String>,
 }
 
+/// Every issue with an unpushed edit: the Pending mark on cards, Dashboard
+/// rows and Inbox entries.
+pub fn pending_issue_ids(conn: &Connection) -> rusqlite::Result<HashSet<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT q.entity_id FROM sync_queue q
+         JOIN issues i ON i.id = q.entity_id
+         WHERE q.entity_type = 'issue' AND q.synced_at IS NULL",
+    )?;
+    let ids = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    ids.collect()
+}
+
 impl BoardData {
     /// One team's board. `None` when the team is unknown.
     pub fn for_team(conn: &Connection, team_id: &str) -> rusqlite::Result<Option<BoardData>> {
@@ -232,14 +244,7 @@ impl BoardData {
                 out.issue_labels.entry(issue_id).or_default().push(label);
             }
         }
-        let mut stmt = conn.prepare(
-            "SELECT DISTINCT q.entity_id FROM sync_queue q
-             JOIN issues i ON i.id = q.entity_id
-             WHERE q.entity_type = 'issue' AND q.synced_at IS NULL",
-        )?;
-        out.pending = stmt
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<HashSet<String>>>()?;
+        out.pending = pending_issue_ids(conn)?;
         Ok(out)
     }
 

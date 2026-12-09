@@ -29,6 +29,8 @@ pub struct InboxEntry {
     pub comment_remote_id: Option<i64>,
     pub created_at: String,
     pub unread: bool,
+    /// The issue has an unsynced local edit (the board cards' Pending mark).
+    pub pending: bool,
 }
 
 /// The Inbox screen: rows newest first, plus the badge number.
@@ -51,6 +53,14 @@ fn entry(conn: &Connection, n: Notification) -> Result<InboxEntry> {
             .optional()?,
         None => None,
     };
+    let pending = match &issue_id {
+        Some(id) => conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_queue WHERE entity_type = 'issue' AND entity_id = ?1 AND synced_at IS NULL)",
+            params![id],
+            |row| row.get(0),
+        )?,
+        None => false,
+    };
     Ok(InboxEntry {
         unread: n.is_unread(),
         id: n.id,
@@ -64,6 +74,7 @@ fn entry(conn: &Connection, n: Notification) -> Result<InboxEntry> {
         team_id,
         comment_remote_id: n.comment_remote_id,
         created_at: n.created_at,
+        pending,
     })
 }
 

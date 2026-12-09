@@ -80,7 +80,7 @@ uniffi::setup_scaffolding!();
 
 /// The Android-only migration list (numbers 2000+, ADR 0017). Empty until the
 /// phone needs a table of its own; a fresh phone runs only the shared list.
-const ANDROID_MIGRATIONS: &[jait_data::db::migrations::Migration] = &[session::MIGRATION_2000, notice::MIGRATION_2001];
+const ANDROID_MIGRATIONS: &[jait_data::db::migrations::Migration] = &[session::MIGRATION_2000, notice::MIGRATION_2001, session::MIGRATION_2002];
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 #[uniffi(flat_error)]

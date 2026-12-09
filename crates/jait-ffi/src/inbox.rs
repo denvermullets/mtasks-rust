@@ -42,6 +42,8 @@ pub struct InboxEntry {
     /// ISO-8601 UTC; format relative time in Kotlin.
     pub created_at: String,
     pub unread: bool,
+    /// The issue has an unsynced local edit: show the Pending mark.
+    pub pending: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -67,6 +69,7 @@ impl From<data::InboxEntry> for InboxEntry {
             comment_remote_id: e.comment_remote_id,
             created_at: e.created_at,
             unread: e.unread,
+            pending: e.pending,
         }
     }
 }
@@ -213,6 +216,58 @@ mod tests {
             note(2, "2026-10-31T10:00:00.000Z", Some(now.as_str()), "Ann commented on COR-2"),
             note(3, "2026-10-31T09:00:00.000Z", None, "Ann created 4 issues"),
         ]
+    }
+
+    #[test]
+    fn an_entry_is_pending_while_its_issue_has_an_unsynced_edit() {
+        let rails = FakeRails::start();
+        rails.json("GET", "/api/v1/teams", json!([{"id": 5, "name": "Core", "identifier": "COR", "role": "owner"}]));
+        rails.json("GET", "/api/v1/teams/5/lanes", json!([{"id": 11, "name": "Backlog", "color": "#6B7280", "position": 0}]));
+        let issue = |n: i64| json!({
+            "id": n, "identifier": format!("COR-{n}"), "title": format!("Issue {n}"), "priority": "medium",
+            "estimate": null, "due_date": null, "lane": {"id": 11, "name": "Backlog"},
+            "assignee": null, "creator": null, "project": null, "labels": [],
+            "created_at": "2026-01-01T00:00:00.000Z", "updated_at": "2026-01-01T00:00:00.000Z"
+        });
+        rails.json("GET", "/api/v1/teams/5/issues", json!([issue(1), issue(2)]));
+        let mut n1 = note(1, "2026-10-31T08:00:00.000Z", None, "Ann mentioned you on COR-1");
+        n1["issue"]["id"] = json!(1);
+        let mut n2 = note(2, "2026-10-31T09:00:00.000Z", None, "Ann commented on COR-2");
+        n2["issue"]["id"] = json!(2);
+        rails.json(
+            "GET",
+            "/api/v1/notifications",
+            json!({"notifications": [n1, n2], "meta": {"unread_count": 2, "server_time": "2026-10-31T12:00:00.000Z"}}),
+        );
+        let dir = tempdir("pending");
+        let core = JaitCore::new(
+            dir.join("jait.db").to_string_lossy().into(),
+            dir.join("files").to_string_lossy().into(),
+        )
+        .unwrap();
+        core.set_credentials(rails.base_url().to_string(), "tok".into()).unwrap();
+        let rx = listen(&core);
+        core.start_sync().unwrap();
+        // A cycle reports its changes once, when it is finished: wait for that event
+        // before stopping, not for the rows.
+        loop {
+            let changes = rx.recv_timeout(Duration::from_secs(60)).expect("the first pull's change event");
+            if changes.iter().any(|c| c.kind == EntityKind::Issue) {
+                break;
+            }
+        }
+        core.stop_sync();
+        let client = core.client().unwrap().unwrap();
+        core.runtime().block_on(jait_data::sync::notif_poll::poll(&client, core.storage()));
+
+        let entries = core.inbox(InboxFilter::All).unwrap().entries;
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|e| e.issue_id.is_some() && !e.pending));
+        let target = entries.iter().find(|e| e.issue_key.as_deref() == Some("COR-1")).unwrap().issue_id.clone().unwrap();
+        core.set_issue_title(target, "Edited offline".into()).unwrap();
+        let after = core.inbox(InboxFilter::All).unwrap().entries;
+        let pending: Vec<_> = after.iter().filter(|e| e.pending).map(|e| e.issue_key.clone().unwrap()).collect();
+        assert_eq!(pending, ["COR-1"]);
     }
 
     #[test]
