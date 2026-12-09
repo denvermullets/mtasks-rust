@@ -3,27 +3,13 @@
 //! series is desktop's (`jait_core::progress_chart`); the numbers are worked
 //! out from the project's local issues so they move with the calendar.
 
-use chrono::{Datelike, NaiveDate};
-use jait_core::models::{Issue, Priority, Project, ProjectStatus};
+use chrono::NaiveDate;
+use jait_core::models::{Issue, Priority, Project};
 use jait_core::progress_chart::{self, ChartData};
 use rusqlite::{Connection, Result};
 
+use super::team_projects::{status_label, target_label};
 use super::{queries, sync_queue};
-
-fn status_label(status: Option<ProjectStatus>) -> String {
-    let Some(status) = status else { return "No status".into() };
-    let mut chars = status.as_str().chars();
-    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
-}
-
-/// "Jul 6", or "Jul 6, 2027" in another year than `today`'s.
-fn target_label(date: &str, today: NaiveDate) -> String {
-    match NaiveDate::parse_from_str(date, "%Y-%m-%d") {
-        Ok(d) if d.year() != today.year() => format!("{} {}, {}", d.format("%b"), d.day(), d.year()),
-        Ok(d) => format!("{} {}", d.format("%b"), d.day()),
-        Err(_) => date.to_string(),
-    }
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DateValue {
