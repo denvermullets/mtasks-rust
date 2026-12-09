@@ -9,6 +9,7 @@ pub mod inbox;
 pub mod issue_view;
 pub mod migrations;
 pub mod notifications;
+pub mod project_dependency_map;
 pub mod queries;
 pub mod recurring_issues;
 pub mod saved_views;

@@ -23,6 +23,7 @@ mod links;
 mod moves;
 mod inbox;
 mod issue;
+mod project_dependencies;
 mod session;
 
 pub use drawer::{DrawerDashboard, DrawerProject, DrawerSection, DrawerSectionKind, DrawerTeam, DrawerTree};
@@ -32,6 +33,7 @@ pub use issue::{
     IssueProject, IssueRelations, IssueScreen,
 };
 pub use activity::{ActivityEntry, ActivityEntryKind, ActivityFilter};
+pub use project_dependencies::{ProjectDependencyMap, RankRow, RankSection};
 pub use changes::{ChangeListener, EntityChange, EntityKind};
 pub use links::{LinkKind, LinkOutcome};
 pub use moves::{MoveGrouping, MoveOption, MoveOutcome};
