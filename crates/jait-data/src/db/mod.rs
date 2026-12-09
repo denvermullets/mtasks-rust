@@ -3,6 +3,7 @@ pub mod activity_view;
 pub mod attachments;
 pub mod board;
 pub mod connection;
+pub mod dependency_chain;
 pub mod dashboards;
 pub mod home_page;
 pub mod inbox;
