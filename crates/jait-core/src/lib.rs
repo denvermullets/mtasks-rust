@@ -5,8 +5,11 @@
 pub mod dashboard;
 pub mod dashboard_eval;
 pub mod dep_graph;
+pub mod display;
 pub mod hierarchy;
 pub mod issue_match;
+pub mod link_check;
+pub mod lane_icon;
 pub mod mentions;
 pub mod models;
 pub mod progress_chart;

@@ -14,12 +14,18 @@ use jait_data::Storage;
 
 #[cfg(target_os = "android")]
 mod android;
+mod board;
 mod changes;
+mod drawer;
 mod driver;
+mod links;
+mod inbox;
 mod issue;
 mod issue_edit;
 mod session;
 
+pub use drawer::{DrawerDashboard, DrawerProject, DrawerSection, DrawerSectionKind, DrawerTeam, DrawerTree};
+pub use board::{Board, BoardCard, BoardCardLabel, BoardGroup, GroupIcon};
 pub use issue::{
     IssueAssignee, IssueDue, IssueEstimate, IssueLabel, IssueLane, IssueLatestEvent, IssuePriority, IssueProject,
     IssueScreen,
@@ -28,6 +34,7 @@ pub use changes::{ChangeListener, EntityChange, EntityKind};
 pub use issue_edit::{
     EstimateOption, IssueOptions, LabelOption, LaneOption, MemberOption, PriorityOption, ProjectOption,
 };
+pub use links::{LinkKind, LinkOutcome};
 pub use session::{SessionListener, SessionState, SignInOutcome};
 
 uniffi::setup_scaffolding!();
@@ -606,7 +613,7 @@ mod tests {
 
     // ---- JRAN-53: issue query ----
 
-    fn issue_json(description: Option<&str>) -> serde_json::Value {
+    pub(crate) fn issue_json(description: Option<&str>) -> serde_json::Value {
         serde_json::json!({
             "id": 21, "identifier": "COR-7", "title": "Fix the thing", "priority": "high",
             "estimate": 3, "due_date": "2026-01-05", "description": description,

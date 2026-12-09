@@ -19,10 +19,13 @@ pub enum EntityKind {
     Member,
     Comment,
     Notification,
+    /// The synced sidebar (groups, their teams, owned/joined order). Ids are group ids, `order:owned`, `order:joined`, or `reported`.
+    Sidebar,
+    Dashboard,
 }
 
 impl EntityKind {
-    pub(crate) const ALL: [EntityKind; 8] = [
+    pub(crate) const ALL: [EntityKind; 10] = [
         EntityKind::Team,
         EntityKind::Lane,
         EntityKind::Issue,
@@ -31,18 +34,40 @@ impl EntityKind {
         EntityKind::Member,
         EntityKind::Comment,
         EntityKind::Notification,
+        EntityKind::Sidebar,
+        EntityKind::Dashboard,
     ];
 
-    fn table(self) -> &'static str {
+    /// `SELECT id, version` for this kind: a row's version changes whenever the
+    /// row (or, for the sidebar, anything it holds) does.
+    fn versions_sql(self) -> &'static str {
         match self {
-            EntityKind::Team => "teams",
-            EntityKind::Lane => "lanes",
-            EntityKind::Issue => "issues",
-            EntityKind::Project => "projects",
-            EntityKind::Label => "labels",
-            EntityKind::Member => "members",
-            EntityKind::Comment => "comments",
-            EntityKind::Notification => "notifications",
+            // Archiving sets `archived_at` without touching `updated_at`.
+            EntityKind::Team => {
+                "SELECT id, updated_at || '|' || COALESCE(archived_at, '') || '|' || COALESCE(role, '') FROM teams"
+            }
+            EntityKind::Lane => "SELECT id, updated_at FROM lanes",
+            EntityKind::Issue => "SELECT id, updated_at FROM issues",
+            EntityKind::Project => "SELECT id, updated_at FROM projects",
+            EntityKind::Label => "SELECT id, updated_at FROM labels",
+            EntityKind::Member => "SELECT id, updated_at FROM members",
+            EntityKind::Comment => "SELECT id, updated_at FROM comments",
+            EntityKind::Notification => "SELECT id, updated_at FROM notifications",
+            EntityKind::Dashboard => "SELECT id, updated_at || '|' || position FROM dashboards",
+            // The sidebar tables carry no updated_at, so the version is the content.
+            EntityKind::Sidebar => {
+                "SELECT g.id, g.name || '|' || g.position || '|' || g.collapsed || '|' ||
+                    COALESCE((SELECT group_concat(team_remote_id) FROM
+                        (SELECT team_remote_id FROM sidebar_group_teams
+                         WHERE group_id = g.id ORDER BY position)), '')
+                 FROM sidebar_groups g
+                 UNION ALL
+                 SELECT 'order:' || scope, group_concat(team_remote_id) FROM
+                    (SELECT scope, team_remote_id FROM sidebar_team_order ORDER BY scope, position)
+                 GROUP BY scope
+                 UNION ALL
+                 SELECT 'reported', 'yes' FROM sidebar_layout_state"
+            }
         }
     }
 }
@@ -106,8 +131,7 @@ impl Snapshot {
     pub(crate) fn take(conn: &Connection) -> Snapshot {
         let mut out = BTreeMap::new();
         for kind in EntityKind::ALL {
-            let sql = format!("SELECT id, updated_at FROM {}", kind.table());
-            let Ok(mut stmt) = conn.prepare(&sql) else { continue };
+            let Ok(mut stmt) = conn.prepare(kind.versions_sql()) else { continue };
             let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)));
             if let Ok(rows) = rows {
                 out.insert(kind, rows.flatten().collect());

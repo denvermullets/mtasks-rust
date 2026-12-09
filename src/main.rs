@@ -31,7 +31,7 @@ mod quit;
 mod saved_view;
 mod scroll;
 mod shortcuts;
-mod sidebar_layout;
+use jait_data::sidebar_layout;
 mod tab_state;
 mod open_tabs_store;
 mod tab_id;

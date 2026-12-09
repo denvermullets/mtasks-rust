@@ -812,6 +812,39 @@ impl std::fmt::Display for SetParentError {
 
 impl std::error::Error for SetParentError {}
 
+/// Whether `issue_id` may take `parent_id` as parent (`None` always may), with
+/// nothing written: the same rules [`set_issue_parent_queued`] enforces, so a
+/// caller can refuse before it emits events. An unchanged parent passes.
+pub fn validate_issue_parent(
+    conn: &Connection,
+    issue_id: &str,
+    parent_id: Option<&str>,
+) -> std::result::Result<(), SetParentError> {
+    let issue = get_issue(conn, issue_id)?.ok_or(SetParentError::UnknownIssue)?;
+    if issue.parent_issue_id.as_deref() == parent_id {
+        return Ok(());
+    }
+    check_issue_parent(conn, &issue, parent_id)
+}
+
+fn check_issue_parent(
+    conn: &Connection,
+    issue: &Issue,
+    parent_id: Option<&str>,
+) -> std::result::Result<(), SetParentError> {
+    let mut issues = issues_for_team(conn, &issue.team_id)?;
+    // A parent in another team isn't in the team's list; add it so the error
+    // is "must be in the same team" rather than "does not exist".
+    if let Some(p) = parent_id {
+        if !issues.iter().any(|i| i.id == p) {
+            issues.extend(get_issue(conn, p)?);
+        }
+    }
+    jait_core::hierarchy::Hierarchy::new(&issues, &[])
+        .validate_parent(issue, parent_id)
+        .map_err(SetParentError::Invalid)
+}
+
 /// Set, change or clear (`None`) an issue's parent, validated against Rails'
 /// rules, with its `issue/update` queue entry and local Parent activity event,
 /// atomically. Returns the queue entry id, or `Ok(None)` when the parent is
@@ -826,17 +859,7 @@ pub fn set_issue_parent_queued(
     if issue.parent_issue_id.as_deref() == parent_id {
         return Ok(None);
     }
-    let mut issues = issues_for_team(conn, &issue.team_id)?;
-    // A parent in another team isn't in the team's list; add it so the error
-    // is "must be in the same team" rather than "does not exist".
-    if let Some(p) = parent_id {
-        if !issues.iter().any(|i| i.id == p) {
-            issues.extend(get_issue(conn, p)?);
-        }
-    }
-    jait_core::hierarchy::Hierarchy::new(&issues, &[])
-        .validate_parent(&issue, parent_id)
-        .map_err(SetParentError::Invalid)?;
+    check_issue_parent(conn, &issue, parent_id)?;
 
     let mut updated = issue;
     updated.parent_issue_id = parent_id.map(str::to_string);
@@ -1589,6 +1612,93 @@ pub fn delete_issue_dependency_queued(conn: &Connection, dep_id: &str) -> Result
     }
     tx.commit()?;
     Ok(queued)
+}
+
+/// Refuse a new link before anything is written: no self link, no second link
+/// for the pair, no blocking loop (`jait_core::link_check`, shared with the
+/// desktop). `source` is stored as `blocking_issue_id`.
+pub fn validate_new_link(
+    conn: &Connection,
+    source: &str,
+    target: &str,
+    kind: &str,
+) -> std::result::Result<(), AddLinkError> {
+    for id in [source, target] {
+        if get_issue(conn, id)?.is_none() {
+            return Err(AddLinkError::UnknownIssue);
+        }
+    }
+    let deps = all_issue_dependencies(conn)?;
+    jait_core::link_check::check_new_link(&deps, source, target, kind)
+        .map_err(AddLinkError::Refused)
+}
+
+/// Why [`add_issue_link_queued`] failed.
+#[derive(Debug)]
+pub enum AddLinkError {
+    Refused(jait_core::link_check::LinkError),
+    UnknownIssue,
+    Db(rusqlite::Error),
+}
+
+impl From<rusqlite::Error> for AddLinkError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Db(e)
+    }
+}
+
+impl std::fmt::Display for AddLinkError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(e) => write!(f, "{e}"),
+            Self::UnknownIssue => write!(f, "Issue not found"),
+            Self::Db(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for AddLinkError {}
+
+/// Validate then create a link edge with its `dependency/create` queue entry.
+/// A refused link writes and queues nothing. Returns the new dependency id.
+pub fn add_issue_link_queued(
+    conn: &Connection,
+    source: &str,
+    target: &str,
+    kind: &str,
+) -> std::result::Result<String, AddLinkError> {
+    validate_new_link(conn, source, target, kind)?;
+    let now = crate::db::now_iso();
+    let dep = IssueDependency {
+        id: uuid::Uuid::new_v4().to_string(),
+        remote_id: None,
+        blocking_issue_id: source.to_string(),
+        blocked_issue_id: target.to_string(),
+        kind: kind.to_string(),
+        direction: crate::api::dependencies::direction_for_edge(kind).as_str().into(),
+        created_at: now.clone(),
+        updated_at: now,
+    };
+    insert_issue_dependency_queued(conn, &dep)?;
+    Ok(dep.id)
+}
+
+/// The edge linking two issues, in either order and of any kind.
+pub fn issue_dependency_between(
+    conn: &Connection,
+    a: &str,
+    b: &str,
+) -> Result<Option<IssueDependency>> {
+    conn.query_row(
+        "SELECT id, remote_id, blocking_issue_id, blocked_issue_id, kind, direction,
+                created_at, updated_at
+         FROM issue_dependencies
+         WHERE (blocking_issue_id = ?1 AND blocked_issue_id = ?2)
+            OR (blocking_issue_id = ?2 AND blocked_issue_id = ?1)",
+        params![a, b],
+        IssueDependency::from_row,
+    )
+    .optional()
 }
 
 /// A resolved dependency edge for the issue-detail sidebar: the dependency row's

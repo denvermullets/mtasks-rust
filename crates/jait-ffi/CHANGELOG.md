@@ -4,6 +4,11 @@ Core releases are git tags named `core-vX.Y.Z` (ADR 0017); the crate version mat
 
 ## Unreleased
 
+- Links and Sub-issues (JRAN-90): `addLink(issueId, kind, otherId)` (`LinkKind` BlockedBy, Blocks, RelatesTo, Duplicates), `removeLink(issueId, otherId)`, `addSubIssue(parentId, childId)`, `moveUnder(issueId, newParentId)`, `detach(issueId)`. Each writes locally and queues for sync. A self link, an already linked pair, a blocking loop or an ancestor loop returns `LinkOutcome.Refused(reason)` with nothing written, queued or announced; the checks are desktop's (`jait_core::link_check`, `Hierarchy::validate_parent`).
+- `drawerTree()`: the drawer's sidebar groups and sections (groups, Teams you own, Teams you've joined, Archived), each team with its projects, plus Dashboards. Saved views are not included. Types `DrawerTree`, `DrawerSection`, `DrawerSectionKind`, `DrawerTeam`, `DrawerProject`, `DrawerDashboard`.
+- `EntityKind` gains `Sidebar` and `Dashboard`. A change to a sidebar group (name, order, teams, collapsed) or to the owned/joined order on a pull fires `Sidebar`. Archiving or un-archiving a team, or a role change, now fires `Team`.
+- JRAN-44: `teamBoard(teamId)` returns the team board as `Board?` (groups in lane order with counts, formatted `BoardCard`s; completed issues hidden by default). Evaluation is now `jait_core::display`, shared with the desktop.
+- JRAN-77: `inbox(filter)` (Inbox screen query: `InboxScreen { entries, unreadCount }`), `markNotificationRead(id)`, `markAllNotificationsRead()`.
 - `issue(issueId)` (JRAN-53): the issue screen query. `IssueScreen` carries key, title, Markdown body, Lane, priority, assignee, labels, estimate, due date, project (each formatted for display), comment count, the latest Activity event and `hasUnsyncedChanges`.
 - Session handling (JRAN-124): `signIn(baseUrl, token)` (same user keeps data and replays the queue, a different user or unknown owner is wiped first), `signOut()` (wipes database, queue and files; revocation on the server is the app's job), `unsyncedCount()`, `sessionState()` (`Active` / `SignedOut`) and `setSessionListener`. A 401 on a sync cycle stops sync and keeps data and queue; `startSync` then fails with `CoreException.SignedOut` until `signIn`. New errors `Unauthorized`, `Network`, `SignedOut`. Android migration 2000 (`session_owner`).
 

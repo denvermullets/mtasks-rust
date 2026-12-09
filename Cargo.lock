@@ -2583,6 +2583,7 @@ name = "jait-ffi"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "jait-core",
  "jait-data",
  "jni 0.21.1",
  "rusqlite",

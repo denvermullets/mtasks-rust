@@ -2983,6 +2983,7 @@ impl App {
                 .groups
                 .into_iter()
                 .map(|g| display::Column {
+                    key: String::new(),
                     title: g.group.name.clone(),
                     lane_icon: None,
                     issues: g.issues,
@@ -4245,39 +4246,14 @@ impl App {
             Some(d) => d.issue_id.clone(),
             None => return,
         };
-        if current_id == target_id {
-            self.push_toast("An issue can't depend on itself", ToastKind::Error, false);
-            return;
-        }
         let conn = self.db();
-        // Rails allows one link per pair, in either order and of any kind.
-        if queries::issue_dependency_pair_exists(&conn, &current_id, target_id).unwrap_or(false) {
-            self.push_toast("Those issues are already linked", ToastKind::Error, false);
-            return;
-        }
         let (blocking_issue_id, blocked_issue_id, kind) =
             direction.stored_edge(&current_id, target_id);
-        let now = crate::db::now_iso();
-        let dep = IssueDependency {
-            id: uuid::Uuid::new_v4().to_string(),
-            remote_id: None,
-            blocking_issue_id,
-            blocked_issue_id,
-            kind: kind.into(),
-            direction: crate::api::dependencies::direction_for_edge(kind)
-                .as_str()
-                .into(),
-            created_at: now.clone(),
-            updated_at: now,
-        };
-        match queries::insert_issue_dependency_queued(&conn, &dep) {
-            Ok(_) => {
-                self.reload_data();
-            }
-            Err(_) => {
-                // Almost always the UNIQUE(blocking, blocked) constraint.
-                self.push_toast("Those issues are already linked", ToastKind::Error, false);
-            }
+        // The shared check (self link, existing pair, blocking loop) lives in
+        // jait_core::link_check; the phone's link commands run the same one.
+        match queries::add_issue_link_queued(&conn, &blocking_issue_id, &blocked_issue_id, kind) {
+            Ok(_) => self.reload_data(),
+            Err(e) => self.push_toast(e.to_string(), ToastKind::Error, false),
         }
     }
 

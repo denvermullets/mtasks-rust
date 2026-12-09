@@ -8,7 +8,7 @@ use chrono::NaiveDate;
 use rusqlite::{Connection, Result};
 
 use super::queries;
-use jait_core::models::{Issue, Priority, Project, Team};
+use jait_core::models::{Issue, Priority};
 
 /// The web form's estimate choices, in points (also desktop's issue form).
 pub const ESTIMATES: [f64; 6] = [1.0, 2.0, 3.0, 5.0, 8.0, 13.0];
@@ -40,17 +40,7 @@ impl std::fmt::Display for EditError {
 
 impl std::error::Error for EditError {}
 
-/// A project's name for an issue of `home_team_id`: plain at home, `KEY · Name`
-/// for another team's (cross-team projects).
-pub fn project_label(project: &Project, home_team_id: &str, teams: &[Team]) -> String {
-    if project.team_id == home_team_id {
-        return project.name.clone();
-    }
-    match teams.iter().find(|t| t.id == project.team_id) {
-        Some(t) => format!("{} · {}", t.identifier, project.name),
-        None => project.name.clone(),
-    }
-}
+pub use jait_core::display::project_label;
 
 /// Apply `mutate` to the issue, persist and queue it. Returns whether anything
 /// changed (an unchanged value writes and queues nothing). `forget_ext` =
