@@ -23,4 +23,13 @@ pub enum TermError {
     /// The scanned text is not a JAIT code at all.
     #[error("not a JAIT code")]
     NotJaitCode,
+    /// The Host has no live connection to this phone right now.
+    #[error("not connected to that Host")]
+    NotConnected,
+    /// A Terminal name cannot be empty.
+    #[error("a name cannot be empty")]
+    EmptyName,
+    /// The Host answered a call with an error (its message).
+    #[error("the Host refused: {0}")]
+    HostRefused(String),
 }
