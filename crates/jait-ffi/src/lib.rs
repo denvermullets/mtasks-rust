@@ -34,6 +34,7 @@ mod members;
 mod moves;
 mod project;
 mod project_edit;
+mod needs_you;
 mod notice;
 mod projects;
 mod recurring;
@@ -80,6 +81,7 @@ pub use project::{BurndownPoint, ProgressNumbers, ProjectDate, ProjectLead, Proj
 pub use recurring::{RecurringFormErrors, RecurringInput, RecurringIssueItem, RecurringLabel, RecurringSaveOutcome};
 pub use live::{LiveListener, LiveState};
 pub use live_notices::NoticeListener;
+pub use needs_you::{NeedsYouDecision, NeedsYouNotice, NeedsYouRef, NEEDS_YOU_HEADLINE};
 pub use notice::NotificationPoll;
 pub use session::{SessionListener, SessionState, SignInOutcome};
 
@@ -150,7 +152,7 @@ pub struct JaitCore {
     sync: Mutex<Option<Running>>,
     session: session::Session,
     live: live::Live,
-    rails_hosts: hosts::HostsCache,
+    rails_hosts: Arc<hosts::HostsCache>,
 }
 
 /// A started sync: the driver task and the way to nudge it.
@@ -192,7 +194,7 @@ impl JaitCore {
             sync: Mutex::new(None),
             session: session::Session::new(),
             live: live::Live::new(),
-            rails_hosts: hosts::HostsCache::default(),
+            rails_hosts: Arc::default(),
         }))
     }
 

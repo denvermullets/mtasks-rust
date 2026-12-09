@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use jait_data::live::{self as socket, LiveHandle, LiveParams};
 
 use crate::live_notices::{InboxFeed, NoticeListener};
+use crate::needs_you::NeedsYouState;
 use crate::session::SessionState;
 use crate::{CoreError, JaitCore};
 
@@ -69,11 +70,13 @@ struct Inner {
     handle: Option<LiveHandle>,
     /// Hears the Inbox raise / replace / clear decisions (JRAN-152).
     notices: Option<Arc<dyn NoticeListener>>,
+    /// What Needs you notices are up, and the Terminal names the phone knows (JRAN-158).
+    needs_you: Arc<Mutex<NeedsYouState>>,
 }
 
 impl Live {
     pub(crate) fn new() -> Self {
-        Live(Arc::new(Mutex::new(Inner { state: LiveState::Stopped, listener: None, generation: 0, handle: None, notices: None })))
+        Live(Arc::new(Mutex::new(Inner { state: LiveState::Stopped, listener: None, generation: 0, handle: None, notices: None, needs_you: Arc::default() })))
     }
 
     /// Move to `state` if `generation` is still current; tell the listener on a change.
@@ -105,6 +108,14 @@ impl JaitCore {
     /// poll run on every (re)connect. See [`NoticeListener`].
     pub fn set_notice_listener(&self, listener: Option<Arc<dyn NoticeListener>>) {
         self.live.0.lock().unwrap().notices = listener;
+    }
+
+    /// Tell the core a Terminal's name, from the Host roster the phone already
+    /// has, so its Needs you notice can say "{name} needs you". `None` forgets it.
+    /// Without a name the notice says "A Terminal needs you".
+    pub fn set_terminal_name(&self, host_id: String, terminal_id: String, name: Option<String>) {
+        let state = self.live.0.lock().unwrap().needs_you.clone();
+        state.lock().unwrap().set_name(host_id, terminal_id, name);
     }
 
     /// Where the Live connection is now (`Stopped` before the first start).
@@ -142,6 +153,7 @@ impl JaitCore {
         live.report(generation, LiveState::Connecting);
         // Inbox: every confirmed subscribe (the on-connect hook) polls, and
         // id-only events raise, replace and clear. Work is serialised on one task.
+        let needs_you = live.0.lock().unwrap().needs_you.clone();
         let feed = {
             let (cur, slot) = (live.clone(), live.clone());
             InboxFeed::start(
@@ -150,6 +162,8 @@ impl JaitCore {
                 self.settings.clone(),
                 self.emitter.clone(),
                 self.session.clone(),
+                self.rails_hosts.clone(),
+                needs_you,
                 Arc::new(move || cur.0.lock().unwrap().generation == generation),
                 Arc::new(move || slot.0.lock().unwrap().notices.clone()),
             )
@@ -164,7 +178,7 @@ impl JaitCore {
                 on_session.token_rejected();
             }
         });
-        // Inbox events are acted on (JRAN-152); Needs you is JRAN-158.
+        // Inbox events (JRAN-152) and Needs you events (JRAN-158).
         let on_message: Arc<dyn Fn(serde_json::Value) + Send + Sync> = Arc::new(move |m| feed.on_message(&m));
         let handle = socket::spawn(self.runtime.handle(), LiveParams { base_url, token }, on_state, on_message);
         let mut i = live.0.lock().unwrap();

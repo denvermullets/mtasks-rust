@@ -11,7 +11,10 @@
 //! Event payloads (ids only; Rails' ticket should match this shape):
 //! `{"type": "notification_created" | "notification_updated" | "notification_read" | "notification_read_all", "id": <Rails Notification id>}`.
 //! The kind is also read from an `event` key, and `.`/`:`/`-` count as `_`.
-//! Events of other kinds (Needs you: JRAN-158) are ignored here.
+//! Needs you events (JRAN-158, see `needs_you`) carry ids only too:
+//! `{"type": "needs_you" | "needs_you_cleared", "host_id": .., "terminal_id": ..}`.
+//! Each raises or clears that Terminal's notice (tag `host_id` + `terminal_id`,
+//! grouped per Host) through `NoticeListener::on_needs_you_decision`.
 //!
 //! * created / updated: poll (this fetches the Notification into local data),
 //!   which raises it, or replaces a rollup's notice under its tag. A failed
@@ -21,7 +24,9 @@
 //!   the notices raised for it, with no network round trip.
 //! * on connect: poll, to raise whatever was missed while down. A failed poll
 //!   here is silent (nothing is known to have happened); only a non-empty
-//!   `Polled` is delivered.
+//!   `Polled` is delivered. Then fetch the Hosts (conditional GET) and reconcile
+//!   Needs you: raise each Terminal that Needs you now and isn't raised, clear
+//!   those raised that no longer do. A failed fetch is silent.
 //!
 //! Work runs one item at a time, in arrival order, on one task.
 
@@ -30,6 +35,8 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
+use crate::hosts::HostsCache;
+use crate::needs_you::{self, NeedsYouDecision, NeedsYouState};
 use crate::notice::{apply_read_elsewhere, poll_decision, NotificationPoll};
 use crate::{changes::Emitter, session::Session, CoreSettings};
 
@@ -43,6 +50,10 @@ use crate::{changes::Emitter, session::Session, CoreSettings};
 #[uniffi::export(with_foreign)]
 pub trait NoticeListener: Send + Sync {
     fn on_notice_decision(&self, decision: NotificationPoll);
+
+    /// Needs you: raise and clear these on the `needs_you` channel (JRAN-158).
+    /// Same threading rules as `on_notice_decision`. Never empty.
+    fn on_needs_you_decision(&self, decision: NeedsYouDecision);
 }
 
 pub(crate) type NoticeSlot = Option<Arc<dyn NoticeListener>>;
@@ -50,6 +61,7 @@ pub(crate) type NoticeSlot = Option<Arc<dyn NoticeListener>>;
 enum Work {
     Connected,
     Event(Kind, Option<i64>),
+    NeedsYou(needs_you::Event),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +109,8 @@ impl InboxFeed {
         settings: Arc<Mutex<CoreSettings>>,
         emitter: Emitter,
         session: Session,
+        hosts: Arc<HostsCache>,
+        needs_you: Arc<Mutex<NeedsYouState>>,
         current: Arc<dyn Fn() -> bool + Send + Sync>,
         listener: Arc<dyn Fn() -> NoticeSlot + Send + Sync>,
     ) -> Self {
@@ -107,21 +121,45 @@ impl InboxFeed {
                     continue;
                 }
                 let (decision, quiet_failure) = match work {
+                    Work::NeedsYou(event) => {
+                        let d = needs_you.lock().unwrap().apply_event(event);
+                        if current() {
+                            if let Some(l) = listener() {
+                                l.on_needs_you_decision(d);
+                            }
+                        }
+                        continue;
+                    }
                     Work::Connected => (poll_decision(&storage, &settings, &emitter, &session).await, true),
                     Work::Event(Kind::Read, Some(id)) => (apply_read_elsewhere(&storage, &emitter, Some(id)), false),
                     Work::Event(Kind::ReadAll, _) => (apply_read_elsewhere(&storage, &emitter, None), false),
                     // created / updated, and a `read` without an id (poll finds it).
                     Work::Event(..) => (poll_decision(&storage, &settings, &emitter, &session).await, false),
                 };
-                let Ok(decision) = decision else { continue };
-                let deliver = match &decision {
-                    NotificationPoll::Polled { raise, clear } => !raise.is_empty() || !clear.is_empty(),
-                    NotificationPoll::Failed { .. } => !quiet_failure,
-                    NotificationPoll::SignedOut => false,
-                };
-                if deliver && current() {
-                    if let Some(l) = listener() {
-                        l.on_notice_decision(decision);
+                if let Ok(decision) = decision {
+                    let deliver = match &decision {
+                        NotificationPoll::Polled { raise, clear } => !raise.is_empty() || !clear.is_empty(),
+                        NotificationPoll::Failed { .. } => !quiet_failure,
+                        NotificationPoll::SignedOut => false,
+                    };
+                    if deliver && current() {
+                        if let Some(l) = listener() {
+                            l.on_notice_decision(decision);
+                        }
+                    }
+                }
+                if quiet_failure {
+                    // On connect: catch Needs you up from Rails' last-known Hosts.
+                    // A failed fetch says nothing; the next connect tries again.
+                    if let Ok(rows) = crate::hosts::refresh(&settings, &hosts).await {
+                        let d = needs_you.lock().unwrap().catch_up(&rows);
+                        if let Some(d) = d {
+                            if current() {
+                                if let Some(l) = listener() {
+                                    l.on_needs_you_decision(d);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -138,6 +176,8 @@ impl InboxFeed {
     pub(crate) fn on_message(&self, message: &Value) {
         if let Some((kind, id)) = parse(message) {
             let _ = self.0.send(Work::Event(kind, id));
+        } else if let Some(event) = needs_you::parse(message) {
+            let _ = self.0.send(Work::NeedsYou(event));
         }
     }
 }
@@ -154,6 +194,7 @@ mod parse_tests {
         assert_eq!(parse(&json!({"type": "notification_read", "id": 4})), Some((Kind::Read, Some(4))));
         assert_eq!(parse(&json!({"type": "notification_read_all"})), Some((Kind::ReadAll, None)));
         assert_eq!(parse(&json!({"type": "needs_you", "id": 4})), None);
+        assert_eq!(parse(&json!({"type": "needs_you_cleared", "host_id": 1, "terminal_id": "t"})), None);
         assert_eq!(parse(&json!({"id": 4})), None);
     }
 }
@@ -161,6 +202,7 @@ mod parse_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::needs_you::NeedsYouNotice;
     use crate::{JaitCore, LiveState};
     use jait_data::fake_cable::{eventually, FakeCable};
     use jait_data::fake_rails::{FakeRails, Reply};
@@ -171,15 +213,24 @@ mod tests {
     const PATH: &str = "/api/v1/notifications";
 
     #[derive(Default)]
-    struct Decisions(Mutex<Vec<NotificationPoll>>);
+    struct Decisions(Mutex<Vec<NotificationPoll>>, Mutex<Vec<NeedsYouDecision>>);
     impl NoticeListener for Decisions {
         fn on_notice_decision(&self, d: NotificationPoll) {
             self.0.lock().unwrap().push(d);
+        }
+        fn on_needs_you_decision(&self, d: NeedsYouDecision) {
+            self.1.lock().unwrap().push(d);
         }
     }
     impl Decisions {
         fn take(&self) -> Vec<NotificationPoll> {
             std::mem::take(&mut *self.0.lock().unwrap())
+        }
+        fn wait_needs_you(&self) -> NeedsYouDecision {
+            assert!(eventually(WAIT, || !self.1.lock().unwrap().is_empty()), "no needs-you decision arrived");
+            let mut all = std::mem::take(&mut *self.1.lock().unwrap());
+            assert_eq!(all.len(), 1, "{all:?}");
+            all.remove(0)
         }
         fn wait_one(&self) -> NotificationPoll {
             assert!(eventually(WAIT, || !self.0.lock().unwrap().is_empty()), "no decision arrived");
@@ -201,6 +252,24 @@ mod tests {
         rails.json("GET", PATH, json!({"notifications": items, "meta": {"unread_count": unread, "server_time": "2026-10-31T12:00:00.000Z"}}));
     }
 
+    const HOSTS: &str = "/api/v1/hosts";
+
+    /// Rails' last-known Hosts: `(host id, [(terminal id, state)])`.
+    fn hosts(rails: &FakeRails, rows: &[(i64, &[(&str, &str)])]) {
+        let hosts: Vec<_> = rows
+            .iter()
+            .map(|(id, terms)| {
+                json!({"id": id, "status": "online",
+                       "terminals": terms.iter().map(|(t, s)| json!({"id": t, "state": s})).collect::<Vec<_>>()})
+            })
+            .collect();
+        rails.json("GET", HOSTS, json!({"hosts": hosts}));
+    }
+
+    fn tags(v: &[NeedsYouNotice]) -> Vec<&str> {
+        v.iter().map(|n| n.tag.as_str()).collect()
+    }
+
     fn tag(d: &NotificationPoll) -> (Vec<(String, bool, String)>, Vec<String>) {
         match d {
             NotificationPoll::Polled { raise, clear } => {
@@ -217,6 +286,7 @@ mod tests {
         let cable = FakeCable::start();
         cable.serve_rest_from(&rails);
         feed(&rails, vec![]);
+        hosts(&rails, &[]);
         let dir = std::env::temp_dir().join(format!("jait-notices-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let core = JaitCore::new(dir.join("db.sqlite").to_string_lossy().into(), dir.join("files").to_string_lossy().into()).unwrap();
@@ -319,5 +389,77 @@ mod tests {
         cable.broadcast(json!({"type": "notification_created", "id": 1}));
         std::thread::sleep(Duration::from_millis(200));
         assert!(d.take().is_empty());
+    }
+
+    #[test]
+    fn needs_you_events_raise_and_clear_by_host_and_terminal() {
+        let (_rails, cable, core, d) = live("ny-events");
+        cable.broadcast(json!({"type": "needs_you", "host_id": 12, "terminal_id": "t1"}));
+        let raised = d.wait_needs_you();
+        assert_eq!(tags(&raised.raise), ["needs-you-12-t1"]);
+        assert_eq!(raised.raise[0].group, "needs-you-host-12");
+        assert_eq!((raised.raise[0].host_id.as_str(), raised.raise[0].terminal_id.as_str()), ("12", "t1"));
+        assert_eq!(raised.raise[0].headline, "A Terminal needs you");
+        assert!(raised.clear.is_empty());
+
+        // A name the phone already knows goes in; nothing else changes.
+        core.set_terminal_name("12".into(), "t2".into(), Some("deploy".into()));
+        cable.broadcast(json!({"type": "needs_you", "host_id": "12", "terminal_id": "t2"}));
+        assert_eq!(d.wait_needs_you().raise[0].headline, "deploy needs you");
+
+        cable.broadcast(json!({"type": "needs_you.cleared", "host_id": 12, "terminal_id": "t1"}));
+        let cleared = d.wait_needs_you();
+        assert!(cleared.raise.is_empty());
+        assert_eq!((cleared.clear[0].tag.as_str(), cleared.clear[0].group.as_str()), ("needs-you-12-t1", "needs-you-host-12"));
+
+        // Malformed (no terminal) and Inbox events leave it alone.
+        cable.broadcast(json!({"type": "needs_you", "host_id": 12}));
+        cable.broadcast(json!({"type": "needs_you", "host_id": 13, "terminal_id": "z"})); // sentinel
+        assert_eq!(tags(&d.wait_needs_you().raise), ["needs-you-13-z"]);
+        assert!(d.take().is_empty());
+    }
+
+    #[test]
+    fn a_reconnect_fetches_hosts_and_catches_needs_you_up() {
+        let (rails, cable, core, d) = live("ny-catchup");
+        assert_eq!(rails.requests_to("GET", HOSTS).len(), 1, "the first connect fetches too");
+
+        // A Terminal started Needing you while the socket was down.
+        cable.drop_connections();
+        hosts(&rails, &[(7, &[("a", "needs_you"), ("b", "working")]), (8, &[("c", "needs_you")])]);
+        let up = d.wait_needs_you();
+        assert_eq!(tags(&up.raise), ["needs-you-7-a", "needs-you-8-c"]);
+        assert!(up.clear.is_empty());
+        assert!(eventually(WAIT, || core.live_state() == LiveState::Live));
+        assert_eq!(rails.requests_to("GET", HOSTS).len(), 2);
+
+        // Reconnect with the same state: already raised, nothing to say.
+        cable.drop_connections();
+        assert!(eventually(WAIT, || rails.requests_to("GET", HOSTS).len() == 3));
+        assert!(eventually(WAIT, || cable.open_connections() == 1));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(d.1.lock().unwrap().is_empty());
+
+        // 7/a stopped Needing you during the next drop; 8/d started.
+        cable.drop_connections();
+        hosts(&rails, &[(7, &[("a", "idle")]), (8, &[("c", "needs_you"), ("d", "needs_you")])]);
+        let up = d.wait_needs_you();
+        assert_eq!(tags(&up.raise), ["needs-you-8-d"]);
+        assert_eq!(up.clear.iter().map(|c| c.tag.as_str()).collect::<Vec<_>>(), ["needs-you-7-a"]);
+    }
+
+    #[test]
+    fn a_failed_hosts_fetch_on_connect_is_silent_and_retried_on_the_next_one() {
+        let (rails, cable, core, d) = live("ny-fail");
+        rails.on("GET", HOSTS, |_| Reply { status: 500, body: json!({"error": "boom"}) });
+        cable.drop_connections();
+        assert!(eventually(WAIT, || rails.requests_to("GET", HOSTS).len() == 2));
+        assert!(eventually(WAIT, || core.live_state() == LiveState::Live));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(d.1.lock().unwrap().is_empty() && d.take().is_empty());
+
+        hosts(&rails, &[(7, &[("a", "needs_you")])]);
+        cable.drop_connections();
+        assert_eq!(tags(&d.wait_needs_you().raise), ["needs-you-7-a"]);
     }
 }
