@@ -20,17 +20,13 @@ pub mod crash_loop;
 pub mod ended;
 pub mod foreground;
 pub mod git;
-pub mod holder;
 pub mod import;
 mod link;
 pub mod quit;
 pub mod report;
 pub mod resume;
-pub mod roster;
 pub mod login_item;
 mod spawn;
-pub mod tabs;
-pub mod terminals;
 pub mod theme;
 pub mod version;
 pub mod update;
@@ -41,8 +37,8 @@ use std::sync::Arc;
 use jait_proto::control::{Call, Event as HostEvent, Request, RequestId, Response};
 use tokio::sync::mpsc;
 
-// Moved to crates/jait-host-client (JRAN-144); re-exported so paths stay put.
-pub use jait_host_client::{devices, pair};
+// Moved to crates/jait-host-client (JRAN-144, JRAN-149); re-exported so paths stay put.
+pub use jait_host_client::{devices, holder, pair, roster, tabs, terminals};
 pub use connection::stream;
 pub use spawn::{owns_host, stop_owned, wait_until_gone};
 pub use link::{Answer, HostState, Link, Pending};
