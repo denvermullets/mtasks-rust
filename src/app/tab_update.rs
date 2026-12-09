@@ -415,17 +415,17 @@ impl App {
             };
             let pages = self.tab_pages(set);
             let labels = self.tab_labels();
-            let facts = set.tabs().iter().zip(&pages).zip(&labels).map(|((tab, page), (name, _))| tabs::TabFacts {
-                id: tab.id.to_string(),
-                name,
-                team: match &tab.key {
+            let facts = set.tabs().iter().zip(&pages).zip(&labels).map(|((tab, page), (name, _))| {
+                let team = match &tab.key {
                     TabKey::Team(id) => Some(id.as_str()),
                     _ => None,
-                },
-                project: match page {
+                };
+                let project = match page {
                     Page::Project(id) => Some(id.as_str()),
                     _ => None,
-                },
+                };
+                let cwd = self.terminals.start_dir(team.unwrap_or(crate::terminal::Scope::NO_TEAM), project);
+                tabs::TabFacts { id: tab.id.to_string(), name, team, project, cwd }
             });
             tabs::build(facts)
         };
