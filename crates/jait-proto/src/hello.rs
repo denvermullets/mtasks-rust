@@ -100,7 +100,12 @@ pub enum HelloAnswer {
     },
     Refused {
         host_version: ProtocolVersion,
+        /// Display text only; clients decide from `code` (ADR 0022).
         reason: String,
+        /// Why, machine-readable. Absent from an older Host's answer (decodes as
+        /// [`RefuseCode::Unknown`]); older clients ignore it.
+        #[serde(default)]
+        code: RefuseCode,
     },
     /// A device with a valid pairing token is waiting for the owner to Approve
     /// on the Mac (JRST-853). Sent first; the final answer follows on the same
@@ -120,6 +125,42 @@ pub enum HelloAnswer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host_id: Option<String>,
     },
+    #[serde(other)]
+    Unknown,
+}
+
+/// Why a Host refused a client, in a form a phone can act on without reading English (ADR 0022).
+/// Mirrors the Host's admission reasons plus the other refusal paths.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefuseCode {
+    /// The protocol version is not served.
+    UnsupportedVersion,
+    /// Only a paired device may connect over the tailnet.
+    NotADevice,
+    /// The Mac's Tailscale login can't be read right now (transient).
+    LoginUnknown,
+    /// The Host could not read or write its device list (transient).
+    Unavailable,
+    Tagged,
+    SharedIn,
+    DifferentLogin,
+    /// The Mac's Tailscale account changed since pairing: every pairing is void.
+    PairingVoid,
+    NothingPresented,
+    /// The secret is not paired (removed on the Mac, or never was).
+    UnknownSecret,
+    /// A valid secret, but from another Tailscale node.
+    WrongNode,
+    UnknownToken,
+    TokenExpired,
+    TokenUsed,
+    /// The owner pressed Deny on the Mac.
+    Denied,
+    /// Nobody approved in time.
+    ApprovalTimedOut,
+    /// A code this build doesn't know, or an answer from a Host that sends none.
+    #[default]
     #[serde(other)]
     Unknown,
 }
@@ -170,7 +211,9 @@ pub fn answer(hello: &Hello) -> HelloAnswer {
         Negotiated::Serve { snapshot_format } => {
             HelloAnswer::Accepted { host_version, snapshot_format, host_id: None }
         }
-        Negotiated::Refuse { reason } => HelloAnswer::Refused { host_version, reason },
+        Negotiated::Refuse { reason } => {
+            HelloAnswer::Refused { host_version, reason, code: RefuseCode::UnsupportedVersion }
+        }
     }
 }
 
@@ -215,7 +258,11 @@ mod tests {
                 snapshot_format: SnapshotFormat::VtReemit,
                 host_id: None,
             },
-            HelloAnswer::Refused { host_version: v(2, 1), reason: "no".into() },
+            HelloAnswer::Refused {
+                host_version: v(2, 1),
+                reason: "no".into(),
+                code: RefuseCode::WrongNode,
+            },
             HelloAnswer::Pending { host_version: v(2, 1), message: "wait".into() },
             HelloAnswer::Paired {
                 host_version: v(2, 1),
@@ -244,6 +291,27 @@ mod tests {
             host_id: None,
         };
         assert!(!serde_json::to_string(&a).unwrap().contains("host_id"));
+    }
+
+    #[test]
+    fn refused_code_is_snake_case_and_optional_on_the_wire() {
+        let a = HelloAnswer::Refused {
+            host_version: v(1, 0),
+            reason: "x".into(),
+            code: RefuseCode::UnknownSecret,
+        };
+        assert!(serde_json::to_string(&a).unwrap().contains(r#""code":"unknown_secret""#));
+        // An older Host sends no code; a newer Host may send one we don't know.
+        let old: HelloAnswer = serde_json::from_str(
+            r#"{"result":"refused","host_version":{"major":1,"minor":0},"reason":"x"}"#,
+        )
+        .unwrap();
+        assert!(matches!(old, HelloAnswer::Refused { code: RefuseCode::Unknown, .. }));
+        let new: HelloAnswer = serde_json::from_str(
+            r#"{"result":"refused","host_version":{"major":1,"minor":0},"reason":"x","code":"later"}"#,
+        )
+        .unwrap();
+        assert!(matches!(new, HelloAnswer::Refused { code: RefuseCode::Unknown, .. }));
     }
 
     #[test]

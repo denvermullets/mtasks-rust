@@ -5,13 +5,26 @@
 //! is admitted only as a Device, through `admission::decide`.
 
 use jait_proto::control::ClientKind;
-use jait_proto::hello::Hello;
+use jait_proto::hello::{Hello, RefuseCode};
 
 use crate::admission::{self, Decision, Inputs, Presented, RefuseReason, StoredDevice, WhoIs};
 use crate::host::Ctx;
 use crate::locked;
 use crate::store::devices;
 use crate::tailnet::Origin;
+
+/// A refusal: the code a phone acts on, and the words a person reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub code: RefuseCode,
+    pub reason: String,
+}
+
+impl Refusal {
+    fn new(code: RefuseCode, reason: &str) -> Refusal {
+        Refusal { code, reason: reason.to_string() }
+    }
+}
 
 /// A client that passed admission.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +58,7 @@ pub enum Verdict {
 /// owner-only socket; `Tailnet(who)` came through `tailscale serve`. A tailnet
 /// peer is admitted only as a Device: a known secret from the StableID it was
 /// paired from, on the Mac's own login.
-pub async fn admit(ctx: &Ctx, hello: &Hello, origin: &Origin) -> Result<Verdict, String> {
+pub async fn admit(ctx: &Ctx, hello: &Hello, origin: &Origin) -> Result<Verdict, Refusal> {
     match origin {
         Origin::Local => {
             Ok(Verdict::Admitted(Admitted { kind: hello.client, device_name: None, device_id: None }))
@@ -54,10 +67,13 @@ pub async fn admit(ctx: &Ctx, hello: &Hello, origin: &Origin) -> Result<Verdict,
     }
 }
 
-async fn admit_tailnet(ctx: &Ctx, hello: &Hello, who: &WhoIs) -> Result<Verdict, String> {
+async fn admit_tailnet(ctx: &Ctx, hello: &Hello, who: &WhoIs) -> Result<Verdict, Refusal> {
     // The desktop is the local socket only.
     if hello.client != ClientKind::Device {
-        return Err("only a paired device may connect over the tailnet".to_string());
+        return Err(Refusal::new(
+            RefuseCode::NotADevice,
+            "only a paired device may connect over the tailnet",
+        ));
     }
     // The status CLI blocks: run it on the blocking pool, as tailnet.rs does.
     let backend = ctx.tailnet.backend();
@@ -67,11 +83,11 @@ async fn admit_tailnet(ctx: &Ctx, hello: &Hello, who: &WhoIs) -> Result<Verdict,
     .await
     .ok()
     .flatten()
-    .ok_or_else(|| "the Mac's Tailscale login is unknown".to_string())?;
+    .ok_or_else(|| Refusal::new(RefuseCode::LoginUnknown, "the Mac's Tailscale login is unknown"))?;
 
     // A login change since pairing voids every device (JRST-859).
     if ctx.void_pairings_if_login_changed(&mac_login) > 0 {
-        return Err(refusal(RefuseReason::PairingVoid).to_string());
+        return Err(refusal(RefuseReason::PairingVoid));
     }
 
     let presented = match (&hello.device_secret, &hello.pairing_token) {
@@ -82,7 +98,7 @@ async fn admit_tailnet(ctx: &Ctx, hello: &Hello, who: &WhoIs) -> Result<Verdict,
     let now = ctx.pairing.now();
     let live = ctx.pairing.live();
     let db = locked(&ctx.db);
-    let rows = devices::list(&db).map_err(|_| "the device list is unavailable".to_string())?;
+    let rows = devices::list(&db).map_err(|_| Refusal::new(RefuseCode::Unavailable, "the device list is unavailable"))?;
     let stored: Vec<StoredDevice> = rows
         .iter()
         .map(|d| StoredDevice {
@@ -114,9 +130,9 @@ async fn admit_tailnet(ctx: &Ctx, hello: &Hello, who: &WhoIs) -> Result<Verdict,
             Presented::PairingToken(token) => {
                 Ok(Verdict::Approval(NeedsApproval { token, who: who.clone() }))
             }
-            _ => Err(refusal(RefuseReason::NothingPresented).to_string()),
+            _ => Err(refusal(RefuseReason::NothingPresented)),
         },
-        Decision::Refuse(reason) => Err(refusal(reason).to_string()),
+        Decision::Refuse(reason) => Err(refusal(reason)),
     }
 }
 
@@ -124,7 +140,7 @@ async fn admit_tailnet(ctx: &Ctx, hello: &Hello, who: &WhoIs) -> Result<Verdict,
 /// StableID (replacing an older pairing from the same node) and admit it.
 /// Returns the admitted device and the secret, which is shown to the device
 /// once and never kept.
-pub fn approve(ctx: &Ctx, who: &WhoIs) -> Result<(Admitted, String), String> {
+pub fn approve(ctx: &Ctx, who: &WhoIs) -> Result<(Admitted, String), Refusal> {
     let secret = crate::pairing::random_token();
     let name = if who.node_name.is_empty() { "Phone".to_string() } else { who.node_name.clone() };
     let now = ctx.pairing.now() as i64;
@@ -140,7 +156,8 @@ pub fn approve(ctx: &Ctx, who: &WhoIs) -> Result<(Admitted, String), String> {
     let replaced = {
         let db = ctx.db.lock().unwrap_or_else(|p| p.into_inner());
         let replaced = devices::find_by_stable_id(&db, &who.stable_id).ok().flatten();
-        devices::pair(&db, &device).map_err(|_| "the device could not be saved".to_string())?;
+        devices::pair(&db, &device)
+            .map_err(|_| Refusal::new(RefuseCode::Unavailable, "the device could not be saved"))?;
         replaced
     };
     // The old pairing's secret is gone: end whatever it still has open.
@@ -153,20 +170,43 @@ pub fn approve(ctx: &Ctx, who: &WhoIs) -> Result<(Admitted, String), String> {
     Ok((admitted, secret))
 }
 
-/// The words a refused device sees.
-fn refusal(reason: RefuseReason) -> &'static str {
+/// The code and words a refused device sees.
+fn refusal(reason: RefuseReason) -> Refusal {
+    use RefuseCode as C;
     use RefuseReason::*;
-    match reason {
-        Tagged => "tagged Tailscale nodes cannot pair",
-        SharedIn => "devices shared in from another tailnet cannot pair",
-        DifferentLogin => "this device is signed in to a different Tailscale account than the Mac",
-        PairingVoid => "this pairing is void; pair the device again",
-        NothingPresented | UnknownSecret => "this device is not paired",
-        WrongNode => "this device secret belongs to another device",
-        UnknownToken | TokenExpired | TokenUsed => "the pairing code is not valid",
-    }
+    let (code, text) = match reason {
+        Tagged => (C::Tagged, "tagged Tailscale nodes cannot pair"),
+        SharedIn => (C::SharedIn, "devices shared in from another tailnet cannot pair"),
+        DifferentLogin => (
+            C::DifferentLogin,
+            "this device is signed in to a different Tailscale account than the Mac",
+        ),
+        PairingVoid => (C::PairingVoid, "this pairing is void; pair the device again"),
+        NothingPresented => (C::NothingPresented, "this device is not paired"),
+        UnknownSecret => (C::UnknownSecret, "this device is not paired"),
+        WrongNode => (C::WrongNode, "this device secret belongs to another device"),
+        UnknownToken => (C::UnknownToken, "the pairing code is not valid"),
+        TokenExpired => (C::TokenExpired, "the pairing code is not valid"),
+        TokenUsed => (C::TokenUsed, "the pairing code is not valid"),
+    };
+    Refusal::new(code, text)
 }
 
 /// What a device sees when the owner says no, or does not answer.
 pub const DENIED: &str = "pairing was denied on the Mac";
 pub const APPROVAL_TIMED_OUT: &str = "pairing timed out waiting for approval on the Mac";
+
+/// The owner pressed Deny.
+pub fn denied() -> Refusal {
+    Refusal::new(RefuseCode::Denied, DENIED)
+}
+
+/// Nobody approved in time.
+pub fn approval_timed_out() -> Refusal {
+    Refusal::new(RefuseCode::ApprovalTimedOut, APPROVAL_TIMED_OUT)
+}
+
+/// The pairing token was already spent (or isn't live) by the time approval began.
+pub fn token_spent() -> Refusal {
+    refusal(RefuseReason::TokenUsed)
+}
