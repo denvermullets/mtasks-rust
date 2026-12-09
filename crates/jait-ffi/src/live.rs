@@ -9,14 +9,19 @@
 //! `SignedOut` exactly as a 401 on sync does. The socket itself is
 //! `jait_data::live`; this file holds the state and the lifecycle.
 //!
-//! Inbox events and the poll on each subscribe live in `live_notices`
-//! (JRAN-152). Not here yet: reconnect, backoff and the watchdog (JRAN-151),
-//! and Needs you (JRAN-158). A socket that ends for another reason is
-//! `Stopped`.
+//! The connection keeps itself up (JRAN-151): a socket that errors, closes or
+//! goes 6 s without an ActionCable ping is dropped and re-opened with a capped
+//! backoff, reporting `Connecting` meanwhile. `Stopped` is only ever the
+//! caller's `stop_live`. [`JaitCore::reconnect_now`] is the hint for a network
+//! change: drop the socket and reconnect at once. Sockets are never bound to a
+//! network, so the new connection follows the new default network.
+//!
+//! Inbox events and the poll on each (re)subscribe live in `live_notices`
+//! (JRAN-152). Not here yet: Needs you (JRAN-158).
 
 use std::sync::{Arc, Mutex};
 
-use jait_data::live::{self as socket, LiveHandle, LiveParams};
+use jait_data::live::{self as socket, LiveHandle, LiveParams, LiveTiming};
 
 use crate::live_notices::{InboxFeed, NoticeListener};
 use crate::needs_you::NeedsYouState;
@@ -30,7 +35,8 @@ pub enum LiveState {
     Connecting,
     /// Subscribed to `LiveChannel`: events will arrive.
     Live,
-    /// Not running: never started, `stop_live` was called, or the socket ended.
+    /// Not running: never started, or `stop_live` was called. A socket that
+    /// ends or goes quiet is `Connecting` again while it retries, not `Stopped`.
     Stopped,
     /// Rails rejected the token. The connection is stopped, and the session is
     /// `SignedOut` (see `SessionListener`); sign in again before `start_live`.
@@ -72,11 +78,19 @@ struct Inner {
     notices: Option<Arc<dyn NoticeListener>>,
     /// What Needs you notices are up, and the Terminal names the phone knows (JRAN-158).
     needs_you: Arc<Mutex<NeedsYouState>>,
+    /// The reconnect loop's clocks; tests shrink them.
+    timing: LiveTiming,
 }
 
 impl Live {
     pub(crate) fn new() -> Self {
-        Live(Arc::new(Mutex::new(Inner { state: LiveState::Stopped, listener: None, generation: 0, handle: None, notices: None, needs_you: Arc::default() })))
+        Live(Arc::new(Mutex::new(Inner { state: LiveState::Stopped, listener: None, generation: 0, handle: None, notices: None, needs_you: Arc::default(), timing: LiveTiming::default() })))
+    }
+
+    /// Test hook: shrink the reconnect loop's clocks before `start_live`.
+    #[cfg(test)]
+    pub(crate) fn set_timing(&self, timing: LiveTiming) {
+        self.0.lock().unwrap().timing = timing;
     }
 
     /// Move to `state` if `generation` is still current; tell the listener on a change.
@@ -180,7 +194,8 @@ impl JaitCore {
         });
         // Inbox events (JRAN-152) and Needs you events (JRAN-158).
         let on_message: Arc<dyn Fn(serde_json::Value) + Send + Sync> = Arc::new(move |m| feed.on_message(&m));
-        let handle = socket::spawn(self.runtime.handle(), LiveParams { base_url, token }, on_state, on_message);
+        let timing = live.0.lock().unwrap().timing;
+        let handle = socket::spawn_with_timing(self.runtime.handle(), LiveParams { base_url, token }, timing, on_state, on_message);
         let mut i = live.0.lock().unwrap();
         if i.generation == generation {
             i.handle = Some(handle);
@@ -189,6 +204,15 @@ impl JaitCore {
             handle.stop();
         }
         Ok(())
+    }
+
+    /// The default network changed (or came back): drop the current socket and
+    /// reconnect immediately, skipping any backoff wait. A no-op when the Live
+    /// connection is not running (it does not start one) or is `Unauthorized`.
+    pub fn reconnect_now(&self) {
+        if let Some(h) = self.live.0.lock().unwrap().handle.as_ref() {
+            h.reconnect_now();
+        }
     }
 
     /// Close the Live connection and report `Stopped`. Returns without waiting
@@ -299,15 +323,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn fast(core: &JaitCore) {
+        core.live.0.lock().unwrap().timing = LiveTiming {
+            stale_after: Duration::from_millis(300),
+            backoff_initial: Duration::from_millis(100),
+            backoff_max: Duration::from_millis(400),
+        };
+    }
+
     #[test]
-    fn an_unreachable_server_ends_stopped_and_can_be_retried() {
+    fn an_unreachable_server_stays_connecting_and_retries_until_stopped() {
         let dir = std::env::temp_dir().join(format!("jait-live-down-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let core = JaitCore::new(dir.join("db.sqlite").to_string_lossy().into(), dir.join("files").to_string_lossy().into()).unwrap();
         core.set_credentials("http://127.0.0.1:1".into(), "t".into()).unwrap();
+        fast(&core);
+        let states = Arc::new(States::default());
+        core.set_live_listener(Some(states.clone()));
         core.start_live().unwrap();
-        assert!(eventually(WAIT, || core.live_state() == LiveState::Stopped));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(core.live_state(), LiveState::Connecting);
+        core.stop_live();
+        assert_eq!(*states.0.lock().unwrap(), vec![LiveState::Connecting, LiveState::Stopped]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_mute_server_goes_stale_and_the_core_comes_back_live() {
+        let cable = FakeCable::start(); // never pings
+        let (core, states, dir) = core("stale", &cable, "tok");
+        fast(&core);
         core.start_live().unwrap();
+        assert!(eventually(WAIT, || core.live_state() == LiveState::Live));
+        assert!(eventually(WAIT, || cable.handshakes().len() >= 2));
+        assert!(states.0.lock().unwrap().contains(&LiveState::Connecting));
+        assert!(!states.0.lock().unwrap().contains(&LiveState::Stopped));
+        core.stop_live();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reconnect_now_reconnects_at_once_and_is_a_no_op_when_not_running() {
+        let cable = FakeCable::start();
+        let (core, _states, dir) = core("nudge", &cable, "tok");
+        core.reconnect_now(); // not running: nothing happens
+        assert_eq!(core.live_state(), LiveState::Stopped);
+        assert_eq!(cable.handshakes().len(), 0);
+
+        core.live.0.lock().unwrap().timing =
+            LiveTiming { stale_after: Duration::from_secs(60), backoff_initial: Duration::from_secs(60), backoff_max: Duration::from_secs(60) };
+        core.start_live().unwrap();
+        assert!(eventually(WAIT, || core.live_state() == LiveState::Live));
+        core.reconnect_now();
+        assert!(eventually(WAIT, || cable.handshakes().len() == 2 && core.live_state() == LiveState::Live));
+        core.stop_live();
         let _ = std::fs::remove_dir_all(dir);
     }
 }

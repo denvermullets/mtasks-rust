@@ -127,6 +127,85 @@ fn encode(s: &str) -> String {
     out
 }
 
+/// What a scanned "Pair a phone" QR names: where to dial and the one-time token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairTarget {
+    /// The Host's tailnet address (`host=`).
+    pub address: String,
+    /// The Host's Rails id (`id=`); `None` when the Mac was not registered yet.
+    pub host_id: Option<String>,
+    /// The one-time pairing token.
+    pub token: String,
+    /// The Mac's name; an old desktop omits `name=`, so this is then the first
+    /// label of the tailnet DNS name.
+    pub name: String,
+}
+
+/// Why a scanned text is not a "Pair a phone" code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParseError {
+    /// A "Sign in a phone" code (`jait://signin`): the other scanner's kind.
+    SignInCode,
+    /// Anything else, including a `jait://pair` URL missing its host or token.
+    NotJait,
+}
+
+/// Read a scanned QR as a "Pair a phone" code (the inverse of [`payload`]).
+pub fn parse_payload(text: &str) -> Result<PairTarget, ParseError> {
+    let text = text.trim();
+    let rest = strip_prefix_ci(text, "jait://").ok_or(ParseError::NotJait)?;
+    let (kind, query) = rest.split_once('?').unwrap_or((rest, ""));
+    if kind.eq_ignore_ascii_case("signin") {
+        return Err(ParseError::SignInCode);
+    }
+    if !kind.eq_ignore_ascii_case("pair") {
+        return Err(ParseError::NotJait);
+    }
+    let (mut host, mut id, mut token, mut name) = (None, None, None, None);
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        let slot = match k {
+            "host" => &mut host,
+            "id" => &mut id,
+            "token" => &mut token,
+            "name" => &mut name,
+            _ => continue,
+        };
+        // The first occurrence wins.
+        if slot.is_none() {
+            *slot = Some(decode(v).ok_or(ParseError::NotJait)?.trim().to_string());
+        }
+    }
+    let nonempty = |v: Option<String>| v.filter(|s| !s.is_empty());
+    let address = nonempty(host).ok_or(ParseError::NotJait)?;
+    let token = nonempty(token).ok_or(ParseError::NotJait)?;
+    let name = nonempty(name).unwrap_or_else(|| address.split('.').next().unwrap_or(&address).to_string());
+    Ok(PairTarget { address, host_id: nonempty(id), token, name })
+}
+
+fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then(|| &s[prefix.len()..])
+}
+
+/// Percent-decode; `None` on a bad escape or non-UTF-8 result.
+fn decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = s.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// The QR's dark modules, one row per `Vec` (square). `None` if the text does not fit.
 pub fn modules(text: &str) -> Option<Vec<Vec<bool>>> {
     let code = QrCode::with_error_correction_level(text.as_bytes(), EcLevel::M).ok()?;
@@ -265,5 +344,49 @@ mod tests {
         assert!(m.len() >= 21);
         assert!(m.iter().all(|row| row.len() == m.len()));
         assert!(m.iter().flatten().any(|d| *d));
+    }
+
+    #[test]
+    fn parse_reads_a_full_payload() {
+        let p = payload(&result(Some("mac.tail1234.ts.net"), Some("h 1")), Some("Denver's Mac")).unwrap();
+        let t = parse_payload(&p).unwrap();
+        assert_eq!(t.address, "mac.tail1234.ts.net");
+        assert_eq!(t.host_id.as_deref(), Some("h 1"));
+        assert_eq!(t.token, "ab".repeat(32));
+        assert_eq!(t.name, "Denver's Mac");
+    }
+
+    #[test]
+    fn parse_without_a_name_uses_the_first_dns_label() {
+        let p = payload(&result(Some("denvers-mac.tail1234.ts.net"), None), None).unwrap();
+        let t = parse_payload(&p).unwrap();
+        assert_eq!(t.name, "denvers-mac");
+        assert_eq!(t.host_id, None);
+        let p = payload(&result(Some("m.ts.net"), None), Some("  ")).unwrap();
+        assert_eq!(parse_payload(&p).unwrap().name, "m");
+    }
+
+    #[test]
+    fn parse_names_a_sign_in_code() {
+        let t = "jait://signin?url=https%3A%2F%2Fjait.example.com&code=3mJr7AoUXx2Wqd5Tq9ZhKbPn";
+        assert_eq!(parse_payload(t), Err(ParseError::SignInCode));
+    }
+
+    #[test]
+    fn parse_refuses_garbage() {
+        for t in [
+            "",
+            "hello",
+            "https://example.com/?host=a&token=b",
+            "jait://other?host=a&token=b",
+            "jait://pair",
+            "jait://pair?host=a",
+            "jait://pair?token=b",
+            "jait://pair?host=&token=b",
+            "jait://pair?host=a&token=%ZZ",
+            "jait://pair?host=a&token=%FF",
+        ] {
+            assert_eq!(parse_payload(t), Err(ParseError::NotJait), "{t}");
+        }
     }
 }

@@ -50,7 +50,6 @@ impl HostRoster {
     }
 
     /// Terminals on one Tab, in the Tab's order (`position`; ties keep the Host's order).
-    #[cfg(test)]
     pub fn for_tab<'a>(&'a self, tab_id: &'a str) -> impl Iterator<Item = &'a RosterEntry> {
         let mut v: Vec<&RosterEntry> = self.entries.iter().filter(|e| e.tab_id.as_deref() == Some(tab_id)).collect();
         v.sort_by_key(|e| e.position);
