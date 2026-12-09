@@ -3,9 +3,9 @@
 //! `views::pair_phone`; the wiring is in `app.rs` (`Message::PairPhone*`).
 //!
 //! The QR holds a `jait://pair` URL: the Host's tailnet address, its Rails Host
-//! id (once registered) and the one-time token. JRST-866 adds a Rails exchange
-//! code: pass it as `exchange_code` to [`payload`] (the one seam; nothing here
-//! calls Rails).
+//! id (once registered), the one-time token and the Mac's computer name (so the
+//! phone can name the Host; ADR 0022). The name stays in the QR: Rails never
+//! sees it.
 
 use jait_proto::control::{BeginPairingResult, ErrorCode, Outcome, Response};
 use qrcode::{Color, EcLevel, QrCode};
@@ -65,10 +65,10 @@ impl Sheet {
     }
 
     /// The sheet for the Host's answer to `begin_pairing`.
-    pub fn from_response(response: &Response, exchange_code: Option<&str>) -> Sheet {
+    pub fn from_response(response: &Response, name: Option<&str>) -> Sheet {
         match &response.outcome {
             Outcome::Ok(_) => match response.result_as::<BeginPairingResult>() {
-                Some(r) => match payload(&r, exchange_code) {
+                Some(r) => match payload(&r, name) {
                     Some(payload) => {
                         Sheet::Showing(Code { payload, expires_at: r.expires_at, ttl_secs: r.ttl_secs })
                     }
@@ -91,17 +91,28 @@ pub fn clock(secs: u64) -> String {
 
 /// The QR's text, or `None` when the Host has no tailnet address (a phone could
 /// not reach it, so there is no QR to show). `exchange_code` is JRST-866's seam.
-pub fn payload(r: &BeginPairingResult, exchange_code: Option<&str>) -> Option<String> {
+pub fn payload(r: &BeginPairingResult, name: Option<&str>) -> Option<String> {
     let address = r.address.as_deref().filter(|a| !a.is_empty())?;
     let mut url = format!("jait://pair?host={}", encode(address));
     if let Some(id) = r.host_id.as_deref().filter(|i| !i.is_empty()) {
         url.push_str(&format!("&id={}", encode(id)));
     }
     url.push_str(&format!("&token={}", encode(&r.token)));
-    if let Some(code) = exchange_code.filter(|c| !c.is_empty()) {
-        url.push_str(&format!("&code={}", encode(code)));
+    if let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) {
+        url.push_str(&format!("&name={}", encode(name)));
     }
     Some(url)
+}
+
+/// The Mac's computer name (System Settings > General > Sharing), falling back
+/// to the hostname; `None` if neither can be read.
+pub fn computer_name() -> Option<String> {
+    let run = |cmd: &str, args: &[&str]| {
+        let out = std::process::Command::new(cmd).args(args).output().ok()?;
+        let s = String::from_utf8(out.stdout).ok()?.trim().to_string();
+        (out.status.success() && !s.is_empty()).then_some(s)
+    };
+    run("scutil", &["--get", "ComputerName"]).or_else(|| run("hostname", &[]))
 }
 
 /// Percent-encode everything but unreserved characters.
@@ -149,9 +160,50 @@ mod tests {
     }
 
     #[test]
-    fn payload_skips_missing_host_id_and_adds_the_exchange_code() {
-        let p = payload(&result(Some("m.ts.net"), None), Some("x/y")).unwrap();
-        assert_eq!(p, format!("jait://pair?host=m.ts.net&token={}&code=x%2Fy", "ab".repeat(32)));
+    fn payload_skips_missing_host_id_and_adds_the_name() {
+        let p = payload(&result(Some("m.ts.net"), None), Some("Denver's Mac")).unwrap();
+        assert_eq!(p, format!("jait://pair?host=m.ts.net&token={}&name=Denver%27s%20Mac", "ab".repeat(32)));
+        assert!(!p.contains("code="));
+    }
+
+    fn decode(s: &str) -> String {
+        let b = s.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'%' {
+                out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap());
+                i += 3;
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8(out).unwrap()
+    }
+
+    fn parse(p: &str) -> std::collections::HashMap<String, String> {
+        let q = p.strip_prefix("jait://pair?").expect("pair url");
+        q.split('&').map(|kv| kv.split_once('=').unwrap()).map(|(k, v)| (k.to_string(), decode(v))).collect()
+    }
+
+    #[test]
+    fn payload_round_trips_names_with_spaces_and_non_ascii() {
+        for name in ["Denver's MacBook Pro", "Zoë’s Mac mini", "書斎のMac", "a&b=c#d"] {
+            let p = payload(&result(Some("m.ts.net"), Some("h1")), Some(name)).unwrap();
+            let f = parse(&p);
+            assert_eq!(f["name"], name);
+            assert_eq!(f["host"], "m.ts.net");
+            assert_eq!(f["id"], "h1");
+            assert_eq!(f["token"], "ab".repeat(32));
+            assert!(!f.contains_key("code"));
+        }
+    }
+
+    #[test]
+    fn a_blank_name_is_left_out() {
+        let p = payload(&result(Some("m.ts.net"), None), Some("  ")).unwrap();
+        assert!(!p.contains("name="));
     }
 
     #[test]
