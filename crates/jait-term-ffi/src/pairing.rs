@@ -218,6 +218,7 @@ impl TermCore {
             return Err(e);
         }
         self.emitter.emit(vec![TermChange::Hosts]);
+        self.host_paired(&host.host_id);
         Ok(())
     }
 
@@ -226,6 +227,15 @@ impl TermCore {
     #[doc(hidden)]
     pub fn use_plain_endpoint_for_tests(&self, port: u16, forwarded_for: &str) {
         self.pair_settings.lock().unwrap().endpoint = Some(Endpoint::Plain { port, forwarded_for: forwarded_for.into() });
+    }
+
+    /// Tests only: shorten the reconnect backoff (`initial` doubling up to `max`)
+    /// and the failures in a row before Reconnecting becomes Can't reach.
+    #[doc(hidden)]
+    pub fn set_backoff_for_tests(&self, initial: Duration, max: Duration, cant_reach_after: u32) {
+        if let Ok(live) = self.live() {
+            live.set_tuning(crate::live::Tuning { initial, max, cant_reach_after });
+        }
     }
 
     /// Tests only: shorten the 10 s connect limit.

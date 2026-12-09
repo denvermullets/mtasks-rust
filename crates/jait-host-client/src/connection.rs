@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use futures_util::{FutureExt, Sink, SinkExt, StreamExt};
 use jait_proto::control::{Call, Decoded, Event as HostEvent, Request, RequestId, Response, ServerMessage};
-use jait_proto::hello::{Hello, HelloAnswer, ProtocolVersion};
+use jait_proto::hello::{Hello, HelloAnswer, ProtocolVersion, RefuseCode};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message as Ws;
@@ -107,7 +107,32 @@ pub async fn connect_tcp<A: tokio::net::ToSocketAddrs>(
 /// and `Binary` events; a refusal sends `Event::Refused` and returns
 /// `Ok(Ended::Refused)`. Ends `Ok(Ended::Closed)` when the socket closes or
 /// `out` is dropped; the caller sends `Disconnected`/`Failed` itself.
-pub async fn serve<S, O>(mut ws: WebSocketStream<S>, hello: &Hello, out: &mut O) -> Result<Ended, String>
+pub async fn serve<S, O>(ws: WebSocketStream<S>, hello: &Hello, out: &mut O) -> Result<Ended, String>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    O: Sink<Event> + Unpin,
+{
+    match serve_coded(ws, hello, out).await? {
+        Served::Closed => Ok(Ended::Closed),
+        Served::Refused { host, reason, .. } => {
+            let _ = out.send(Event::Refused { host, reason }).await;
+            Ok(Ended::Refused)
+        }
+    }
+}
+
+/// How [`serve_coded`] ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Served {
+    Closed,
+    /// The Host refused `hello`. No `Refused` event is sent: the caller has the
+    /// whole answer, including the machine-readable `code`.
+    Refused { host: ProtocolVersion, reason: String, code: RefuseCode },
+}
+
+/// [`serve`] for a caller that needs the refusal's `code` (the phone: a
+/// voiding code ends a pairing). The one pump; `serve` is a thin wrapper.
+pub async fn serve_coded<S, O>(mut ws: WebSocketStream<S>, hello: &Hello, out: &mut O) -> Result<Served, String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
     O: Sink<Event> + Unpin,
@@ -118,9 +143,8 @@ where
         match ws.next().await {
             Some(Ok(Ws::Text(t))) => match serde_json::from_str::<HelloAnswer>(t.as_str()) {
                 Ok(HelloAnswer::Accepted { .. }) => break,
-                Ok(HelloAnswer::Refused { host_version, reason, .. }) => {
-                    let _ = out.send(Event::Refused { host: host_version, reason }).await;
-                    return Ok(Ended::Refused);
+                Ok(HelloAnswer::Refused { host_version, reason, code }) => {
+                    return Ok(Served::Refused { host: host_version, reason, code });
                 }
                 _ => return Err("unrecognised hello answer".into()),
             },
@@ -134,7 +158,7 @@ where
     // Held so `rx` stays open even if the app drops every Handle.
     let handle = Handle::new(tx);
     if out.send(Event::Connected(handle.clone())).await.is_err() {
-        return Ok(Ended::Closed);
+        return Ok(Served::Closed);
     }
     let _keep = handle;
     loop {
@@ -147,7 +171,7 @@ where
                         _ => continue,
                     };
                     if out.send(event).await.is_err() {
-                        return Ok(Ended::Closed);
+                        return Ok(Served::Closed);
                     }
                 }
                 // Terminal stream frames: take everything already waiting on
@@ -168,17 +192,17 @@ where
                             // (order matters), forward it, and end the batch.
                             Some(Some(Ok(Ws::Text(t)))) => {
                                 if out.send(Event::Binary(std::mem::take(&mut batch))).await.is_err() {
-                                    return Ok(Ended::Closed);
+                                    return Ok(Served::Closed);
                                 }
                                 match ServerMessage::decode(t.as_str()) {
                                     Ok(Decoded::Message(ServerMessage::Response(r))) => {
                                         if out.send(Event::Response(r)).await.is_err() {
-                                            return Ok(Ended::Closed);
+                                            return Ok(Served::Closed);
                                         }
                                     }
                                     Ok(Decoded::Message(ServerMessage::Event(e))) => {
                                         if out.send(Event::Host(e)).await.is_err() {
-                                            return Ok(Ended::Closed);
+                                            return Ok(Served::Closed);
                                         }
                                     }
                                     _ => {}
@@ -194,14 +218,14 @@ where
                         }
                     }
                     if !batch.is_empty() && out.send(Event::Binary(batch)).await.is_err() {
-                        return Ok(Ended::Closed);
+                        return Ok(Served::Closed);
                     }
                     if closed {
-                        return Ok(Ended::Closed);
+                        return Ok(Served::Closed);
                     }
                 }
                 Some(Ok(Ws::Ping(_) | Ws::Pong(_) | Ws::Frame(_))) => {}
-                Some(Ok(Ws::Close(_))) | None => return Ok(Ended::Closed),
+                Some(Ok(Ws::Close(_))) | None => return Ok(Served::Closed),
                 Some(Err(e)) => return Err(format!("socket error: {e}")),
             },
             Some(req) = rx.recv() => {

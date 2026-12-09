@@ -51,6 +51,7 @@ impl TermCore {
     /// An unknown `host_id` is `Ok(false)`.
     pub fn unpair(&self, host_id: String) -> Result<bool, TermError> {
         let Some(host) = self.hosts.lock().unwrap().find(&host_id) else { return Ok(false) };
+        self.stop_host_connection(&host_id);
         let told = self.tell_host_unpair(&host);
         self.forget(&host)?;
         self.emitter.emit(vec![TermChange::Hosts]);
@@ -63,6 +64,7 @@ impl TermCore {
         let mut report = UnpairAllReport { told: vec![], not_told: vec![] };
         let mut first_err = None;
         for host in self.hosts() {
+            self.stop_host_connection(&host.host_id);
             let told = self.tell_host_unpair(&host);
             match self.forget(&host) {
                 Ok(()) if told => report.told.push(host),
@@ -100,7 +102,7 @@ impl TermCore {
 }
 
 impl TermCore {
-    fn endpoint_for(&self, host: &PairedHost) -> (Endpoint, Duration) {
+    pub(crate) fn endpoint_for(&self, host: &PairedHost) -> (Endpoint, Duration) {
         let s = self.pair_settings.lock().unwrap();
         (s.endpoint.clone().unwrap_or(Endpoint::Tailnet { address: host.tailnet_name.clone() }), s.connect_timeout)
     }
@@ -116,7 +118,7 @@ impl TermCore {
 
     /// The stored secret as text. A store that cannot read it, or holds none,
     /// means the pairing is gone: mark the Host "not paired" and return `None`.
-    fn read_secret(&self, host: &PairedHost) -> Result<Option<String>, TermError> {
+    pub(crate) fn read_secret(&self, host: &PairedHost) -> Result<Option<String>, TermError> {
         match self.secrets.get(host.host_id.clone()) {
             Ok(Some(bytes)) => match String::from_utf8(bytes) {
                 Ok(s) => Ok(Some(s)),
@@ -127,7 +129,7 @@ impl TermCore {
     }
 
     /// Delete the secret and mark the Host "not paired".
-    fn mark_void(&self, host: &PairedHost) -> Result<(), TermError> {
+    pub(crate) fn mark_void(&self, host: &PairedHost) -> Result<(), TermError> {
         let _ = self.secrets.delete(host.host_id.clone());
         let changed = self.hosts.lock().unwrap().mark_not_paired(&host.host_id)?;
         if changed {

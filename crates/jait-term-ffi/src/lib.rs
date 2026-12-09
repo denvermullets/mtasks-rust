@@ -12,6 +12,7 @@ mod changes;
 mod error;
 mod handshake;
 mod hosts;
+mod live;
 mod pairing;
 mod secrets;
 mod unpair;
@@ -20,6 +21,7 @@ pub mod terminal_thread;
 pub use changes::{TermChange, TermListener};
 pub use error::TermError;
 pub use hosts::PairedHost;
+pub use live::{ConnectionState, HostConnection};
 pub use pairing::{parse_pair_code, PairListener, PairProgress, PairTarget, RefuseKind};
 pub use unpair::{HostCheck, UnpairAllReport};
 pub use secrets::{SecretStore, SecretStoreError};
@@ -40,6 +42,9 @@ pub struct TermCore {
     /// The running `pair` call's cancel switch.
     pairing: Mutex<Option<Arc<tokio::sync::Notify>>>,
     pair_settings: Mutex<pairing::PairSettings>,
+    /// The Host connections, started on first use.
+    live: std::sync::OnceLock<live::Live>,
+    me: std::sync::Weak<TermCore>,
 }
 
 #[uniffi::export]
@@ -54,9 +59,16 @@ impl TermCore {
         let book = hosts::HostBook::open(&dir)?;
         let listener: changes::ListenerSlot = Arc::new(Mutex::new(None));
         let emitter = changes::start_dispatcher(listener.clone()).map_err(|e| TermError::Setup(e.to_string()))?;
-        Ok(Arc::new(Self { dir, secrets, listener, emitter, hosts: Mutex::new(book),
+        Ok(Arc::new_cyclic(|me| Self {
+            dir,
+            secrets,
+            listener,
+            emitter,
+            hosts: Mutex::new(book),
             pairing: Mutex::new(None),
             pair_settings: Mutex::new(Default::default()),
+            live: std::sync::OnceLock::new(),
+            me: me.clone(),
         }))
     }
 
@@ -72,7 +84,88 @@ impl TermCore {
     }
 }
 
+#[uniffi::export]
 impl TermCore {
+    /// Start (or keep) one connection to every paired Host. Returns at once;
+    /// progress is `TermChange::Connection` and `host_connections()`. Safe to
+    /// call again (new pairings, app foregrounded): only missing connections
+    /// start. Call with the app's foreground lifecycle.
+    pub fn connect(&self) -> Result<(), TermError> {
+        let Some(core) = self.me.upgrade() else { return Ok(()) };
+        let live = self.live()?;
+        let ids: Vec<String> = self.hosts().into_iter().filter(|h| !h.not_paired).map(|h| h.host_id).collect();
+        live.start(&core, ids);
+        Ok(())
+    }
+
+    /// Close every Host connection and stop reconnecting (app backgrounded).
+    /// States go back to `Idle`.
+    pub fn disconnect(&self) {
+        if let Some(live) = self.live.get() {
+            live.stop_all();
+        }
+    }
+
+    /// The network changed or the user tapped Retry: skip the backoff and dial
+    /// now. A connection that looks up is dropped and redialed (it may be dead
+    /// on the old network). No-op before `connect()`.
+    pub fn reconnect_now(&self) {
+        if let Some(live) = self.live.get() {
+            live.nudge();
+        }
+    }
+
+    /// Each paired Host's connection state and last-connected time, in `hosts()`
+    /// order. Re-run on `TermChange::Connection` and `TermChange::Hosts`.
+    pub fn host_connections(&self) -> Vec<HostConnection> {
+        self.hosts()
+            .into_iter()
+            .map(|h| {
+                let (state, detail) = if h.not_paired {
+                    (ConnectionState::NotPaired, None)
+                } else {
+                    self.live.get().and_then(|l| l.state_of(&h.host_id)).unwrap_or((ConnectionState::Idle, None))
+                };
+                HostConnection { host_id: h.host_id, state, last_connected: h.last_connected, detail }
+            })
+            .collect()
+    }
+
+    /// What Rails last heard: the Host reported `asleep` (or not). While a Host
+    /// cannot be reached and this is true its state is `Asleep`, not `CantReach`.
+    /// Rails state is a hint only; a live connection always wins.
+    pub fn note_host_asleep(&self, host_id: String, asleep: bool) {
+        if let Ok(live) = self.live() {
+            live.note_asleep(&host_id, asleep);
+        }
+    }
+}
+
+impl TermCore {
+    fn live(&self) -> Result<&live::Live, TermError> {
+        if let Some(l) = self.live.get() {
+            return Ok(l);
+        }
+        let l = live::Live::new(self.emitter.clone()).map_err(|e| TermError::Setup(e.to_string()))?;
+        Ok(self.live.get_or_init(|| l))
+    }
+
+    /// A pairing was stored: connect it too if the app is connected.
+    pub(crate) fn host_paired(&self, host_id: &str) {
+        if let (Some(live), Some(core)) = (self.live.get(), self.me.upgrade()) {
+            if live.wanted() {
+                live.start(&core, vec![host_id.to_string()]);
+            }
+        }
+    }
+
+    /// Unpair or forget: stop that Host's connection first.
+    pub(crate) fn stop_host_connection(&self, host_id: &str) {
+        if let Some(live) = self.live.get() {
+            live.stop_host(host_id);
+        }
+    }
+
     /// The data dir this core was opened at.
     pub fn data_dir(&self) -> &std::path::Path {
         &self.dir

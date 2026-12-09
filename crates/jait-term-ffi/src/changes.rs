@@ -11,6 +11,8 @@ pub enum TermChange {
     Hosts,
     /// A Host's roster of Terminals and desktop Tabs.
     Roster,
+    /// A Host's connection state changed (`host_connections()`).
+    Connection,
 }
 
 /// Registered by the app with `TermCore::set_listener`.
