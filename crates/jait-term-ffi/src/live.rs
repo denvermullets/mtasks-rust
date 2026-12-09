@@ -76,7 +76,7 @@ pub(crate) type Consumer = Arc<dyn Fn(&str, LiveEvent) + Send + Sync>;
 /// What to send in `hello` to resume: per-Terminal last seq and the roster revision.
 pub(crate) type ResumeProvider = Arc<dyn Fn(&str) -> (BTreeMap<String, u64>, Option<Revision>) + Send + Sync>;
 
-#[allow(dead_code)] // first user: C7
+#[derive(Debug)]
 pub(crate) struct NotConnected;
 
 /// Backoff knobs (tests shorten them).
@@ -248,7 +248,6 @@ impl Live {
 
     /// Queue `call` on the Host's current connection; the answer arrives as a
     /// `LiveEvent::Event(Event::Response)` carrying the returned id.
-    #[allow(dead_code)] // first user: C7
     pub(crate) fn call(&self, host_id: &str, call: Call) -> Result<RequestId, NotConnected> {
         let h = self.shared.handles.lock().unwrap().get(host_id).cloned().ok_or(NotConnected)?;
         Ok(h.call(call))

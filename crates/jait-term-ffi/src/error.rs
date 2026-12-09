@@ -29,7 +29,10 @@ pub enum TermError {
     /// A Terminal name cannot be empty.
     #[error("a name cannot be empty")]
     EmptyName,
-    /// The Host answered a call with an error (its message).
+    /// The Host did not answer in time.
+    #[error("the Host did not answer in time")]
+    HostTimeout,
+    /// The Host answered a call with an error, or refused it (its message).
     #[error("the Host refused: {0}")]
     HostRefused(String),
 }
