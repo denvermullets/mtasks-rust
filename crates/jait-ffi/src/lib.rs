@@ -32,6 +32,7 @@ mod projects;
 mod recurring;
 mod inbox;
 mod issue;
+mod project_dependencies;
 mod jump;
 mod issue_edit;
 mod issue_commands;
@@ -47,6 +48,7 @@ pub use issue::{
 pub use activity::{ActivityEntry, ActivityEntryKind, ActivityFilter};
 pub use dashboard::{DashboardFilter, DashboardScreenGroup, DashboardOptions, DashboardRow, DashboardScreen, DashboardSort};
 pub use dependencies::{ChainLevel, ChainRelated, ChainRow, DependencyChain, RelatedKind};
+pub use project_dependencies::{ProjectDependencyMap, RankRow, RankSection};
 pub use changes::{ChangeListener, EntityChange, EntityKind};
 pub use jump::{JumpKind, JumpResult};
 pub use issue_edit::{
