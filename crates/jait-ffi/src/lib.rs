@@ -17,6 +17,7 @@ mod android;
 mod activity;
 mod board;
 mod changes;
+mod dependencies;
 mod drawer;
 mod driver;
 mod links;
@@ -25,6 +26,7 @@ mod inbox;
 mod issue;
 mod jump;
 mod session;
+mod suggest;
 
 pub use drawer::{DrawerDashboard, DrawerProject, DrawerSection, DrawerSectionKind, DrawerTeam, DrawerTree};
 pub use board::{Board, BoardCard, BoardCardLabel, BoardGroup, GroupIcon};
@@ -33,6 +35,7 @@ pub use issue::{
     IssueProject, IssueRelations, IssueScreen,
 };
 pub use activity::{ActivityEntry, ActivityEntryKind, ActivityFilter};
+pub use dependencies::{ChainLevel, ChainRelated, ChainRow, DependencyChain, RelatedKind};
 pub use changes::{ChangeListener, EntityChange, EntityKind};
 pub use jump::{JumpKind, JumpResult};
 pub use links::{LinkKind, LinkOutcome};
