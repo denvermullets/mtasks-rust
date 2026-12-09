@@ -86,6 +86,28 @@ impl JaitCore {
             .map_err(|e| CoreError::Storage(e.to_string()))
     }
 
+    /// Fetch the issue's server history into the local cache, then announce
+    /// `Issue` when it stored anything (`activity` shows server-side changes only
+    /// after this). Blocks on the network (one request per page): call it off the
+    /// main thread, never from a callback. A local-only issue is a no-op. Errors:
+    /// `Unauthorized`, `Network` (nothing is stored then), `Storage`.
+    pub fn refresh_issue_activity(&self, issue_id: String) -> Result<(), CoreError> {
+        let Some(client) = self.client() else { return Err(CoreError::Unauthorized) };
+        let client = client.map_err(|e| CoreError::Setup(e.to_string()))?;
+        let outcome = self.runtime().block_on(jait_data::sync::activity::fetch(&client, self.storage(), &issue_id));
+        match outcome {
+            jait_data::sync::activity::FetchOutcome::Fetched { stored } => {
+                if stored > 0 {
+                    self.emitter.emit(vec![EntityChange { kind: EntityKind::Issue, ids: vec![issue_id] }]);
+                }
+                Ok(())
+            }
+            jait_data::sync::activity::FetchOutcome::Skipped => Ok(()),
+            jait_data::sync::activity::FetchOutcome::Failed(e) if e.contains("unauthorized") => Err(CoreError::Unauthorized),
+            jait_data::sync::activity::FetchOutcome::Failed(e) => Err(CoreError::Network(e)),
+        }
+    }
+
     /// Add a comment (Markdown) to the issue. Written locally and queued for
     /// sync; it shows in `activity` at once, `pending`. Returns the new comment's
     /// id, or `None` (nothing written) when `body` is blank or the issue is
@@ -249,6 +271,38 @@ mod tests {
         let (core, events, [a, _]) = synced(&rails, "blank");
         assert_eq!(core.add_comment(a.clone(), "  ".into()).unwrap(), None);
         assert!(core.activity(a, ActivityFilter::Comments).unwrap().is_empty());
+        assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn refresh_issue_activity_mirrors_server_changes_and_announces_once() {
+        let rails = rails();
+        rails.on("GET", "/api/v1/teams/5/issues/1/activity", |_| {
+            Reply::ok(json!([{
+                "type": "version", "id": 7, "cursor": "version:7", "created_at": "2026-12-01T10:00:00Z",
+                "actor": { "id": 3, "name": "Ann" }, "event": "update", "description": "changed priority",
+                "changes": [{ "field": "priority", "from": "low", "to": "high" }]
+            }]))
+        });
+        let (core, events, [a, _]) = synced(&rails, "refresh");
+        assert!(core.activity(a.clone(), ActivityFilter::Changes).unwrap().iter().all(|e| e.actor.as_deref() != Some("Ann")));
+        core.refresh_issue_activity(a.clone()).unwrap();
+        assert_eq!(events.recv_timeout(Duration::from_secs(5)).unwrap(), vec![EntityChange { kind: EntityKind::Issue, ids: vec![a.clone()] }]);
+        let changes = core.activity(a.clone(), ActivityFilter::Changes).unwrap();
+        assert!(changes.iter().any(|e| e.actor.as_deref() == Some("Ann") && e.text.contains("priority")), "{changes:?}");
+        // Nothing new stored: no event.
+        core.refresh_issue_activity(a).unwrap();
+        assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn refresh_issue_activity_stores_nothing_when_the_server_fails() {
+        let rails = rails();
+        rails.on("GET", "/api/v1/teams/5/issues/1/activity", |_| Reply { status: 500, body: json!({"error": "boom"}) });
+        let (core, events, [a, _]) = synced(&rails, "refreshfail");
+        let before = core.activity(a.clone(), ActivityFilter::All).unwrap();
+        assert!(core.refresh_issue_activity(a.clone()).is_err());
+        assert_eq!(core.activity(a, ActivityFilter::All).unwrap(), before);
         assert!(events.try_recv().is_err());
     }
 }
