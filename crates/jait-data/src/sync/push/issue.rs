@@ -238,11 +238,22 @@ pub(super) async fn issue_create(
 
     match issues::create(client, prep.team_remote_id, &prep.params).await {
         Ok(dto) => {
+            // Before the entry is marked synced, so anything waiting on an idle queue sees the key.
+            adopt_server_number(&prep.local_id, &dto.identifier);
             let out = commit_create(entry_id, "issues", &prep.local_id, dto.id);
             settle_inline(attachments::OwnerKind::Issue, &prep.local_id, &prep.inline);
             out
         }
         Err(e) => classify_in_team(&e, prep.team_remote_id),
+    }
+}
+
+/// A create made offline has no number yet; take the one Rails assigned so the
+/// key shows without waiting for the next pull.
+fn adopt_server_number(local_id: &str, identifier: &str) {
+    let Some(n) = identifier.rsplit_once('-').and_then(|(_, n)| n.parse::<i32>().ok()) else { return };
+    if let Ok(conn) = open() {
+        let _ = queries::set_issue_team_number(&conn, local_id, n);
     }
 }
 

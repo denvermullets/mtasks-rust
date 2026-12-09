@@ -58,6 +58,50 @@ impl Tree {
     }
 }
 
+/// Levels at or past this start collapsed (web `collapse_depth`).
+pub const COLLAPSE_DEPTH: usize = 3;
+
+/// One visible line of the outline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutlineRow {
+    pub id: String,
+    pub depth: usize,
+    pub has_children: bool,
+    pub expanded: bool,
+}
+
+/// Flatten `tree` into the rows that are showing. A node is open by default
+/// above [`COLLAPSE_DEPTH`] or on the path to `focus`; `flipped` ids are the
+/// ones the user toggled away from that default. Pure.
+pub fn outline_rows(
+    tree: &Tree,
+    focus: &str,
+    flipped: &HashSet<String>,
+) -> Vec<OutlineRow> {
+    let path: HashSet<&str> =
+        tree.ancestors.iter().map(String::as_str).chain(std::iter::once(focus)).collect();
+    let mut out = Vec::new();
+    // Explicit stack so a deep tree can't overflow; children pushed reversed.
+    let mut stack: Vec<(&str, usize)> = vec![(tree.root.as_str(), 0)];
+    while let Some((id, depth)) = stack.pop() {
+        let kids = tree.children_of(id);
+        let default_open = depth < COLLAPSE_DEPTH || path.contains(id);
+        let expanded = default_open != flipped.contains(id);
+        out.push(OutlineRow {
+            id: id.to_string(),
+            depth,
+            has_children: !kids.is_empty(),
+            expanded: expanded && !kids.is_empty(),
+        });
+        if expanded {
+            for k in kids.iter().rev() {
+                stack.push((k.as_str(), depth + 1));
+            }
+        }
+    }
+    out
+}
+
 /// Index over issues (any teams; walks stay inside the starting issue's team)
 /// plus lane positions for sibling ordering.
 pub struct Hierarchy<'a> {
@@ -264,6 +308,50 @@ impl<'a> Hierarchy<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn chain_tree(ancestors: &[&str]) -> Tree {
+        let kids = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        Tree {
+            root: "a".into(),
+            ancestors: kids(ancestors),
+            children: HashMap::from([
+                ("a".to_string(), kids(&["b", "s"])),
+                ("b".to_string(), kids(&["c"])),
+                ("c".to_string(), kids(&["d"])),
+                ("d".to_string(), kids(&["e"])),
+            ]),
+            truncated: false,
+        }
+    }
+
+    fn row_ids(rows: &[OutlineRow]) -> Vec<&str> {
+        rows.iter().map(|r| r.id.as_str()).collect()
+    }
+
+    #[test]
+    fn levels_past_three_start_collapsed() {
+        let rows = outline_rows(&chain_tree(&[]), "a", &HashSet::new());
+        // depth 0..=2 open (a, b, c); d (depth 3) is shown but collapsed.
+        assert_eq!(row_ids(&rows), vec!["a", "b", "c", "d", "s"]);
+        let d = rows.iter().find(|r| r.id == "d").unwrap();
+        assert!(d.has_children && !d.expanded);
+    }
+
+    #[test]
+    fn the_path_to_the_focus_stays_open_past_depth_three() {
+        let rows = outline_rows(&chain_tree(&["a", "b", "c", "d"]), "e", &HashSet::new());
+        assert_eq!(row_ids(&rows), vec!["a", "b", "c", "d", "e", "s"]);
+    }
+
+    #[test]
+    fn a_toggle_flips_the_default_both_ways() {
+        let tree = chain_tree(&[]);
+        let collapsed = outline_rows(&tree, "a", &HashSet::from(["b".to_string()]));
+        assert_eq!(row_ids(&collapsed), vec!["a", "b", "s"]);
+        let opened = outline_rows(&tree, "a", &HashSet::from(["d".to_string()]));
+        assert_eq!(row_ids(&opened), vec!["a", "b", "c", "d", "e", "s"]);
+    }
+
 
     pub(super) fn iss(id: &str, n: i32, parent: Option<&str>) -> Issue {
         Issue {

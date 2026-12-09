@@ -6,6 +6,7 @@ pub mod connection;
 pub mod dashboard_screen;
 pub mod dependency_chain;
 pub mod dashboards;
+pub mod hierarchy_view;
 pub mod home_page;
 pub mod inbox;
 pub mod issue_edit;

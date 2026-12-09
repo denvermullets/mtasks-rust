@@ -241,7 +241,9 @@ mod tests {
     use std::sync::mpsc::{channel, Sender};
     use std::time::{Duration, Instant};
 
-    const WAIT: Duration = Duration::from_secs(10);
+    // Failure bound only: every wait returns the moment its event or condition arrives. A full
+    // pull is ~45 serial requests, so on an oversubscribed machine 10s was too tight.
+    const WAIT: Duration = Duration::from_secs(60);
 
     struct Recorder(Mutex<Sender<SessionState>>);
     impl SessionListener for Recorder {
@@ -448,8 +450,9 @@ mod tests {
         queue_an_edit(&core);
         std::fs::create_dir_all(dir.join("files/cache")).unwrap();
         std::fs::write(dir.join("files/cache/x.png"), b"x").unwrap();
-        core.start_sync().unwrap();
+        // Counted before sync starts: once it runs, the push may drain the queue at any moment.
         assert_eq!(core.unsynced_count().unwrap(), 1, "the warning count");
+        core.start_sync().unwrap();
 
         core.sign_out().unwrap();
 
