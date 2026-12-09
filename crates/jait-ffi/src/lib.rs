@@ -14,6 +14,7 @@ use jait_data::Storage;
 
 #[cfg(target_os = "android")]
 mod android;
+mod attachments;
 mod activity;
 mod board;
 mod changes;
@@ -45,6 +46,7 @@ pub use issue::{
     IssueAssignee, IssueDue, IssueEstimate, IssueLabel, IssueLane, IssueLatestEvent, IssueParent, IssuePriority,
     IssueProject, IssueRelations, IssueScreen,
 };
+pub use attachments::{AttachOutcome, AttachmentItem, AttachmentKind, InlineImageOutcome, UploadStatus};
 pub use activity::{ActivityEntry, ActivityEntryKind, ActivityFilter};
 pub use dashboard::{DashboardFilter, DashboardScreenGroup, DashboardOptions, DashboardRow, DashboardScreen, DashboardSort};
 pub use dependencies::{ChainLevel, ChainRelated, ChainRow, DependencyChain, RelatedKind};

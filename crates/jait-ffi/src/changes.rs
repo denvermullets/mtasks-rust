@@ -24,10 +24,12 @@ pub enum EntityKind {
     Dashboard,
     /// A team's Recurring issues (JRAN-117). Ids are local recurring issue ids.
     RecurringIssue,
+    /// Files on issues and their Pending uploads. Ids are attachment local ids; re-run `issueAttachments`.
+    Attachment,
 }
 
 impl EntityKind {
-    pub(crate) const ALL: [EntityKind; 11] = [
+    pub(crate) const ALL: [EntityKind; 12] = [
         EntityKind::Team,
         EntityKind::Lane,
         EntityKind::Issue,
@@ -39,6 +41,7 @@ impl EntityKind {
         EntityKind::Sidebar,
         EntityKind::Dashboard,
         EntityKind::RecurringIssue,
+        EntityKind::Attachment,
     ];
 
     /// `SELECT id, version` for this kind: a row's version changes whenever the
@@ -58,6 +61,9 @@ impl EntityKind {
             EntityKind::Member => "SELECT id, updated_at FROM members",
             EntityKind::Comment => "SELECT id, updated_at FROM comments",
             EntityKind::Notification => "SELECT id, updated_at FROM notifications",
+            EntityKind::Attachment => {
+                "SELECT id, upload_state || '|' || COALESCE(failure_reason, '') || '|' || COALESCE(remote_id, '') || '|' || COALESCE(signed_id, '') FROM attachments"
+            }
             EntityKind::Dashboard => "SELECT id, updated_at || '|' || position FROM dashboards",
             EntityKind::RecurringIssue => {
                 "SELECT id, updated_at || '|' || active || '|' || COALESCE(next_run_on, '') FROM recurring_issues"
