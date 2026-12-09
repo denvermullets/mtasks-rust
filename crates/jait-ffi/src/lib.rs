@@ -19,6 +19,7 @@ mod activity;
 mod board;
 mod changes;
 mod dashboard;
+mod dashboard_edit;
 mod dependencies;
 mod home;
 mod drawer;
@@ -52,6 +53,10 @@ pub use attachments::{AttachOutcome, AttachmentItem, AttachmentKind, InlineImage
 pub use activity::{ActivityEntry, ActivityEntryKind, ActivityFilter};
 pub use dashboard::{DashboardFilter, DashboardScreenGroup, DashboardOptions, DashboardRow, DashboardScreen, DashboardSort};
 pub use home::HomePage;
+pub use dashboard_edit::{
+    DashboardEditOutcome, DashboardGroupDetail, DashboardGroupInput, DashboardGroupMove, DashboardSource,
+    DashboardSourceInput, DashboardSourceKind, DashboardSourceOption,
+};
 pub use dependencies::{ChainLevel, ChainRelated, ChainRow, DependencyChain, RelatedKind};
 pub use project_dependencies::{ProjectDependencyMap, RankRow, RankSection};
 pub use changes::{ChangeListener, EntityChange, EntityKind};

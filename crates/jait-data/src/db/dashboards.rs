@@ -565,6 +565,18 @@ pub fn delete_group_local(conn: &Connection, group_id: &str) -> Result<Option<St
     })
 }
 
+/// Delete a group the way every client does: remove it locally and, when it
+/// exists on the server, queue its delete. Returns whether a group was removed.
+pub fn delete_group(conn: &Connection, group_id: &str) -> Result<bool> {
+    if get_group(conn, group_id)?.is_none() {
+        return Ok(false);
+    }
+    if let Some(payload) = delete_group_local(conn, group_id)? {
+        sync_queue::enqueue(conn, GROUP_ENTITY_TYPE, group_id, "delete", Some(&payload))?;
+    }
+    Ok(true)
+}
+
 /// Payload of a queued `dashboard_group` delete: where the group lives on the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GroupDeletePayload {

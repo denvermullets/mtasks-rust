@@ -2065,17 +2065,8 @@ impl App {
 
     /// Remove a dashboard group locally and queue its server delete if it was pushed.
     fn delete_dashboard_group(&mut self, id: &str) {
-        match crate::db::dashboards::delete_group_local(&self.db(), id) {
-            Ok(Some(payload)) => {
-                self.enqueue_sync(
-                    crate::db::dashboards::GROUP_ENTITY_TYPE,
-                    id,
-                    "delete",
-                    Some(payload.as_str()),
-                );
-            }
-            Ok(None) => {}
-            Err(e) => eprintln!("[dashboards] delete group failed: {e}"),
+        if let Err(e) = crate::db::dashboards::delete_group(&self.db(), id) {
+            eprintln!("[dashboards] delete group failed: {e}");
         }
         self.focused_lane = 0;
         self.focused_issue = 0;
