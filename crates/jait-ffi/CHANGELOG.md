@@ -4,6 +4,7 @@ Core releases are git tags named `core-vX.Y.Z` (ADR 0017); the crate version mat
 
 ## Unreleased
 
+- Editor suggestions (JRAN-61): `suggestMembers(teamId, query)` for `@` and `suggestIssues(teamId, excludeIssueId, query)` for `#`, returning `EditorSuggestion { label, detail, insert }` (at most six). Matching, order and insert text are desktop's (`jait_core::mentions`): members by name substring in name order, inserted as `@Name `; issues by exact number, `KEY-n` or title substring, newest first, inserted as `KEY-n `.
 - Links and Sub-issues (JRAN-90): `addLink(issueId, kind, otherId)` (`LinkKind` BlockedBy, Blocks, RelatesTo, Duplicates), `removeLink(issueId, otherId)`, `addSubIssue(parentId, childId)`, `moveUnder(issueId, newParentId)`, `detach(issueId)`. Each writes locally and queues for sync. A self link, an already linked pair, a blocking loop or an ancestor loop returns `LinkOutcome.Refused(reason)` with nothing written, queued or announced; the checks are desktop's (`jait_core::link_check`, `Hierarchy::validate_parent`).
 - `drawerTree()`: the drawer's sidebar groups and sections (groups, Teams you own, Teams you've joined, Archived), each team with its projects, plus Dashboards. Saved views are not included. Types `DrawerTree`, `DrawerSection`, `DrawerSectionKind`, `DrawerTeam`, `DrawerProject`, `DrawerDashboard`.
 - `EntityKind` gains `Sidebar` and `Dashboard`. A change to a sidebar group (name, order, teams, collapsed) or to the owned/joined order on a pull fires `Sidebar`. Archiving or un-archiving a team, or a role change, now fires `Team`.

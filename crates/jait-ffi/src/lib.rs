@@ -22,6 +22,7 @@ mod links;
 mod inbox;
 mod issue;
 mod session;
+mod suggest;
 
 pub use drawer::{DrawerDashboard, DrawerProject, DrawerSection, DrawerSectionKind, DrawerTeam, DrawerTree};
 pub use board::{Board, BoardCard, BoardCardLabel, BoardGroup, GroupIcon};
