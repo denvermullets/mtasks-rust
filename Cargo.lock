@@ -2643,6 +2643,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "jait-term-ffi"
+version = "0.1.0"
+dependencies = [
+ "jait-host-client",
+ "jait-proto",
+ "jait-term",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "uniffi",
+]
+
+[[package]]
 name = "jni"
 version = "0.21.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

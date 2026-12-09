@@ -1,0 +1,17 @@
+//! The error type every `TermCore` call that can fail returns. It is a flat
+//! UniFFI error (Kotlin sees `TermException.Storage(message)` and so on), the
+//! same shape as `jait-ffi`'s `CoreError`. Add a variant per new failure kind.
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+#[uniffi(flat_error)]
+pub enum TermError {
+    /// The data dir or its Host list could not be read or written.
+    #[error("storage: {0}")]
+    Storage(String),
+    /// A thread or other runtime piece could not be started.
+    #[error("setup: {0}")]
+    Setup(String),
+    /// The Kotlin secret store failed or threw.
+    #[error("secret store: {0}")]
+    SecretStore(String),
+}

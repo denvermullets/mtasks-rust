@@ -28,6 +28,7 @@ mod driver;
 mod hierarchy;
 mod links;
 mod live;
+mod live_notices;
 mod lookup;
 mod members;
 mod moves;
@@ -78,6 +79,8 @@ pub use project_edit::{ProjectFieldOption, ProjectPriorityChoice, ProjectStatusC
 pub use project::{BurndownPoint, ProgressNumbers, ProjectDate, ProjectLead, ProjectScreen};
 pub use recurring::{RecurringFormErrors, RecurringInput, RecurringIssueItem, RecurringLabel, RecurringSaveOutcome};
 pub use live::{LiveListener, LiveState};
+pub use live_notices::NoticeListener;
+pub use notice::NotificationPoll;
 pub use session::{SessionListener, SessionState, SignInOutcome};
 
 uniffi::setup_scaffolding!();
