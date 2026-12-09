@@ -16,6 +16,7 @@ use jait_data::Storage;
 mod android;
 mod board;
 mod changes;
+mod dependencies;
 mod drawer;
 mod driver;
 mod links;
@@ -29,6 +30,7 @@ pub use issue::{
     IssueAssignee, IssueDue, IssueEstimate, IssueLabel, IssueLane, IssueLatestEvent, IssuePriority, IssueProject,
     IssueScreen,
 };
+pub use dependencies::{ChainLevel, ChainRelated, ChainRow, DependencyChain, RelatedKind};
 pub use changes::{ChangeListener, EntityChange, EntityKind};
 pub use links::{LinkKind, LinkOutcome};
 pub use session::{SessionListener, SessionState, SignInOutcome};
