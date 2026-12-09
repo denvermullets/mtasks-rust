@@ -26,6 +26,7 @@ mod lookup;
 mod moves;
 mod project;
 mod notice;
+mod projects;
 mod inbox;
 mod issue;
 mod jump;
