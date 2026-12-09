@@ -7,7 +7,9 @@
 //!   `SignedOut`. Data and the queue stay. Local writes keep queuing.
 //! - [`JaitCore::sign_in`] asks the server who the token belongs to. The same
 //!   user as the data's owner keeps everything (the queue replays on the next
-//!   cycle); a different user, or data with no known owner, is wiped first.
+//!   cycle); a different user is wiped first, but only with `confirm_wipe`
+//!   (otherwise `WipeRequired { unsynced }` and nothing changes); data with no
+//!   known owner is wiped first.
 //! - [`JaitCore::sign_out`] stops sync, wipes the database and the Files root,
 //!   and forgets the credentials. The app reports [`JaitCore::unsynced_count`]
 //!   to the user before calling it.
@@ -47,8 +49,14 @@ pub enum SignInOutcome {
     /// Same user as the data's owner: data and queued edits kept, the queue
     /// replays on the next cycle.
     SameUser,
-    /// A different user: everything of the previous user was wiped first.
+    /// A different user, and `confirm_wipe` was true: everything of the
+    /// previous user was wiped first.
     DifferentUser,
+    /// A different user, and `confirm_wipe` was false: NOTHING was changed (no
+    /// wipe, no new credentials, session state untouched). `unsynced` queued
+    /// edits would be lost. Warn, then call `sign_in` again with
+    /// `confirm_wipe = true`.
+    WipeRequired { unsynced: u32 },
 }
 
 /// Told when the session state flips because of the server (a 401).
@@ -131,10 +139,15 @@ impl JaitCore {
     /// the data already on the phone, then adopt the credentials and make the
     /// session `Active`. Does not start sync; call `start_sync` after.
     ///
+    /// A different user's data is only wiped when `confirm_wipe` is true. With
+    /// false it returns `WipeRequired { unsynced }` and changes nothing; the
+    /// app warns, then repeats the call with true. Same user and new user
+    /// ignore the flag.
+    ///
     /// Blocks on one `GET /me`: call it off the main thread, never from a
     /// callback. Errors: `Unauthorized` (token rejected; nothing changes),
     /// `Network`, `InvalidBaseUrl`, `MissingToken`, `Storage`.
-    pub fn sign_in(&self, base_url: String, token: String) -> Result<SignInOutcome, CoreError> {
+    pub fn sign_in(&self, base_url: String, token: String, confirm_wipe: bool) -> Result<SignInOutcome, CoreError> {
         let (base_url, token) = crate::normalise_credentials(base_url, token)?;
         let client = jait_data::api::ApiClient::new(&base_url, &token).map_err(|e| CoreError::Setup(e.to_string()))?;
         let me = self.runtime.block_on(users::me(&client)).map_err(|e| match e {
@@ -144,6 +157,9 @@ impl JaitCore {
         let owner = self.owner().map_err(storage_err)?;
         let outcome = match owner {
             Some(id) if id == me.id => SignInOutcome::SameUser,
+            Some(_) if !confirm_wipe => {
+                return Ok(SignInOutcome::WipeRequired { unsynced: self.unsynced_count()? });
+            }
             Some(_) => {
                 self.wipe_everything()?;
                 SignInOutcome::DifferentUser
@@ -313,7 +329,7 @@ mod tests {
     /// Signed in as user 7 and synced once, so the phone holds a team and an issue.
     fn synced(tag: &str, rails: &FakeRails) -> (Arc<JaitCore>, std::path::PathBuf) {
         let (core, dir) = core(tag);
-        assert_eq!(core.sign_in(rails.base_url().into(), "tok".into()).unwrap(), SignInOutcome::NewUser);
+        assert_eq!(core.sign_in(rails.base_url().into(), "tok".into(), false).unwrap(), SignInOutcome::NewUser);
         core.start_sync().unwrap();
         wait_until("first pull", || {
             let conn = core.storage.open().unwrap();
@@ -399,7 +415,7 @@ mod tests {
         let rejected_pushes = rails.requests_to("PATCH", "/api/v1/teams/5/issues/21").len();
 
         accept_token(&rails, 7);
-        assert_eq!(core.sign_in(rails.base_url().into(), "new-token".into()).unwrap(), SignInOutcome::SameUser);
+        assert_eq!(core.sign_in(rails.base_url().into(), "new-token".into(), false).unwrap(), SignInOutcome::SameUser);
         assert_eq!(core.session_state(), SessionState::Active);
         assert_eq!(core.unsynced_count().unwrap(), 1, "nothing was dropped by signing in");
         core.start_sync().unwrap();
@@ -425,7 +441,7 @@ mod tests {
         accept_token(&rails, 8);
         rails.json("GET", "/api/v1/teams", json!([])); // user 8 has no teams
         let pulls_before = rails.requests_to("GET", "/api/v1/teams").len();
-        assert_eq!(core.sign_in(rails.base_url().into(), "other-token".into()).unwrap(), SignInOutcome::DifferentUser);
+        assert_eq!(core.sign_in(rails.base_url().into(), "other-token".into(), true).unwrap(), SignInOutcome::DifferentUser);
 
         // Wiped at sign-in, before any pull ran.
         assert_eq!(rails.requests_to("GET", "/api/v1/teams").len(), pulls_before);
@@ -439,6 +455,40 @@ mod tests {
             "user 7's edit was never sent as user 8"
         );
         core.stop_sync();
+    }
+
+    #[test]
+    fn a_different_user_without_confirmation_changes_nothing_and_reports_the_unsynced_count() {
+        let rails = rails();
+        let (core, _dir) = synced("other-unconfirmed", &rails);
+        queue_an_edit(&core);
+        reject_token(&rails);
+        core.start_sync().unwrap();
+        wait_until("signed out", || core.session_state() == SessionState::SignedOut);
+        let before = core.settings();
+
+        accept_token(&rails, 8);
+        let out = core.sign_in(rails.base_url().into(), "other-token".into(), false).unwrap();
+        assert_eq!(out, SignInOutcome::WipeRequired { unsynced: 1 });
+        assert_eq!(core.session_state(), SessionState::SignedOut);
+        assert_eq!(core.settings(), before, "credentials not adopted");
+        assert_eq!(core.unsynced_count().unwrap(), 1);
+        assert_eq!(core.team_list().unwrap().len(), 1);
+
+        // Confirming does the wipe.
+        let out = core.sign_in(rails.base_url().into(), "other-token".into(), true).unwrap();
+        assert_eq!(out, SignInOutcome::DifferentUser);
+        assert_eq!(core.unsynced_count().unwrap(), 0);
+        assert_eq!(core.session_state(), SessionState::Active);
+    }
+
+    #[test]
+    fn the_same_user_signs_in_without_confirmation() {
+        let rails = rails();
+        let (core, _dir) = synced("same-unconfirmed", &rails);
+        queue_an_edit(&core);
+        assert_eq!(core.sign_in(rails.base_url().into(), "t2".into(), false).unwrap(), SignInOutcome::SameUser);
+        assert_eq!(core.unsynced_count().unwrap(), 1);
     }
 
     #[test]
@@ -469,7 +519,7 @@ mod tests {
         let (core, _dir) = synced("out-in", &rails);
         queue_an_edit(&core);
         core.sign_out().unwrap();
-        assert_eq!(core.sign_in(rails.base_url().into(), "tok".into()).unwrap(), SignInOutcome::NewUser);
+        assert_eq!(core.sign_in(rails.base_url().into(), "tok".into(), false).unwrap(), SignInOutcome::NewUser);
         assert_eq!(core.unsynced_count().unwrap(), 0);
     }
 
@@ -497,7 +547,7 @@ mod tests {
         let (core, _dir) = synced("bad-token", &rails);
         queue_an_edit(&core);
         reject_token(&rails);
-        let err = core.sign_in(rails.base_url().into(), "revoked".into()).unwrap_err();
+        let err = core.sign_in(rails.base_url().into(), "revoked".into(), false).unwrap_err();
         assert!(matches!(err, CoreError::Unauthorized));
         assert_eq!(core.unsynced_count().unwrap(), 1);
         assert_eq!(core.team_list().unwrap().len(), 1);
@@ -508,7 +558,7 @@ mod tests {
         let rails = rails();
         let (core, _dir) = synced("no-owner", &rails);
         core.storage.open().unwrap().execute("DELETE FROM session_owner", []).unwrap();
-        assert_eq!(core.sign_in(rails.base_url().into(), "tok".into()).unwrap(), SignInOutcome::NewUser);
+        assert_eq!(core.sign_in(rails.base_url().into(), "tok".into(), false).unwrap(), SignInOutcome::NewUser);
         assert!(core.team_list().unwrap().is_empty());
     }
 
