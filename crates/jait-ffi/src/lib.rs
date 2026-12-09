@@ -24,6 +24,7 @@ mod moves;
 mod inbox;
 mod issue;
 mod project_dependencies;
+mod jump;
 mod session;
 
 pub use drawer::{DrawerDashboard, DrawerProject, DrawerSection, DrawerSectionKind, DrawerTeam, DrawerTree};
@@ -35,6 +36,7 @@ pub use issue::{
 pub use activity::{ActivityEntry, ActivityEntryKind, ActivityFilter};
 pub use project_dependencies::{ProjectDependencyMap, RankRow, RankSection};
 pub use changes::{ChangeListener, EntityChange, EntityKind};
+pub use jump::{JumpKind, JumpResult};
 pub use links::{LinkKind, LinkOutcome};
 pub use moves::{MoveGrouping, MoveOption, MoveOutcome};
 pub use session::{SessionListener, SessionState, SignInOutcome};
