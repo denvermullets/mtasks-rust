@@ -181,7 +181,7 @@ impl JaitCore {
     /// Sign out locally: stop sync, delete every row (database and queue) and
     /// the cached files, forget the credentials, and go `SignedOut`. The
     /// unsynced edits are gone: warn with `unsynced_count` first. Revoking the
-    /// token on the server is the app's separate step (JRAN-126).
+    /// token on the server is a separate call made first: `revoke_current_token`.
     ///
     /// Blocks until the sync task has really stopped; call off the main thread.
     pub fn sign_out(&self) -> Result<(), CoreError> {
@@ -189,6 +189,28 @@ impl JaitCore {
         *self.settings.lock().unwrap() = crate::CoreSettings { base_url: None, token: None };
         self.session.set(SessionState::SignedOut);
         Ok(())
+    }
+
+    /// Revoke the stored token on the server (`DELETE /api/v1/tokens/current`).
+    /// The app's sign-out calls this, then `sign_out` to wipe. It changes
+    /// nothing locally: no wipe, no sign-out, credentials and session state stay.
+    ///
+    /// A 401 counts as success (the token was already revoked). Errors:
+    /// `MissingToken` (no credentials set: nothing to revoke) and `Network(message)` when the server could not be
+    /// reached or answered with anything else. On `Network` the token may still
+    /// be active: tell the user to revoke it on the web `/api-tokens` page, and
+    /// let them still sign out locally.
+    ///
+    /// Blocks on one request: call it off the main thread, never from a callback.
+    pub fn revoke_current_token(&self) -> Result<(), CoreError> {
+        let client = self
+            .client()
+            .ok_or(CoreError::MissingToken)?
+            .map_err(|e| CoreError::Setup(e.to_string()))?;
+        match self.runtime.block_on(users::revoke_current_token(&client)) {
+            Ok(()) | Err(ApiError::Unauthorized(_)) => Ok(()),
+            Err(e) => Err(CoreError::Network(e.to_string())),
+        }
     }
 }
 
@@ -514,6 +536,65 @@ mod tests {
         assert!(!Path::new(&dir.join("files/cache/x.png")).exists());
         assert_eq!(core.session_state(), SessionState::SignedOut);
         assert!(core.start_sync().is_err());
+    }
+
+    #[test]
+    fn revoking_calls_delete_current_token_and_changes_nothing_locally() {
+        let rails = rails();
+        rails.on("DELETE", "/api/v1/tokens/current", |_| Reply { status: 204, body: serde_json::Value::Null });
+        let (core, _dir) = synced("revoke", &rails);
+        queue_an_edit(&core);
+        let rows = table_rows(&core);
+
+        core.revoke_current_token().unwrap();
+
+        assert_eq!(rails.requests_to("DELETE", "/api/v1/tokens/current").len(), 1);
+        // Not a sign-out: data, queue, credentials and session state all stay.
+        assert_eq!(table_rows(&core), rows);
+        assert_eq!(core.unsynced_count().unwrap(), 1);
+        assert_eq!(core.settings().token.as_deref(), Some("tok"));
+        assert_eq!(core.session_state(), SessionState::Active);
+    }
+
+    #[test]
+    fn a_401_on_revoke_means_already_revoked_and_is_success() {
+        let rails = rails();
+        rails.on("DELETE", "/api/v1/tokens/current", |_| Reply { status: 401, body: json!({"error": "unauthorized"}) });
+        let (core, _dir) = synced("revoke401", &rails);
+
+        core.revoke_current_token().unwrap();
+
+        assert_eq!(core.session_state(), SessionState::Active, "revoke never flips the session itself");
+        assert_eq!(core.team_list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn revoking_with_the_server_unreachable_is_a_network_error_that_wipes_nothing() {
+        let rails = rails();
+        let (core, _dir) = synced("revokenet", &rails);
+        // Point the core at a port nothing listens on.
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", dead.local_addr().unwrap());
+        drop(dead);
+        *core.settings.lock().unwrap() = crate::CoreSettings { base_url: Some(url), token: Some("tok".into()) };
+
+        assert!(matches!(core.revoke_current_token(), Err(CoreError::Network(_))));
+        assert_eq!(core.team_list().unwrap().len(), 1);
+        assert_eq!(core.session_state(), SessionState::Active);
+    }
+
+    #[test]
+    fn a_server_error_on_revoke_is_a_network_error() {
+        let rails = rails();
+        rails.on("DELETE", "/api/v1/tokens/current", |_| Reply { status: 500, body: json!({"error": "boom"}) });
+        let (core, _dir) = synced("revoke500", &rails);
+        assert!(matches!(core.revoke_current_token(), Err(CoreError::Network(_))));
+    }
+
+    #[test]
+    fn revoking_without_credentials_is_missing_token() {
+        let (core, _dir) = core("revokenone");
+        assert!(matches!(core.revoke_current_token(), Err(CoreError::MissingToken)));
     }
 
     #[test]
