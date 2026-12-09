@@ -17,15 +17,18 @@ mod android;
 mod activity;
 mod board;
 mod changes;
+mod dashboard;
 mod dependencies;
 mod drawer;
 mod driver;
 mod links;
+mod lookup;
 mod moves;
 mod project;
 mod inbox;
 mod issue;
 mod jump;
+mod issue_edit;
 mod session;
 mod suggest;
 
@@ -36,10 +39,15 @@ pub use issue::{
     IssueProject, IssueRelations, IssueScreen,
 };
 pub use activity::{ActivityEntry, ActivityEntryKind, ActivityFilter};
+pub use dashboard::{DashboardFilter, DashboardScreenGroup, DashboardOptions, DashboardRow, DashboardScreen, DashboardSort};
 pub use dependencies::{ChainLevel, ChainRelated, ChainRow, DependencyChain, RelatedKind};
 pub use changes::{ChangeListener, EntityChange, EntityKind};
 pub use jump::{JumpKind, JumpResult};
+pub use issue_edit::{
+    EstimateOption, IssueOptions, LabelOption, LaneOption, MemberOption, PriorityOption, ProjectOption,
+};
 pub use links::{LinkKind, LinkOutcome};
+pub use lookup::{IssueSummary, MemberSummary};
 pub use moves::{MoveGrouping, MoveOption, MoveOutcome};
 pub use project::{BurndownPoint, ProgressNumbers, ProjectDate, ProjectLead, ProjectScreen};
 pub use session::{SessionListener, SessionState, SignInOutcome};
@@ -262,6 +270,23 @@ impl JaitCore {
         Ok(out)
     }
 
+    /// Like [`local_write`](Self::local_write) for commands that may refuse or
+    /// find nothing to change: `f` returns the changes to announce, or `None`
+    /// when it wrote nothing (no event, no push nudge).
+    pub(crate) fn local_command(
+        &self,
+        f: impl FnOnce(&rusqlite::Connection) -> Result<Option<Vec<EntityChange>>, CoreError>,
+    ) -> Result<(), CoreError> {
+        let conn = self.storage.open().map_err(|e| CoreError::Storage(e.to_string()))?;
+        if let Some(changes) = f(&conn)? {
+            self.emitter.emit(changes);
+            if let Some(r) = self.sync.lock().unwrap().as_ref() {
+                let _ = r.commands.send(driver::Command::LocalWrite);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn storage(&self) -> &Storage {
         &self.storage
     }
@@ -305,13 +330,13 @@ mod tests {
         }
     }
 
-    fn listen(core: &JaitCore) -> Receiver<(Option<String>, Vec<EntityChange>)> {
+    pub(crate) fn listen(core: &JaitCore) -> Receiver<(Option<String>, Vec<EntityChange>)> {
         let (tx, rx) = channel();
         core.set_change_listener(Some(Arc::new(Recorder(Mutex::new(tx)))));
         rx
     }
 
-    fn rails_with_team() -> FakeRails {
+    pub(crate) fn rails_with_team() -> FakeRails {
         let rails = FakeRails::start();
         rails.json(
             "GET",
@@ -321,13 +346,13 @@ mod tests {
         rails
     }
 
-    fn core_for(rails: &FakeRails, tag: &str) -> Arc<JaitCore> {
+    pub(crate) fn core_for(rails: &FakeRails, tag: &str) -> Arc<JaitCore> {
         let core = open(&tempdir(tag));
         core.set_credentials(rails.base_url().to_string(), "tok".into()).unwrap();
         core
     }
 
-    const WAIT: Duration = Duration::from_secs(10);
+    pub(crate) const WAIT: Duration = Duration::from_secs(10);
 
     fn team_change() -> Vec<EntityChange> {
         vec![EntityChange { kind: EntityKind::Team, ids: vec!["t-local".into()] }]
@@ -603,7 +628,7 @@ mod tests {
 
     // ---- JRAN-53: issue query ----
 
-    fn issue_json(description: Option<&str>) -> serde_json::Value {
+    pub(crate) fn issue_json(description: Option<&str>) -> serde_json::Value {
         serde_json::json!({
             "id": 21, "identifier": "COR-7", "title": "Fix the thing", "priority": "high",
             "estimate": 3, "due_date": "2026-01-05", "description": description,
@@ -616,7 +641,7 @@ mod tests {
     }
 
     /// A fake Rails with one team holding one fully-populated issue.
-    fn rails_with_issue() -> FakeRails {
+    pub(crate) fn rails_with_issue() -> FakeRails {
         let rails = rails_with_team();
         rails.json("GET", "/api/v1/teams/5/lanes", serde_json::json!([
             { "id": 11, "name": "In Progress", "color": "#3B82F6", "position": 1 }
@@ -643,7 +668,7 @@ mod tests {
     }
 
     /// One full pull on the core's runtime; returns the local id of the issue.
-    fn synced_issue(core: &JaitCore) -> String {
+    pub(crate) fn synced_issue(core: &JaitCore) -> String {
         let client = core.client().unwrap().unwrap();
         let report = core.runtime().block_on(jait_data::sync::engine::SyncEngine::full_cycle(&client, core.storage()));
         assert_eq!(report.pull.last_error, None, "{report:?}");
@@ -864,5 +889,66 @@ mod tests {
 
         assert_eq!(r.blocked_by_open, 0);
         assert!(r.has_any, "the links still exist");
+    }
+
+    // ---- JRAN-65: quick lookups ----
+
+    #[test]
+    fn an_unknown_key_or_handle_is_none_not_an_error() {
+        let core = open(&tempdir("lookup-none"));
+        assert_eq!(core.issue_summary("COR-7".into()).unwrap(), None);
+        assert_eq!(core.issue_summary("junk".into()).unwrap(), None);
+        assert_eq!(core.issue_summary("COR-x".into()).unwrap(), None);
+        assert_eq!(core.member_summary("ann".into()).unwrap(), None);
+        assert_eq!(core.member_summary("".into()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_known_key_returns_the_hover_card_summary() {
+        let rails = rails_with_issue();
+        let core = core_for(&rails, "lookup-issue");
+        let id = synced_issue(&core);
+
+        let s = core.issue_summary("COR-7".into()).unwrap().expect("the issue");
+        assert_eq!(s.id, id);
+        assert_eq!(s.key, "COR-7");
+        assert_eq!(s.title, "Fix the thing");
+        assert_eq!(s.lane_name, "In Progress");
+        assert_eq!(s.lane_color.as_deref(), Some("#3B82F6"));
+        assert_eq!(s.assignee_name.as_deref(), Some("Ann"));
+        assert_eq!(s.priority_label, "High");
+
+        // Case and a leading # do not matter; another number or team is unknown.
+        assert_eq!(core.issue_summary("#cor-7".into()).unwrap(), Some(s));
+        assert_eq!(core.issue_summary("COR-8".into()).unwrap(), None);
+        assert_eq!(core.issue_summary("XYZ-7".into()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_known_handle_returns_the_member_and_an_unknown_one_none() {
+        let rails = rails_with_issue();
+        let core = core_for(&rails, "lookup-member");
+        synced_issue(&core);
+
+        let m = core.member_summary("@ann".into()).unwrap().expect("the member");
+        assert_eq!((m.name.as_str(), m.handle.as_str()), ("Ann", "Ann"));
+        assert_eq!(core.member_summary("ANN".into()).unwrap(), Some(m));
+        assert_eq!(core.member_summary("bob".into()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_local_edit_shows_in_the_summary_at_once() {
+        let rails = rails_with_issue();
+        let core = core_for(&rails, "lookup-edit");
+        let id = synced_issue(&core);
+        core.storage()
+            .open()
+            .and_then(|c| {
+                let mut issue = jait_data::db::queries::get_issue(&c, &id)?.unwrap();
+                issue.title = "Renamed".into();
+                jait_data::db::queries::update_issue_queued(&c, &issue).map(|_| ())
+            })
+            .unwrap();
+        assert_eq!(core.issue_summary("COR-7".into()).unwrap().unwrap().title, "Renamed");
     }
 }
