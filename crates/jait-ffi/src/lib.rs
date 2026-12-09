@@ -18,6 +18,7 @@ mod board;
 mod changes;
 mod drawer;
 mod driver;
+mod hierarchy;
 mod links;
 mod inbox;
 mod issue;
@@ -30,6 +31,7 @@ pub use issue::{
     IssueScreen,
 };
 pub use changes::{ChangeListener, EntityChange, EntityKind};
+pub use hierarchy::{HierarchyRow, HierarchyScreen};
 pub use links::{LinkKind, LinkOutcome};
 pub use session::{SessionListener, SessionState, SignInOutcome};
 
