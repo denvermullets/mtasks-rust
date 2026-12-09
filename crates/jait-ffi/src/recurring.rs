@@ -391,16 +391,27 @@ mod tests {
         )
         .unwrap();
         core.set_credentials(rails.base_url().to_string(), "tok".into()).unwrap();
+        // Listener first, and wait for the cycle's event before stop_sync:
+        // stopping aborts the cycle and loses its event (flaky-ffi note).
+        let (tx, rx) = channel();
+        core.set_change_listener(Some(Arc::new(Recorder(Mutex::new(tx)))));
         core.start_sync().unwrap();
         wait_for(|| {
             core.storage().open().unwrap().query_row("SELECT COUNT(*) FROM recurring_issues", [], |r| r.get::<_, i64>(0)).unwrap() == 1
         });
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            let evs = rx.recv_timeout(left).expect("no change event from the sync cycle");
+            if evs.iter().any(|c| c.kind == EntityKind::RecurringIssue) {
+                break;
+            }
+        }
         core.stop_sync();
+        std::thread::sleep(Duration::from_millis(200));
+        while rx.try_recv().is_ok() {}
         let team = core.team_list().unwrap().remove(0).id;
         let row = core.recurring_issues(team.clone()).unwrap().remove(0).id;
-        let (tx, rx) = channel();
-        core.set_change_listener(Some(Arc::new(Recorder(Mutex::new(tx)))));
-        while rx.try_recv().is_ok() {}
         (core, rx, team, row)
     }
 
