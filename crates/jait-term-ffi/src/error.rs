@@ -23,4 +23,13 @@ pub enum TermError {
     /// The scanned text is not a JAIT code at all.
     #[error("not a JAIT code")]
     NotJaitCode,
+    /// No live connection to that Host right now.
+    #[error("not connected to that Host")]
+    NotConnected,
+    /// The Host has no Tab with that id (or no Tab list at all).
+    #[error("the Host has no such Tab")]
+    NoSuchTab,
+    /// The Host refused or failed to create the Terminal.
+    #[error("could not create the Terminal: {0}")]
+    CreateFailed(String),
 }
