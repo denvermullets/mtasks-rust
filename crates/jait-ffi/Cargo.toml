@@ -11,11 +11,12 @@ publish = false
 crate-type = ["cdylib", "lib"]
 
 [dependencies]
-jait-data = { path = "../jait-data" }
 jait-core = { path = "../jait-core" }
+jait-data = { path = "../jait-data" }
 # Pinned exactly: UniFFI is 0.x and the Android repo's binding generator must match (ADR 0013).
 uniffi = { version = "=0.33.0", features = ["tokio"] }
 tokio = { workspace = true }
+chrono = { workspace = true }
 thiserror = "1"
 rusqlite = { workspace = true }
 
