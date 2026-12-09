@@ -22,10 +22,12 @@ pub enum EntityKind {
     /// The synced sidebar (groups, their teams, owned/joined order). Ids are group ids, `order:owned`, `order:joined`, or `reported`.
     Sidebar,
     Dashboard,
+    /// A team's Recurring issues (JRAN-117). Ids are local recurring issue ids.
+    RecurringIssue,
 }
 
 impl EntityKind {
-    pub(crate) const ALL: [EntityKind; 10] = [
+    pub(crate) const ALL: [EntityKind; 11] = [
         EntityKind::Team,
         EntityKind::Lane,
         EntityKind::Issue,
@@ -36,6 +38,7 @@ impl EntityKind {
         EntityKind::Notification,
         EntityKind::Sidebar,
         EntityKind::Dashboard,
+        EntityKind::RecurringIssue,
     ];
 
     /// `SELECT id, version` for this kind: a row's version changes whenever the
@@ -54,6 +57,9 @@ impl EntityKind {
             EntityKind::Comment => "SELECT id, updated_at FROM comments",
             EntityKind::Notification => "SELECT id, updated_at FROM notifications",
             EntityKind::Dashboard => "SELECT id, updated_at || '|' || position FROM dashboards",
+            EntityKind::RecurringIssue => {
+                "SELECT id, updated_at || '|' || active || '|' || COALESCE(next_run_on, '') FROM recurring_issues"
+            }
             // The sidebar tables carry no updated_at, so the version is the content.
             EntityKind::Sidebar => {
                 "SELECT g.id, g.name || '|' || g.position || '|' || g.collapsed || '|' ||

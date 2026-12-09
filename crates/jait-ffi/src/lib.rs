@@ -20,6 +20,7 @@ mod drawer;
 mod driver;
 mod links;
 mod moves;
+mod recurring;
 mod inbox;
 mod issue;
 mod session;
@@ -33,6 +34,7 @@ pub use issue::{
 pub use changes::{ChangeListener, EntityChange, EntityKind};
 pub use links::{LinkKind, LinkOutcome};
 pub use moves::{MoveGrouping, MoveOption, MoveOutcome};
+pub use recurring::{RecurringFormErrors, RecurringInput, RecurringIssueItem, RecurringLabel, RecurringSaveOutcome};
 pub use session::{SessionListener, SessionState, SignInOutcome};
 
 uniffi::setup_scaffolding!();
@@ -251,6 +253,11 @@ impl JaitCore {
             let _ = r.commands.send(driver::Command::LocalWrite);
         }
         Ok(out)
+    }
+
+    /// Tell the listener about a change whose ids are only known after the write.
+    pub(crate) fn announce(&self, changes: Vec<EntityChange>) {
+        self.emitter.emit(changes);
     }
 
     pub(crate) fn storage(&self) -> &Storage {
