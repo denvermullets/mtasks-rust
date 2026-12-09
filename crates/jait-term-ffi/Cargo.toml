@@ -1,0 +1,30 @@
+[package]
+name = "jait-term-ffi"
+# Core releases are `core-v*` git tags (ADR 0017); this matches the tag.
+version = "0.1.0"
+edition = "2021"
+description = "JAIT Terminal companion core for mobile apps: the UniFFI surface over jait-host-client and jait-term"
+publish = false
+
+[lib]
+# cdylib for Android (libjait_term_ffi.so); lib for Rust tests and the bindgen bin.
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+jait-host-client = { path = "../jait-host-client" }
+jait-term = { path = "../jait-term" }
+jait-proto = { path = "../jait-proto" }
+# Pinned exactly, same as jait-ffi: the Android repo's binding generator must match (ADR 0013).
+uniffi = { version = "=0.33.0" }
+thiserror = "1"
+serde = { workspace = true }
+serde_json = "1"
+
+[features]
+# Builds the `uniffi-bindgen` binary (run it with `--features bindgen`).
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]

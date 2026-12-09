@@ -2,7 +2,7 @@
 # crates (Terminal Host protocol/core, jait-host) go under crates/ and are added
 # to `members`. Shared dependency pins live in [workspace.dependencies]. Shared build output stays in the root target/.
 [workspace]
-members = [".", "crates/jait-core", "crates/jait-data", "crates/jait-ffi", "crates/jait-proto", "crates/jait-host", "crates/jait-term", "crates/jait-host-client"]
+members = [".", "crates/jait-core", "crates/jait-data", "crates/jait-ffi", "crates/jait-proto", "crates/jait-host", "crates/jait-term", "crates/jait-host-client", "crates/jait-term-ffi"]
 # Plain `cargo build` / `cargo test` cover the app and the Host (jait-proto comes in as its dependency).
 default-members = [".", "crates/jait-core", "crates/jait-data", "crates/jait-host", "crates/jait-term", "crates/jait-host-client"]
 resolver = "2"
