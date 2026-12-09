@@ -350,6 +350,26 @@ impl JaitCore {
         Ok(board.map(Board::from))
     }
 
+    /// A project's issues (every team's, cross-team ones included) under the same
+    /// display options and search as `team_board`. Same-named lanes of different
+    /// teams share one group. `project_id` is the project's local id (as the
+    /// drawer lists it). Null when the project isn't known.
+    ///
+    /// Synchronous blocking SQLite read: call off the main thread. Re-run it on
+    /// the same change events as `team_board`.
+    pub fn project_board(
+        &self,
+        project_id: String,
+        options: BoardOptions,
+        search: String,
+    ) -> Result<Option<Board>, CoreError> {
+        let conn = self.storage().open().map_err(|e| CoreError::Storage(e.to_string()))?;
+        let (opts, filters) = options.to_core();
+        let board = data::project_board(&conn, &project_id, &opts, &filters, &search)
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+        Ok(board.map(Board::from))
+    }
+
     /// The options a phone board starts with: by lane, in the database's order,
     /// completed hidden, ID/priority/labels/assignee/due date on cards, no filters.
     pub fn default_board_options(&self) -> BoardOptions {
@@ -722,5 +742,152 @@ mod tests {
         assert_eq!(board.groups.iter().map(|g| g.count).sum::<u32>(), 2); // Bravo, Echo
         let board = core.team_board(team_id, BoardOptions::default(), "zzz".into()).unwrap().unwrap();
         assert!(board.groups.iter().all(|g| g.count == 0));
+    }
+
+    // ---- JRAN-102: a project's issues, same options and search ----
+
+    fn project_json(id: i64, name: &str) -> serde_json::Value {
+        json!({
+            "id": id, "name": name, "description": null, "status": "started", "priority": "no_priority",
+            "lead": null, "start_date": null, "due_date": null, "velocity_score": 0,
+            "completed_issues_count": 0, "total_issues_count": 0, "progress_percentage": 0,
+            "behind_schedule": false, "roadmap_commitment": null,
+            "created_at": "2026-01-01T00:00:00.000Z", "updated_at": "2026-01-01T00:00:00.000Z"
+        })
+    }
+
+    /// The team board fixture plus project Launch (31) on COR holding Alpha, Charlie and
+    /// the completed Delta, and a second team OTH whose Foxtrot also sits in Launch
+    /// (a cross-team issue). Bravo, Echo and OTH's Golf are in no project.
+    fn rails_with_projects() -> FakeRails {
+        let rails = rails_with_board();
+        let launch = json!({"id": 31, "name": "Launch"});
+        let mut issues = vec![];
+        for (id, n, title, prio, lane) in [
+            (21, 1, "Alpha", "low", (11, "Backlog")),
+            (22, 2, "Bravo", "urgent", (11, "Backlog")),
+            (23, 3, "Charlie", "high", (12, "Doing")),
+            (24, 4, "Delta", "medium", (13, "Done")),
+            (25, 5, "Echo", "urgent", (11, "Backlog")),
+        ] {
+            let mut i = issue(id, n, title, prio, lane);
+            if matches!(title, "Alpha" | "Charlie" | "Delta") {
+                i["project"] = launch.clone();
+            }
+            if title == "Alpha" {
+                i["assignee"] = json!({"id": 71, "name": "Ada Lovelace"});
+                i["labels"] = json!([{"id": 81, "name": "bug", "color": "#EF4444"}]);
+                i["due_date"] = json!("2020-01-15");
+            }
+            if title == "Delta" {
+                i["completed_at"] = json!("2026-01-05T00:00:00.000Z");
+            }
+            issues.push(i);
+        }
+        rails.json("GET", "/api/v1/teams/5/issues", json!(issues));
+        rails.json("GET", "/api/v1/teams/5/projects", json!([project_json(31, "Launch")]));
+        rails.json("GET", "/api/v1/teams/5/projects/31", project_json(31, "Launch"));
+
+        rails.json(
+            "GET",
+            "/api/v1/teams",
+            json!([
+                {"id": 5, "name": "Core", "identifier": "COR", "role": "owner"},
+                {"id": 6, "name": "Other", "identifier": "OTH", "role": "owner"},
+            ]),
+        );
+        rails.json("GET", "/api/v1/teams/6/lanes", json!([
+            {"id": 61, "name": "backlog", "color": "#6B7280", "position": 0, "category": "backlog"},
+        ]));
+        rails.json("GET", "/api/v1/teams/6/members", json!([]));
+        rails.json("GET", "/api/v1/teams/6/labels", json!([]));
+        rails.json("GET", "/api/v1/teams/6/projects", json!([]));
+        let oth = |id: i64, n: i64, title: &str, project: bool| {
+            let mut i = issue(id, n, title, "medium", (61, "backlog"));
+            i["identifier"] = json!(format!("OTH-{n}"));
+            if project {
+                i["project"] = json!({"id": 31, "name": "Launch"});
+            }
+            i
+        };
+        rails.json("GET", "/api/v1/teams/6/issues", json!([oth(41, 1, "Foxtrot", true), oth(42, 2, "Golf", false)]));
+        rails
+    }
+
+    fn launch_id(core: &JaitCore) -> String {
+        let conn = core.storage().open().unwrap();
+        jait_data::db::queries::find_project_by_remote_id(&conn, 31).unwrap().unwrap().id
+    }
+
+    fn all_titles(board: &Board) -> Vec<&str> {
+        let mut v: Vec<&str> = board.groups.iter().flat_map(|g| g.cards.iter().map(|c| c.title.as_str())).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn an_unknown_project_has_no_board() {
+        let rails = rails_with_projects();
+        let (core, _e, _t) = core_synced(&rails, "proj-unknown");
+        assert_eq!(core.project_board("nope".into(), BoardOptions::default(), String::new()).unwrap(), None);
+    }
+
+    #[test]
+    fn only_the_projects_issues_appear_cross_team_ones_included() {
+        let rails = rails_with_projects();
+        let (core, _e, _t) = core_synced(&rails, "proj-scope");
+        let pid = launch_id(&core);
+        let o = with(|o| { o.show_completed = true; o.group_by = BoardGroupBy::None; });
+        let board = core.project_board(pid.clone(), o, String::new()).unwrap().unwrap();
+        assert_eq!(all_titles(&board), ["Alpha", "Charlie", "Delta", "Foxtrot"]);
+        let fox = board.groups.iter().flat_map(|g| &g.cards).find(|c| c.title == "Foxtrot").unwrap();
+        assert_eq!(fox.key.as_deref(), Some("OTH-1"));
+        assert_eq!(fox.team_key, "OTH");
+
+        // Same-named lanes of the two teams share one page; completed is hidden by default.
+        let board = core.project_board(pid, BoardOptions::default(), String::new()).unwrap().unwrap();
+        assert_eq!(all_titles(&board), ["Alpha", "Charlie", "Foxtrot"]);
+        let backlog = board.groups.iter().find(|g| g.title.eq_ignore_ascii_case("backlog")).unwrap();
+        assert_eq!(backlog.cards.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["Alpha", "Foxtrot"]); // home team first, then other teams (as on desktop)
+        assert_eq!(board.groups.iter().filter(|g| g.title.eq_ignore_ascii_case("backlog")).count(), 1);
+    }
+
+    #[test]
+    fn options_and_search_behave_as_on_the_team_board() {
+        let rails = rails_with_projects();
+        let (core, _e, _t) = core_synced(&rails, "proj-options");
+        let pid = launch_id(&core);
+        let conn = core.storage().open().unwrap();
+        let src = data::BoardData::for_project(&conn, &pid).unwrap().unwrap();
+        drop(conn);
+        let desk = |o: &BoardOptions, s: &str| -> Vec<(String, Vec<String>)> {
+            let (opts, filters) = o.to_core();
+            display::build_board(&src.data(), &opts, &filters, &jait_core::search_match::needle(s))
+                .iter()
+                .map(|c| (c.title.clone(), c.issues.iter().map(|i| i.id.clone()).collect()))
+                .collect()
+        };
+        for g in [BoardGroupBy::Status, BoardGroupBy::Priority, BoardGroupBy::Assignee, BoardGroupBy::Label, BoardGroupBy::None] {
+            for ob in [BoardOrderBy::Manual, BoardOrderBy::Priority, BoardOrderBy::DueDate, BoardOrderBy::Created, BoardOrderBy::Updated] {
+                let o = with(|o| { o.group_by = g; o.order_by = ob; o.show_completed = true; });
+                let board = core.project_board(pid.clone(), o.clone(), String::new()).unwrap().unwrap();
+                assert_eq!(phone(&board), desk(&o, ""), "{g:?}/{ob:?}");
+            }
+        }
+        // Filters narrow within the project.
+        let o = with(|o| { o.group_by = BoardGroupBy::None; o.filters.priorities = vec!["2".into(), "3".into()]; o.show_completed = true; });
+        let board = core.project_board(pid.clone(), o.clone(), String::new()).unwrap().unwrap();
+        assert_eq!(phone(&board), desk(&o, ""));
+        // Medium (2) and low (3): Charlie is high, so it drops out.
+        assert_eq!(all_titles(&board), ["Alpha", "Delta", "Foxtrot"]);
+        // Search by title and by identifier; counts follow.
+        let o = BoardOptions::default();
+        let board = core.project_board(pid.clone(), o.clone(), " FOX ".into()).unwrap().unwrap();
+        assert_eq!(all_titles(&board), ["Foxtrot"]);
+        assert_eq!(board.groups.iter().map(|g| g.count).sum::<u32>(), 1);
+        let board = core.project_board(pid.clone(), o.clone(), "cor-2".into()).unwrap().unwrap();
+        assert!(all_titles(&board).is_empty(), "Bravo is not in the project");
+        let board = core.project_board(pid, o.clone(), "cor-3".into()).unwrap().unwrap();
+        assert_eq!(all_titles(&board), ["Charlie"]);
     }
 }

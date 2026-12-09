@@ -144,6 +144,60 @@ impl BoardData {
         }))
     }
 
+    /// One project's board: its issues from every team (cross-team ones too),
+    /// with those teams' lanes, labels and members. `None` when the project is
+    /// unknown. Same-named lanes of different teams merge into one group, and a
+    /// card's key names its own team. Reuses `for_team` for the project's home
+    /// team and layers the other teams on, as the desktop's project page does.
+    pub fn for_project(conn: &Connection, project_id: &str) -> rusqlite::Result<Option<BoardData>> {
+        let Some(project) = queries::get_project(conn, project_id)? else {
+            return Ok(None);
+        };
+        let Some(mut d) = Self::for_team(conn, &project.team_id)? else {
+            return Ok(None);
+        };
+        d.issues.retain(|i| i.project_id.as_deref() == Some(project_id));
+        let extra = queries::cross_team_issues_for_project(conn, project_id)?;
+        let mut others: Vec<String> = extra.iter().map(|i| i.team_id.clone()).collect();
+        others.sort();
+        others.dedup();
+        for team_id in &others {
+            d.lanes.extend(queries::lanes_for_team(conn, team_id)?);
+            d.labels.extend(queries::labels_for_team(conn, team_id)?);
+            for m in queries::members_for_team(conn, team_id)? {
+                if !d.members.iter().any(|x| x.id == m.id) {
+                    d.members.push(m);
+                }
+            }
+            for (issue_id, label) in queries::issue_labels_for_team(conn, team_id)? {
+                d.issue_labels.entry(issue_id).or_default().push(label);
+            }
+        }
+        if !others.is_empty() {
+            d.team = None;
+            d.merge_lanes_by_name = true;
+            let ids: Vec<&str> = extra.iter().map(|i| i.id.as_str()).collect();
+            if !ids.is_empty() {
+                let json = serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into());
+                let mut stmt = conn.prepare(
+                    "SELECT DISTINCT q.entity_id FROM sync_queue q
+                     WHERE q.entity_type = 'issue' AND q.synced_at IS NULL
+                       AND q.entity_id IN (SELECT value FROM json_each(?1))",
+                )?;
+                let rows = stmt.query_map([json], |r| r.get::<_, String>(0))?;
+                for id in rows {
+                    d.pending.insert(id?);
+                }
+            }
+        }
+        d.issues.extend(extra);
+        // Cards name the project's own team's projects; make sure this one is known.
+        if !d.projects.iter().any(|p| p.id == project.id) {
+            d.projects.push(project);
+        }
+        Ok(Some(d))
+    }
+
     pub fn data(&self) -> Data<'_> {
         Data {
             team: self.team.as_ref(),
@@ -169,6 +223,19 @@ pub fn team_board(
     search: &str,
 ) -> rusqlite::Result<Option<Board>> {
     Ok(BoardData::for_team(conn, team_id)?
+        .map(|d| render(&d, opts, filters, search, Local::now().date_naive())))
+}
+
+/// A project's board under `opts`, `filters` and the search text `search`.
+/// `None` when the project is unknown.
+pub fn project_board(
+    conn: &Connection,
+    project_id: &str,
+    opts: &DisplayOptions,
+    filters: &Filters,
+    search: &str,
+) -> rusqlite::Result<Option<Board>> {
+    Ok(BoardData::for_project(conn, project_id)?
         .map(|d| render(&d, opts, filters, search, Local::now().date_naive())))
 }
 
