@@ -144,7 +144,7 @@ impl JaitCore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ChangeListener;
+    use crate::{ChangeListener, EntityKind};
     use jait_data::fake_rails::{FakeRails, Reply};
     use serde_json::json;
     use std::sync::mpsc::{channel, Receiver};
@@ -201,11 +201,18 @@ mod tests {
         )
         .unwrap();
         core.set_credentials(rails.base_url().to_string(), "tok".into()).unwrap();
-        core.start_sync().unwrap();
-        wait_for(|| core.storage().open().unwrap().query_row("SELECT COUNT(*) FROM issues", [], |r| r.get::<_, i64>(0)).unwrap() == 3);
-        core.stop_sync();
         let (tx, rx) = channel();
         core.set_change_listener(Some(Arc::new(Recorder(Mutex::new(tx)))));
+        core.start_sync().unwrap();
+        // A cycle reports its changes once, when it is finished: wait for that event, not
+        // for the rows (which land mid-cycle, leaving the event to arrive after the drain).
+        loop {
+            let changes = rx.recv_timeout(Duration::from_secs(60)).expect("the first pull's change event");
+            if changes.iter().any(|c| c.kind == EntityKind::Issue) {
+                break;
+            }
+        }
+        core.stop_sync();
         let conn = core.storage().open().unwrap();
         let id = |n: i64| -> String {
             conn.query_row("SELECT id FROM issues WHERE remote_id = ?1", [n], |r| r.get(0)).unwrap()
@@ -216,7 +223,7 @@ mod tests {
     }
 
     fn wait_for(cond: impl Fn() -> bool) {
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + Duration::from_secs(60);
         while !cond() {
             assert!(Instant::now() < end, "timed out");
             std::thread::sleep(Duration::from_millis(25));
@@ -246,7 +253,7 @@ mod tests {
         let rails = rails();
         let (core, events, [a, b, c]) = synced(&rails, "blocks");
         assert_eq!(core.add_link(a.clone(), LinkKind::Blocks, b.clone()).unwrap(), LinkOutcome::Done);
-        assert_eq!(events.recv_timeout(Duration::from_secs(5)).unwrap(), issue_change([a.clone(), b.clone()]));
+        assert_eq!(events.recv_timeout(Duration::from_secs(60)).unwrap(), issue_change([a.clone(), b.clone()]));
         assert_eq!(core.add_link(a.clone(), LinkKind::BlockedBy, c.clone()).unwrap(), LinkOutcome::Done);
         let conn = core.storage().open().unwrap();
         let edge = |x: &str, y: &str| -> String {
@@ -292,7 +299,7 @@ mod tests {
         // Removing from either end works.
         core.remove_link(b.clone(), a.clone()).unwrap();
         assert_eq!(dep_count(&core), 0);
-        assert_eq!(events.recv_timeout(Duration::from_secs(5)).unwrap(), issue_change([a, b]));
+        assert_eq!(events.recv_timeout(Duration::from_secs(60)).unwrap(), issue_change([a, b]));
         drain_queue(&core);
         assert_eq!(rails.requests_to("DELETE", "/api/v1/teams/5/issues/1/issue_dependencies/901").len(), 1);
     }
@@ -336,11 +343,11 @@ mod tests {
         let (core, events, [a, b, c]) = synced(&rails, "parent");
         assert_eq!(core.add_sub_issue(a.clone(), b.clone()).unwrap(), LinkOutcome::Done);
         assert_eq!(parent_of(&core, &b), Some(a.clone()));
-        assert_eq!(events.recv_timeout(Duration::from_secs(5)).unwrap(), issue_change([a.clone(), b.clone()]));
+        assert_eq!(events.recv_timeout(Duration::from_secs(60)).unwrap(), issue_change([a.clone(), b.clone()]));
         assert_eq!(core.move_under(b.clone(), c.clone()).unwrap(), LinkOutcome::Done);
         assert_eq!(parent_of(&core, &b), Some(c.clone()));
         // Both the old and the new parent are named (their Sub-issue counts changed).
-        assert_eq!(events.recv_timeout(Duration::from_secs(5)).unwrap(), issue_change([a.clone(), b.clone(), c.clone()]));
+        assert_eq!(events.recv_timeout(Duration::from_secs(60)).unwrap(), issue_change([a.clone(), b.clone(), c.clone()]));
         assert_eq!(core.detach(b.clone()).unwrap(), LinkOutcome::Done);
         assert_eq!(parent_of(&core, &b), None);
         drain_queue(&core);

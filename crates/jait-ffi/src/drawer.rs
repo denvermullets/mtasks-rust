@@ -163,7 +163,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    const WAIT: Duration = Duration::from_secs(10);
+    // Failure bound only: every wait returns the moment its event or condition arrives. A full
+    // pull is ~45 serial requests, so on an oversubscribed machine 10s was too tight.
+    const WAIT: Duration = Duration::from_secs(60);
 
     struct Recorder(Mutex<Sender<Vec<EntityChange>>>);
     impl ChangeListener for Recorder {

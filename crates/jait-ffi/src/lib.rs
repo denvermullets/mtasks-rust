@@ -354,7 +354,9 @@ mod tests {
         core
     }
 
-    pub(crate) const WAIT: Duration = Duration::from_secs(10);
+    // Failure bound only: every wait returns the moment its event or condition arrives. A full
+    // pull is ~45 serial requests, so on an oversubscribed machine 10s was too tight.
+    pub(crate) const WAIT: Duration = Duration::from_secs(60);
 
     fn team_change() -> Vec<EntityChange> {
         vec![EntityChange { kind: EntityKind::Team, ids: vec!["t-local".into()] }]
