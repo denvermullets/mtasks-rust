@@ -14,6 +14,7 @@ use jait_data::Storage;
 
 #[cfg(target_os = "android")]
 mod android;
+mod activity;
 mod board;
 mod changes;
 mod drawer;
@@ -29,6 +30,7 @@ pub use issue::{
     IssueAssignee, IssueDue, IssueEstimate, IssueLabel, IssueLane, IssueLatestEvent, IssuePriority, IssueProject,
     IssueScreen,
 };
+pub use activity::{ActivityEntry, ActivityEntryKind, ActivityFilter};
 pub use changes::{ChangeListener, EntityChange, EntityKind};
 pub use links::{LinkKind, LinkOutcome};
 pub use session::{SessionListener, SessionState, SignInOutcome};
