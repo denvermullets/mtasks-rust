@@ -71,6 +71,96 @@ pub struct LatestEvent {
     pub pending: bool,
 }
 
+/// The Relations row's cheap summary (ADR 0020).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RelationsSummary {
+    /// The issue has a parent, Sub-issues or any link (the row shows at all).
+    pub has_any: bool,
+    pub parent: Option<ParentValue>,
+    pub sub_issues_done: usize,
+    pub sub_issues_total: usize,
+    /// Issues blocking this one that are not finished.
+    pub blocked_by_open: usize,
+    /// Issues this one blocks.
+    pub blocks: usize,
+    /// Relates-to and duplicate links, either direction.
+    pub related: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParentValue {
+    pub id: String,
+    /// "COR-12".
+    pub key: String,
+    pub title: String,
+}
+
+/// SQL: the issue row `i` (with its lane joined as `l`) is finished.
+const FINISHED: &str = "(i.completed_at IS NOT NULL OR i.canceled_at IS NOT NULL OR l.category IN ('completed','canceled'))";
+
+fn count(conn: &Connection, sql: &str, id: &str) -> Result<usize> {
+    conn.query_row(sql, params![id], |r| r.get::<_, i64>(0)).map(|n| n as usize)
+}
+
+fn relations_summary(conn: &Connection, issue_id: &str, parent_id: Option<&str>) -> Result<RelationsSummary> {
+    let parent = match parent_id {
+        Some(pid) => queries::get_issue(conn, pid)?.map(|p| {
+            let team_key: String = conn
+                .query_row("SELECT identifier FROM teams WHERE id = ?1", params![p.team_id], |r| r.get(0))
+                .unwrap_or_default();
+            let key = match p.team_number {
+                Some(n) => format!("{team_key}-{n}"),
+                None => team_key,
+            };
+            ParentValue { id: p.id, key, title: p.title }
+        }),
+        None => None,
+    };
+    let sub_issues_total = count(conn, "SELECT COUNT(*) FROM issues WHERE parent_issue_id = ?1", issue_id)?;
+    let sub_issues_done = count(
+        conn,
+        &format!(
+            "SELECT COUNT(*) FROM issues i LEFT JOIN lanes l ON l.id = i.lane_id
+             WHERE i.parent_issue_id = ?1 AND {FINISHED}"
+        ),
+        issue_id,
+    )?;
+    let blocked_by_open = count(
+        conn,
+        &format!(
+            "SELECT COUNT(*) FROM issue_dependencies d
+             JOIN issues i ON i.id = d.blocking_issue_id LEFT JOIN lanes l ON l.id = i.lane_id
+             WHERE d.blocked_issue_id = ?1 AND d.kind = 'blocks' AND NOT {FINISHED}"
+        ),
+        issue_id,
+    )?;
+    let blocks = count(
+        conn,
+        "SELECT COUNT(*) FROM issue_dependencies WHERE blocking_issue_id = ?1 AND kind = 'blocks'",
+        issue_id,
+    )?;
+    let related = count(
+        conn,
+        "SELECT COUNT(*) FROM issue_dependencies
+         WHERE (blocking_issue_id = ?1 OR blocked_issue_id = ?1) AND kind IN ('relates','duplicates')",
+        issue_id,
+    )?;
+    let any_blocker = count(
+        conn,
+        "SELECT COUNT(*) FROM issue_dependencies WHERE blocked_issue_id = ?1 AND kind = 'blocks'",
+        issue_id,
+    )?;
+    Ok(RelationsSummary {
+        has_any: parent.is_some() || sub_issues_total > 0 || any_blocker > 0 || blocks > 0 || related > 0,
+        parent,
+        sub_issues_done,
+        sub_issues_total,
+        blocked_by_open,
+        blocks,
+        related,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct IssueView {
     pub id: String,
@@ -93,6 +183,7 @@ pub struct IssueView {
     pub latest_event: Option<LatestEvent>,
     /// The issue (or a comment on it) has a local change still in the sync queue.
     pub has_unsynced_changes: bool,
+    pub relations: RelationsSummary,
 }
 
 /// "3pt" / "2.5pt", as desktop shows an estimate.
@@ -185,6 +276,8 @@ pub fn issue_view(conn: &Connection, issue_id: &str, today: NaiveDate) -> Result
         .any(|p| p);
     let has_unsynced_changes = comment_pending || sync_queue::has_pending_entry(conn, "issue", issue_id)?;
 
+    let relations = relations_summary(conn, issue_id, issue.parent_issue_id.as_deref())?;
+
     Ok(Some(IssueView {
         id: issue.id,
         team_id: issue.team_id,
@@ -201,6 +294,7 @@ pub fn issue_view(conn: &Connection, issue_id: &str, today: NaiveDate) -> Result
         comment_count: comments.len(),
         latest_event,
         has_unsynced_changes,
+        relations,
     }))
 }
 
