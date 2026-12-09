@@ -14,7 +14,7 @@ use crate::control::{ClientKind, Revision};
 /// Protocol major version this build speaks. Bump on a breaking change.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// Protocol minor version this build speaks. Minors only add things.
-pub const PROTOCOL_MINOR: u32 = 0;
+pub const PROTOCOL_MINOR: u32 = 1;
 
 /// Snapshot formats this build reads, oldest first. Format 1 is libghostty's snapshot stream
 /// (`jait_term::snapshot`, docs/adr/0009). VT re-emit is always available and needs no entry.
@@ -94,6 +94,9 @@ pub enum HelloAnswer {
         /// The Host's own version.
         host_version: ProtocolVersion,
         snapshot_format: SnapshotFormat,
+        /// The Host's Rails `host_id`, when it has registered with Rails (minor 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_id: Option<String>,
     },
     Refused {
         host_version: ProtocolVersion,
@@ -113,6 +116,9 @@ pub enum HelloAnswer {
         host_version: ProtocolVersion,
         snapshot_format: SnapshotFormat,
         device_secret: String,
+        /// The Host's Rails `host_id`, when it has registered with Rails (minor 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_id: Option<String>,
     },
     #[serde(other)]
     Unknown,
@@ -162,7 +168,7 @@ pub fn answer(hello: &Hello) -> HelloAnswer {
     let host_version = ProtocolVersion::CURRENT;
     match negotiate(host_version, SNAPSHOT_FORMATS, hello.version, &hello.snapshot_formats) {
         Negotiated::Serve { snapshot_format } => {
-            HelloAnswer::Accepted { host_version, snapshot_format }
+            HelloAnswer::Accepted { host_version, snapshot_format, host_id: None }
         }
         Negotiated::Refuse { reason } => HelloAnswer::Refused { host_version, reason },
     }
@@ -202,14 +208,20 @@ mod tests {
             HelloAnswer::Accepted {
                 host_version: v(2, 1),
                 snapshot_format: SnapshotFormat::Versioned(3),
+                host_id: Some("h-1".into()),
             },
-            HelloAnswer::Accepted { host_version: v(2, 1), snapshot_format: SnapshotFormat::VtReemit },
+            HelloAnswer::Accepted {
+                host_version: v(2, 1),
+                snapshot_format: SnapshotFormat::VtReemit,
+                host_id: None,
+            },
             HelloAnswer::Refused { host_version: v(2, 1), reason: "no".into() },
             HelloAnswer::Pending { host_version: v(2, 1), message: "wait".into() },
             HelloAnswer::Paired {
                 host_version: v(2, 1),
                 snapshot_format: SnapshotFormat::VtReemit,
                 device_secret: "sec".into(),
+                host_id: Some("h-1".into()),
             },
         ] {
             let text = serde_json::to_string(&a).unwrap();
@@ -217,6 +229,21 @@ mod tests {
         }
         let unk: HelloAnswer = serde_json::from_str(r#"{"result":"later"}"#).unwrap();
         assert_eq!(unk, HelloAnswer::Unknown);
+    }
+
+    #[test]
+    fn a_pre_host_id_answer_still_decodes_and_an_absent_id_is_not_sent() {
+        let old = r#"{"result":"accepted","host_version":{"major":1,"minor":0},"snapshot_format":{"kind":"vt_reemit"}}"#;
+        assert!(matches!(
+            serde_json::from_str::<HelloAnswer>(old).unwrap(),
+            HelloAnswer::Accepted { host_id: None, .. }
+        ));
+        let a = HelloAnswer::Accepted {
+            host_version: v(1, 1),
+            snapshot_format: SnapshotFormat::VtReemit,
+            host_id: None,
+        };
+        assert!(!serde_json::to_string(&a).unwrap().contains("host_id"));
     }
 
     #[test]
