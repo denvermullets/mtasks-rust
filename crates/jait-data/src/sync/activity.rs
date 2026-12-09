@@ -61,7 +61,9 @@ pub struct Fetched {
 /// How a fetch ended. The cache is only changed on `Fetched`.
 #[derive(Debug)]
 pub enum FetchOutcome {
-    /// Stored this many entries.
+    /// Stored: how many rows the fetch actually changed (entries new or edited,
+    /// settled Pending changes pruned). Zero when the server only repeated
+    /// what the cache already held.
     Fetched { stored: usize },
     /// Local-only issue/team (no remote id): nothing to ask the server.
     Skipped,
@@ -263,7 +265,7 @@ pub fn commit(
     issue_id: &str,
     fetched: &Fetched,
     fetch_started_at: &str,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<usize> {
     store::store_batch_at(
         conn,
         issue_id,
@@ -296,9 +298,7 @@ where
         Err(e) => return FetchOutcome::Failed(e.to_string()),
     };
     match open().and_then(|c| commit(&c, issue_id, &fetched, &started_at)) {
-        Ok(()) => FetchOutcome::Fetched {
-            stored: fetched.entries.len(),
-        },
+        Ok(stored) => FetchOutcome::Fetched { stored },
         Err(e) => FetchOutcome::Failed(e.to_string()),
     }
 }
@@ -311,7 +311,7 @@ mod tests {
 
     /// `super::commit` for a fetch that began now.
     fn commit(conn: &Connection, issue_id: &str, fetched: &Fetched) -> rusqlite::Result<()> {
-        super::commit(conn, issue_id, fetched, &crate::db::now_iso())
+        super::commit(conn, issue_id, fetched, &crate::db::now_iso()).map(|_| ())
     }
 
     fn entry(id: i64) -> ActivityEntry {
@@ -651,7 +651,7 @@ mod failure_tests {
 
     /// `super::commit` for a fetch that began now.
     fn commit(conn: &Connection, issue_id: &str, fetched: &Fetched) -> rusqlite::Result<()> {
-        super::commit(conn, issue_id, fetched, &crate::db::now_iso())
+        super::commit(conn, issue_id, fetched, &crate::db::now_iso()).map(|_| ())
     }
 
     fn entry(id: i64) -> ActivityEntry {
