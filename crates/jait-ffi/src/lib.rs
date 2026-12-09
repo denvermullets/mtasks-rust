@@ -48,7 +48,7 @@ pub use issue_edit::{
 };
 pub use links::{LinkKind, LinkOutcome};
 pub use moves::{MoveGrouping, MoveOption, MoveOutcome};
-pub use project_edit::{ProjectOption, ProjectPriorityChoice, ProjectStatusChoice};
+pub use project_edit::{ProjectFieldOption, ProjectPriorityChoice, ProjectStatusChoice};
 pub use project::{BurndownPoint, ProgressNumbers, ProjectDate, ProjectLead, ProjectScreen};
 pub use session::{SessionListener, SessionState, SignInOutcome};
 

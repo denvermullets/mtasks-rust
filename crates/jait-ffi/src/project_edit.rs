@@ -52,7 +52,7 @@ impl From<ProjectPriorityChoice> for Priority {
 /// One entry of a status or priority picker. `value` matches `ProjectScreen.status`
 /// (`backlog`..`cancelled`) or `ProjectScreen.priority` ("0".."4").
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ProjectOption {
+pub struct ProjectFieldOption {
     pub value: String,
     pub label: String,
 }
@@ -120,20 +120,20 @@ impl JaitCore {
     }
 
     /// The status picker's entries, in desktop's order.
-    pub fn project_status_options(&self) -> Vec<ProjectOption> {
+    pub fn project_status_options(&self) -> Vec<ProjectFieldOption> {
         ["backlog", "started", "paused", "completed", "cancelled"]
             .into_iter()
             .map(|v| {
                 let label = v[..1].to_uppercase() + &v[1..];
-                ProjectOption { value: v.into(), label }
+                ProjectFieldOption { value: v.into(), label }
             })
             .collect()
     }
 
     /// The priority picker's entries, urgent first.
-    pub fn project_priority_options(&self) -> Vec<ProjectOption> {
+    pub fn project_priority_options(&self) -> Vec<ProjectFieldOption> {
         (0..=4)
-            .map(|n| ProjectOption { value: n.to_string(), label: Priority::from_i32(n).label().to_string() })
+            .map(|n| ProjectFieldOption { value: n.to_string(), label: Priority::from_i32(n).label().to_string() })
             .collect()
     }
 
