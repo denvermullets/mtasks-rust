@@ -2,7 +2,10 @@
 //! a release bump of the app is the only version change the Host needs.
 
 fn main() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml");
+    // Read at run time, not with env!(): a compiled build script can be reused from another
+    // checkout sharing the target dir, and a baked-in path would point there.
+    let dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+    let path = format!("{dir}/../../Cargo.toml");
     println!("cargo:rerun-if-changed={path}");
     let manifest = std::fs::read_to_string(path).expect("read root Cargo.toml");
     let mut in_package = false;
