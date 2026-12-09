@@ -272,6 +272,14 @@ impl JaitCore {
             })
             .collect())
     }
+
+    /// The team's Rails id (what `/teams/<id>/edit` web links use); `None` for
+    /// an unknown team or one Rails has not confirmed yet.
+    pub fn team_remote_id(&self, team_id: String) -> Result<Option<i64>, CoreError> {
+        let conn = self.storage.open().map_err(|e| CoreError::Storage(e.to_string()))?;
+        let teams = jait_data::db::queries::all_teams(&conn).map_err(|e| CoreError::Storage(e.to_string()))?;
+        Ok(teams.into_iter().find(|t| t.id == team_id).and_then(|t| t.remote_id))
+    }
 }
 
 // Helpers for the command tickets (`local_write` is not used until the first command).
