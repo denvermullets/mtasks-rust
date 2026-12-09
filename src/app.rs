@@ -5562,9 +5562,9 @@ impl App {
                 self.host.handle().map(|h| h.call(jait_proto::control::Call::EndPairing));
                 continue;
             }
-            // JRST-866 seam: the Rails exchange code goes here once Rails can mint one.
-            let exchange_code: Option<&str> = None;
-            self.pair_sheet = Sheet::from_response(&answer.response, exchange_code);
+            // The Mac's name rides in the QR only; Rails never sees it (ADR 0022).
+            let name = crate::host_client::pair::computer_name();
+            self.pair_sheet = Sheet::from_response(&answer.response, name.as_deref());
         }
     }
 
