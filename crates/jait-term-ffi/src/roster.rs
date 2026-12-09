@@ -212,6 +212,12 @@ impl RosterStore {
         self.hosts.lock().unwrap().get(host_id).map(|s| s.view(host_id))
     }
 
+    /// The foreground program the Host last reported for a Terminal (C17: the Busy confirm names it).
+    pub(crate) fn program(&self, host_id: &str, terminal_id: &str) -> Option<String> {
+        let hosts = self.hosts.lock().unwrap();
+        row(hosts.get(host_id)?.roster.get(terminal_id)?).program
+    }
+
     /// The revision to put in `hello`, when a roster is held.
     pub(crate) fn revision(&self, host_id: &str) -> Option<u64> {
         self.hosts.lock().unwrap().get(host_id).filter(|s| s.roster.is_loaded()).map(|s| s.roster.revision())

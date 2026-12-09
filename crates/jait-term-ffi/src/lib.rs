@@ -9,6 +9,7 @@
 //! paired Hosts (empty on a fresh dir), and the [`TermListener`] change callback.
 
 mod changes;
+mod close;
 mod error;
 mod handshake;
 mod hosts;
@@ -19,6 +20,7 @@ mod secrets;
 mod unpair;
 pub mod terminal_thread;
 
+pub use close::CloseOutcome;
 pub use changes::{TermChange, TermListener};
 pub use error::TermError;
 pub use hosts::PairedHost;
@@ -47,6 +49,7 @@ pub struct TermCore {
     /// The Host connections, started on first use.
     live: std::sync::OnceLock<live::Live>,
     roster: Arc<roster::RosterStore>,
+    closer: Arc<close::Waiters>,
     me: std::sync::Weak<TermCore>,
 }
 
@@ -68,6 +71,7 @@ impl TermCore {
             listener,
             roster: Arc::new(roster::RosterStore::new(emitter.clone())),
             emitter,
+            closer: Default::default(),
             hosts: Mutex::new(book),
             pairing: Mutex::new(None),
             pair_settings: Mutex::new(Default::default()),
@@ -165,6 +169,8 @@ impl TermCore {
         let l = live::Live::new(self.emitter.clone()).map_err(|e| TermError::Setup(e.to_string()))?;
         let store = self.roster.clone();
         l.add_consumer(Arc::new(move |host_id, ev| store.on_live(host_id, ev)));
+        let closer = self.closer.clone();
+        l.add_consumer(Arc::new(move |host_id, ev| closer.on_live(host_id, ev)));
         let store = self.roster.clone();
         // C8 adds the per-Terminal seqs here.
         l.set_resume_provider(Arc::new(move |host_id| (Default::default(), store.revision(host_id))));

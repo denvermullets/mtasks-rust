@@ -23,4 +23,13 @@ pub enum TermError {
     /// The scanned text is not a JAIT code at all.
     #[error("not a JAIT code")]
     NotJaitCode,
+    /// The Host has no live connection right now.
+    #[error("not connected to that Host")]
+    NotConnected,
+    /// The Host did not answer in time.
+    #[error("the Host did not answer in time")]
+    HostTimeout,
+    /// The Host refused the request.
+    #[error("the Host refused: {0}")]
+    HostRefused(String),
 }
