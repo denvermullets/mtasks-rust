@@ -3889,9 +3889,10 @@ impl App {
             return Task::none();
         };
         let issue_id = issue.id.clone();
+        let storage = crate::config::storage();
         Task::perform(
             async move {
-                let stored = match activity_sync::fetch(&client, &issue_id).await {
+                let stored = match activity_sync::fetch(&client, &storage, &issue_id).await {
                     FetchOutcome::Fetched { stored } => stored,
                     FetchOutcome::Skipped => 0,
                     FetchOutcome::Failed(msg) => {
@@ -5234,8 +5235,9 @@ impl App {
         match ApiClient::new(base_url, token) {
             Ok(client) => {
                 self.sync_in_progress = true;
+                let storage = crate::config::storage();
                 Task::perform(
-                    async move { notif_poll::poll(&client).await },
+                    async move { notif_poll::poll(&client, &storage).await },
                     Message::NotifPollCompleted,
                 )
             }
@@ -5255,13 +5257,16 @@ impl App {
                 return match kind {
                     CycleKind::Full => Task::perform(
                         {
-                            let files_root = crate::config::files_root();
-                            async move { SyncEngine::full_cycle(&client, &files_root).await }
+                            let storage = crate::config::storage();
+                            async move { SyncEngine::full_cycle(&client, &storage).await }
                         },
                         Message::SyncCompleted,
                     ),
                     CycleKind::PushOnly => Task::perform(
-                        async move { SyncEngine::push_cycle(&client).await },
+                        {
+                            let storage = crate::config::storage();
+                            async move { SyncEngine::push_cycle(&client, &storage).await }
+                        },
                         Message::SyncCompleted,
                     ),
                 };
@@ -10362,13 +10367,13 @@ impl App {
         let content = match &anchor {
             crate::card_content::Anchor::Issue(id) => {
                 let conn = self.db();
-                crate::db::queries::card_records(&conn, id)
+                crate::db::card_records::card_records(&conn, id)
                     .ok()
                     .and_then(|r| crate::card_content::content_for(&anchor, &r.records()))
             }
             crate::card_content::Anchor::Project(id) => {
                 let conn = self.db();
-                crate::db::queries::project_card_records(&conn, id)
+                crate::db::card_records::project_card_records(&conn, id)
                     .ok()
                     .and_then(|r| crate::card_content::content_for(&anchor, &r.records()))
             }
@@ -10377,7 +10382,7 @@ impl App {
             // card opens.
             crate::card_content::Anchor::Mention(_) => self.detail_team_id().and_then(|team_id| {
                 let conn = self.db();
-                crate::db::queries::mention_records(&conn, team_id)
+                crate::db::card_records::mention_records(&conn, team_id)
                     .ok()
                     .and_then(|r| crate::card_content::content_for(&anchor, &r.records()))
             }),

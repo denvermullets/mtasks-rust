@@ -1,14 +1,17 @@
+//! The desktop's migration list (versions 36-41, 45-50, 52-56, then 1000 and up).
+//! The runner and the shared list are in `jait-data`; the app opens its database
+//! through `config::storage()`, which hands this list to the runner.
+
+#[cfg(test)]
+use jait_data::db::migrations::{run_with, Migration, SHARED};
+#[cfg(test)]
 use rusqlite::{Connection, Result};
+#[cfg(test)]
 use std::collections::HashSet;
 
 mod desktop;
-mod shared;
 
-pub(crate) struct Migration {
-    pub(crate) version: u32,
-    pub(crate) name: &'static str,
-    pub(crate) up: &'static str,
-}
+pub use desktop::DESKTOP;
 
 /// Versions that predate the range scheme: the shared list's 1..=56 slice and
 /// the desktop list's 36..=56 slice, kept where they were so nothing renumbers.
@@ -23,96 +26,11 @@ const DESKTOP_MIN: u32 = 1000;
 #[cfg(test)]
 const ANDROID_MIN: u32 = 2000;
 
-/// Migrations that rebuild a table other tables reference. They must run with
-/// `PRAGMA foreign_keys=OFF`, which is a no-op inside a transaction, so `run`
-/// toggles it around the transaction.
-const FK_OFF_MIGRATIONS: &[u32] = &[15, 20];
-
-/// Run the shared list plus the desktop list.
+/// Run the shared list (owned by jait-data) plus the desktop list. The app opens
+/// its database through `Storage`; this is the same pair for in-memory test databases.
+#[cfg(test)]
 pub fn run(conn: &Connection) -> Result<()> {
-    run_with(conn, shared::SHARED, desktop::DESKTOP)
-}
-
-/// The one runner: applies `shared` plus the app-supplied `extra` list in
-/// version order against the one `schema_migrations` table.
-pub(crate) fn run_with(conn: &Connection, shared: &[Migration], extra: &[Migration]) -> Result<()> {
-    let mut all: Vec<&Migration> = shared.iter().chain(extra.iter()).collect();
-    all.sort_by_key(|m| m.version);
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS schema_migrations (
-            version INTEGER PRIMARY KEY,
-            applied_at TEXT NOT NULL
-        );",
-    )?;
-
-    bootstrap_legacy(conn)?;
-
-    let applied: HashSet<u32> = {
-        let mut stmt = conn.prepare("SELECT version FROM schema_migrations")?;
-        let rows = stmt.query_map([], |row| row.get::<_, i64>(0).map(|v| v as u32))?;
-        rows.collect::<Result<_>>()?
-    };
-
-    for migration in all {
-        if applied.contains(&migration.version) {
-            continue;
-        }
-        let fk_off = FK_OFF_MIGRATIONS.contains(&migration.version);
-        let fk_was_on: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
-        let toggle_fk = fk_off && fk_was_on == 1;
-        if toggle_fk {
-            conn.execute_batch("PRAGMA foreign_keys=OFF;")?;
-        }
-        let tx = conn.unchecked_transaction()?;
-        if let Err(e) = tx.execute_batch(migration.up) {
-            drop(tx);
-            if toggle_fk {
-                conn.execute_batch("PRAGMA foreign_keys=ON;")?;
-            }
-            return Err(e);
-        }
-        let now = crate::db::now_iso();
-        tx.execute(
-            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-            rusqlite::params![migration.version as i64, &now],
-        )?;
-        tx.commit()?;
-        if toggle_fk {
-            conn.execute_batch("PRAGMA foreign_keys=ON;")?;
-        }
-        eprintln!(
-            "Applied migration v{} ({})",
-            migration.version, migration.name
-        );
-    }
-
-    Ok(())
-}
-
-fn bootstrap_legacy(conn: &Connection) -> Result<()> {
-    let migrations_count: i64 =
-        conn.query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| {
-            row.get(0)
-        })?;
-    if migrations_count > 0 {
-        return Ok(());
-    }
-
-    let teams_exists: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='teams'",
-        [],
-        |row| row.get(0),
-    )?;
-    if teams_exists == 0 {
-        return Ok(());
-    }
-
-    let now = crate::db::now_iso();
-    conn.execute(
-        "INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?1)",
-        rusqlite::params![&now],
-    )?;
-    Ok(())
+    run_with(conn, SHARED, DESKTOP)
 }
 
 #[cfg(test)]
@@ -148,9 +66,15 @@ mod tests {
 
     /// Every migration, shared and desktop, in version order.
     fn merged() -> Vec<&'static Migration> {
-        let mut all: Vec<&Migration> = shared::SHARED.iter().chain(desktop::DESKTOP).collect();
+        let mut all: Vec<&Migration> = SHARED.iter().chain(desktop::DESKTOP).collect();
         all.sort_by_key(|m| m.version);
         all
+    }
+
+    /// The pre-split migrations (versions up to `HISTORICAL_MAX`) in version order:
+    /// what an existing desktop database has applied.
+    fn pre_split() -> Vec<&'static Migration> {
+        merged().into_iter().filter(|m| m.version <= HISTORICAL_MAX).collect()
     }
 
     fn versions(list: &[Migration]) -> Vec<u32> {
@@ -172,7 +96,7 @@ mod tests {
     #[test]
     fn no_two_lists_share_a_version_number() {
         assert_eq!(
-            duplicate_versions(&[shared::SHARED, desktop::DESKTOP]),
+            duplicate_versions(&[SHARED, desktop::DESKTOP]),
             Vec::<u32>::new()
         );
     }
@@ -224,7 +148,7 @@ mod tests {
     fn each_list_keeps_to_its_range_apart_from_its_own_historical_versions() {
         assert_eq!(
             range_violations(
-                shared::SHARED,
+                SHARED,
                 &shared_historical(),
                 HISTORICAL_MAX + 1..SHARED_MAX + 1
             ),
@@ -268,11 +192,12 @@ mod tests {
 
     #[test]
     fn the_historical_split_matches_adr_0017() {
-        let mut shared_got = versions(shared::SHARED);
+        let mut shared_got = versions(SHARED);
         shared_got.sort();
         assert_eq!(shared_got, shared_historical());
 
         let mut desktop_got = versions(desktop::DESKTOP);
+        desktop_got.retain(|v| *v <= HISTORICAL_MAX);
         desktop_got.sort();
         assert_eq!(desktop_got, desktop_historical());
     }
@@ -303,7 +228,7 @@ mod tests {
         );",
         )
         .unwrap();
-        for m in merged() {
+        for m in pre_split() {
             old.execute_batch(m.up).unwrap();
             old.execute(
                 "INSERT INTO schema_migrations VALUES (?1, 'before-the-split')",
@@ -316,8 +241,11 @@ mod tests {
 
         run(&old).unwrap();
 
-        // Nothing re-ran: every row keeps its old stamp and no version was added.
-        assert_eq!(applied_versions(&old), (1..=56).collect::<Vec<u32>>());
+        // Nothing re-ran: every row keeps its old stamp. The only addition is the
+        // first desktop-range migration (1000), which is not in the old list.
+        let mut expected: Vec<u32> = (1..=56).collect();
+        expected.push(DESKTOP_MIN);
+        assert_eq!(applied_versions(&old), expected);
         let restamped: i64 = old
             .query_row(
                 "SELECT COUNT(*) FROM schema_migrations WHERE applied_at != 'before-the-split'",
@@ -325,13 +253,22 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(restamped, 0);
-        assert_eq!(schema(&old), schema_before);
+        assert_eq!(restamped, 1);
+        // Only the trigger (migration 1000) is new to the schema.
+        let new_objects: Vec<_> = schema(&old)
+            .into_iter()
+            .filter(|row| !schema_before.contains(row))
+            .map(|(kind, name, _)| (kind, name))
+            .collect();
+        assert_eq!(
+            new_objects,
+            vec![("trigger".to_string(), "project_terminal_dirs_follow_project".to_string())]
+        );
 
         // Nothing is skipped: every migration in either list is recorded, and the
         // schema equals a fresh install's.
         let recorded: HashSet<u32> = applied_versions(&old).into_iter().collect();
-        assert!(merged().iter().all(|m| recorded.contains(&m.version)));
+        assert!(SHARED.iter().chain(desktop::DESKTOP).all(|m| recorded.contains(&m.version)));
         // (Both built with foreign keys off, as `old` was, so table-rebuild
         // migrations rewrite references the same way.)
         let fresh = Connection::open_in_memory().unwrap();
@@ -342,7 +279,7 @@ mod tests {
     #[test]
     fn a_fresh_database_running_only_the_shared_list_has_what_pull_and_push_need() {
         let conn = open_mem();
-        run_with(&conn, shared::SHARED, &[]).unwrap();
+        run_with(&conn, SHARED, &[]).unwrap();
         for t in [
             "teams",
             "lanes",
@@ -391,7 +328,7 @@ mod tests {
             name: "android_probe",
             up: "CREATE TABLE android_probe (id INTEGER PRIMARY KEY);",
         }];
-        run_with(&conn, shared::SHARED, &android).unwrap();
+        run_with(&conn, SHARED, &android).unwrap();
         assert!(table_exists(&conn, "android_probe"));
         assert_eq!(applied_versions(&conn).last(), Some(&ANDROID_MIN));
     }
@@ -1764,3 +1701,4 @@ mod tests {
         assert_eq!(n, 0, "state row should cascade with the issue");
     }
 }
+

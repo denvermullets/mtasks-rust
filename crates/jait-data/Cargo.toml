@@ -1,0 +1,42 @@
+[package]
+name = "jait-data"
+# Not a release version: the app's root [package] version is the product version.
+version = "0.0.0"
+edition = "2021"
+description = "JAIT shared data layer: SQLite store, Rails API client, sync engine, migration runner (no Iced)"
+publish = false
+
+[dependencies]
+jait-core = { path = "../jait-core", features = ["rusqlite"] }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { version = "1", features = ["preserve_order"] }
+chrono = { workspace = true }
+uuid = { workspace = true }
+tokio = { workspace = true }
+thiserror = "1"
+memchr = "2"
+md-5 = "0.10"
+base64 = "0.22"
+
+# TLS. The desktop keeps what it has always shipped (reqwest's default TLS plus
+# the bundled rustls roots). Android has no usable system OpenSSL, so it takes
+# rustls with the platform verifier and no bundled roots (device spike C2,
+# JRAN-22). Chosen by target, so a plain `cargo build -p jait-data` is right on both.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+reqwest = { workspace = true, features = ["default-tls", "rustls-tls"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { workspace = true, features = ["rustls-tls-manual-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.6.2"
+
+[features]
+# An in-process fake Rails for tests (this crate's and jait-ffi's).
+fake-rails = []
+
+[dev-dependencies]
+# The integration tests use the fake Rails.
+jait-data = { path = ".", features = ["fake-rails"] }
+tokio = { workspace = true }
+toml = "0.8"

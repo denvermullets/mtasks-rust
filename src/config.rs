@@ -462,16 +462,22 @@ fn data_dir() -> std::path::PathBuf {
 }
 
 /// The desktop's database file. This is the one place the path is resolved;
-/// the db layer is handed it (`db::connection::open_at`).
+/// the db layer is handed it (`Storage::open`).
 pub(crate) fn db_path() -> std::path::PathBuf {
     let dir = data_dir();
     std::fs::create_dir_all(&dir).expect("Failed to create data directory");
     dir.join("jait.db")
 }
 
+/// Where the desktop's data lives, handed to the data layer (`jait-data`): the
+/// database, the Files root, and the desktop's own migration list.
+pub fn storage() -> jait_data::Storage {
+    jait_data::Storage::new(db_path(), files_root(), crate::db::migrations::DESKTOP)
+}
+
 /// Open the desktop database at its resolved path.
 pub fn open_db() -> rusqlite::Result<rusqlite::Connection> {
-    crate::db::connection::open_at(&db_path())
+    storage().open()
 }
 
 /// The upload outbox under `files_root()`.

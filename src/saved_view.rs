@@ -233,14 +233,7 @@ fn csv(v: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Prefix of a placeholder standing for a record created offline (no remote
-/// id yet): `local:<local id>`. Resolved to the remote id at push.
-pub const LOCAL_PLACEHOLDER: &str = "local:";
-
-/// The local id a placeholder names, if `part` is one.
-pub fn placeholder_local_id(part: &str) -> Option<&str> {
-    part.strip_prefix(LOCAL_PLACEHOLDER).filter(|id| !id.is_empty())
-}
+pub use jait_data::db::saved_views::{placeholder_local_id, LOCAL_PLACEHOLDER};
 
 /// Translate comma-separated remote ids (or local-id placeholders) to local
 /// ids, dropping any that don't resolve (including non-numeric ones).

@@ -1,9 +1,9 @@
 //! Desktop-only migrations (tabs, terminals, panels, Claude archive, host
 //! import). New desktop versions take 1000 and up (ADR 0017).
 
-use super::Migration;
+use jait_data::db::migrations::Migration;
 
-pub(super) const DESKTOP: &[Migration] = &[
+pub const DESKTOP: &[Migration] = &[
     Migration {
         version: 36,
         name: "open_tabs",
@@ -346,6 +346,19 @@ pub(super) const DESKTOP: &[Migration] = &[
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 confirmed_at TEXT NOT NULL
             );
+        ",
+    },
+    Migration {
+        version: 1000,
+        name: "project_terminal_dirs_follow_their_project",
+        up: "
+            -- A project's Terminal folder goes when the project does (a team purge
+            -- deletes its projects). The shared purge knows nothing of this table.
+            CREATE TRIGGER project_terminal_dirs_follow_project
+            AFTER DELETE ON projects
+            BEGIN
+                DELETE FROM project_terminal_dirs WHERE project_id = OLD.id;
+            END;
         ",
     },
 ];

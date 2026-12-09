@@ -66,12 +66,10 @@ mod layering {
     }
 
     #[test]
-    fn db_api_and_sync_import_no_ui_modules() {
+    fn the_desktop_db_layer_imports_no_ui_modules() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut hits = Vec::new();
         scan(&root.join("db"), &mut hits);
-        scan(&root.join("api"), &mut hits);
-        scan(&root.join("sync"), &mut hits);
         assert!(
             hits.is_empty(),
             "UI imports in the data layer:\n{}",

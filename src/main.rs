@@ -1,4 +1,3 @@
-mod api;
 mod app;
 mod body_cache;
 mod body_hover;
@@ -33,7 +32,6 @@ mod saved_view;
 mod scroll;
 mod shortcuts;
 mod sidebar_layout;
-mod sync;
 mod tab_state;
 mod open_tabs_store;
 mod tab_id;
@@ -50,6 +48,8 @@ mod views;
 mod window_arrangement;
 mod window_effects;
 
+// The API client and sync engine live in jait-data; these keep `crate::api` / `crate::sync` paths.
+use jait_data::{api, sync};
 use iced::{window, Size};
 
 fn main() -> iced::Result {
