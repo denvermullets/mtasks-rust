@@ -190,7 +190,7 @@ Same key, different action by context (the intended use of contexts):
 | Enter | Board/dashboard edit issue, Inbox open, confirm-accept, picker submit, palette submit, form chip open, editor commit; context chosen by ordering in app.rs |
 | Tab | Form field step, dependency-kind cycle, autocomplete accept |
 | Cmd+Up/Down | Document start/end in editors/inputs |
-| Cmd+Left/Right | Tab-unrelated; sent as `^A/^E` in Terminals |
+| Cmd+Left/Right | Sent as `^A/^E` in Terminals; text-input line start/end elsewhere (iced) |
 
 Genuine hazards:
 
@@ -214,13 +214,12 @@ Drift (code does X, `GROUPS` says Y):
 2. `/` (plain): opens Shortcuts globally and on Board; GROUPS lists only `?` for the Shortcuts page.
 3. Dashboard group is **missing**: hjkl/arrows/Enter and Shift+C (app.rs:5464-5476).
 4. Dependency maps: Esc to return is missing.
-5. "Board and list" says Esc and navigation but omits that `n` is an alias (it lists "c / n", fine) and that Enter and `e` both edit; lists `Enter` as "Open the focused issue" while the code sends `EditFocusedIssue` (same message as `e`; on Dashboard Enter also edit/open).
-6. Palette: lists Cmd+T in the Global row text but not Up/Down/Enter; lightbox (`o`, arrows) is missing entirely.
-7. Confirm modals Enter-accept, form Tab/Shift+Tab, chip keys, autocomplete Up/Down/Tab/Enter/Ctrl+P/Ctrl+N, editor Cmd+Enter are missing.
-8. Terminals group omits terminal-only Cmd+C / Cmd+V and Cmd+Shift+] / [ (pane cycle), Cmd+Backspace/Left/Right and Option+Left/Right remaps, and that most app chords are unavailable when a Terminal has focus.
-9. "Global" lists S, P, L, I, `,` as bare capitals ("S", "P"), which do mean Shift+letter (`shifted`); it also says `L` = "Labels page", ok. But `GROUPS` row "Pickers" Esc/Enter/arrows duplicate Modals, fine.
-10. Pickers row "Esc Close" is true; the `PropertyPicker` letter-keys do not exist inside the picker.
-11. Cmd+Shift+L is listed under Terminals though it is global (and Terminals-focused); Cmd+Shift+U likewise. Grouping is by feature, not by context.
+5. "Board and list" lists Enter as "Open the focused issue"; the code sends `EditFocusedIssue`, the same message as `e` (opening vs editing is whatever that message does).
+6. Command palette Up/Down/Enter are not listed (only Cmd+T is, in the Global row text). The lightbox (`o`, Left/Right) is missing entirely.
+7. Missing: confirm-modal Enter accept, form Tab/Shift+Tab and chip keys, autocomplete Up/Down/Tab/Enter/Ctrl+P/Ctrl+N, editor Cmd+Enter.
+8. The Terminals group omits terminal-only Cmd+C / Cmd+V, Cmd+Shift+] / [ (pane cycle), the Cmd+Backspace/Left/Right and Option+Left/Right remaps, and that most app chords (and all plain-key page shortcuts) are unavailable while a Terminal has focus.
+9. Global rows "S", "P", "L", "I" are Shift+letter in code (`shifted`, keys.rs:60-63); the page shows bare capitals, which reads as Shift but is not stated.
+10. Cmd+Shift+L and Cmd+Shift+U are listed under Terminals though they are global chords. Grouping is by feature, not by context.
 
 The Shortcuts page also does not mention that Cmd+M, Cmd+Q, Ctrl+Cmd+Space are OS-owned.
 
