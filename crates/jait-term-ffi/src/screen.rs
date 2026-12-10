@@ -196,7 +196,7 @@ pub(crate) struct Machine {
     terminal_id: String,
     shared: Arc<Shared>,
     emitter: Emitter,
-    emu: Option<Emulator>,
+    pub(crate) emu: Option<Emulator>,
     frame: Option<TermFrame>,
     asm: Assembler,
     /// A snapshot is expected (first attach, or a reconnect): output before it is not ours.
@@ -373,9 +373,14 @@ impl Machine {
         if let Some(f) = emu.frame(false) {
             self.frame = Some(f);
         }
-        let f = self.frame.as_ref()?;
-        let (_, _, cw, ch) = emu.size();
-        Some(TermGrid {
+        let f = self.frame.clone()?;
+        let (_, _, cw, ch) = self.emu.as_ref()?.size();
+        Some(self.make_grid(&f, cw, ch, holder))
+    }
+
+    /// A grid from a frame (the live one or a scrolled view of history).
+    pub(crate) fn make_grid(&self, f: &TermFrame, cw: u32, ch: u32, holder: GridHolder) -> TermGrid {
+        TermGrid {
             host_id: self.host_id.clone(),
             terminal_id: self.terminal_id.clone(),
             cols: f.cols,
@@ -401,7 +406,7 @@ impl Machine {
             stale: self.shared.stale.load(Ordering::SeqCst),
             seq: self.last_seq,
             holder,
-        })
+        }
     }
 }
 
@@ -452,8 +457,8 @@ fn expand_row(row: &jait_term::RowData, f: &TermFrame) -> GridRow {
 }
 
 /// One attached Terminal.
-struct Actor {
-    owner: Owner<Machine>,
+pub(crate) struct Actor {
+    pub(crate) owner: Owner<Machine>,
     shared: Arc<Shared>,
 }
 
@@ -471,7 +476,7 @@ pub(crate) struct ScreenStore {
     inner: Mutex<Inner>,
     emitter: Emitter,
     /// How the Host names this phone in the Input holder (see `set_device_name`).
-    device_name: Mutex<Option<String>>,
+    pub(crate) device_name: Mutex<Option<String>>,
     /// C13: which Hosts sent a VT re-emit (the "update JAIT" flag).
     pub(crate) notices: Arc<crate::version::Notices>,
 }
@@ -598,12 +603,12 @@ impl ScreenStore {
         }
     }
 
-    fn actor(&self, host_id: &str, terminal_id: &str) -> Option<Arc<Actor>> {
+    pub(crate) fn actor(&self, host_id: &str, terminal_id: &str) -> Option<Arc<Actor>> {
         self.inner.lock().unwrap().actors.get(&(host_id.to_string(), terminal_id.to_string())).cloned()
     }
 }
 
-fn holder_of(h: Option<InputHolder>, own: Option<&str>) -> GridHolder {
+pub(crate) fn holder_of(h: Option<InputHolder>, own: Option<&str>) -> GridHolder {
     let Some(h) = h else { return GridHolder { kind: GridHolderKind::Nobody, device_name: None, badge: None } };
     match h.kind {
         ClientKind::Desktop => GridHolder { kind: GridHolderKind::Desktop, device_name: None, badge: None },

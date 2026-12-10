@@ -798,6 +798,27 @@ impl Emulator {
         frame
     }
 
+    /// Rows of history above the active screen.
+    pub fn history_rows(&self) -> usize {
+        self.term.scrollback_rows().unwrap_or(0)
+    }
+
+    /// A full frame with the viewport's first row at absolute row `top` (0 is the
+    /// oldest history row; clamped so the viewport stays full). The viewport stays
+    /// there: call `follow_bottom` when done.
+    pub fn frame_at(&mut self, top: usize) -> Option<Frame> {
+        let top = top.min(self.history_rows());
+        self.term.scroll_viewport(ScrollViewport::Row(top));
+        self.force_full = true;
+        self.frame(false)
+    }
+
+    /// Put the viewport back on the active screen; the next frame is a full one.
+    pub fn follow_bottom(&mut self) {
+        self.term.scroll_viewport(ScrollViewport::Bottom);
+        self.force_full = true;
+    }
+
     /// The window title the program set.
     #[allow(dead_code)]
     pub fn title(&self) -> String {
