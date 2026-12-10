@@ -617,6 +617,7 @@ impl TermCore {
     /// and its screen is dropped. Safe on one that is not attached.
     pub fn detach(&self, host_id: String, terminal_id: String) {
         self.screen.detach(&host_id, &terminal_id);
+        self.view.drop_terminal(&host_id, &terminal_id);
     }
 
     /// Where an attach stands: waiting, ready, or failed with the Host's words.
