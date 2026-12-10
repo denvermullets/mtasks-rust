@@ -20,6 +20,7 @@ mod rename;
 mod roster;
 mod screen;
 mod secrets;
+mod start_again;
 mod unpair;
 mod version;
 mod view;
@@ -30,7 +31,7 @@ pub use changes::{TermChange, TermListener};
 pub use error::TermError;
 pub use hosts::PairedHost;
 pub use live::{ConnectionState, HostConnection};
-pub use roster::{HolderKind, HostRosterView, TabGroup, TermHolder, TermNeed, TermState, TerminalRow};
+pub use roster::{StoppedHow, HolderKind, HostRosterView, TabGroup, TermHolder, TermNeed, TermState, TerminalRow};
 pub use version::UpdateSide;
 pub use screen::{
     AttachStatus, GridCell, GridCursor, GridCursorShape, GridHolder, GridHolderKind, GridRow, TermGrid, ATTR_BOLD,

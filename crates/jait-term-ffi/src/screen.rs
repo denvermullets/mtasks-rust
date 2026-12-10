@@ -483,9 +483,31 @@ impl ScreenStore {
 
     fn attach(&self, host_id: &str, terminal_id: &str) -> Result<(), TermError> {
         let mut inner = self.inner.lock().unwrap();
+        if self.ensure_actor(&mut inner, host_id, terminal_id)? {
+            Self::send_attach(&mut inner, host_id, terminal_id);
+        }
+        Ok(())
+    }
+
+    /// C14: send `Restart` for a Terminal (attaching it first when it is not),
+    /// and make its screen wait for the new snapshot (the old one stays, stale).
+    pub(crate) fn restart_terminal(&self, host_id: &str, terminal_id: &str) -> Result<(), TermError> {
+        let mut inner = self.inner.lock().unwrap();
+        let handle = inner.handles.get(host_id).cloned().ok_or(TermError::NotConnected)?;
+        self.ensure_actor(&mut inner, host_id, terminal_id)?;
+        let id = handle.call(Call::Restart { terminal_id: terminal_id.to_string() });
+        inner.pending.insert((host_id.to_string(), id), terminal_id.to_string());
+        if let Some(a) = inner.actors.get(&(host_id.to_string(), terminal_id.to_string())) {
+            a.owner.post(|m| m.restart());
+        }
+        Ok(())
+    }
+
+    /// Make the actor for a Terminal; true when it was new.
+    fn ensure_actor(&self, inner: &mut Inner, host_id: &str, terminal_id: &str) -> Result<bool, TermError> {
         let key = (host_id.to_string(), terminal_id.to_string());
         if inner.actors.contains_key(&key) {
-            return Ok(());
+            return Ok(false);
         }
         let shared = Arc::new(Shared {
             dirty: AtomicBool::new(false),
@@ -496,8 +518,7 @@ impl ScreenStore {
         let owner = Owner::spawn("jait-term-screen", move || Machine::new(h, t, s, e))
             .map_err(|e| TermError::Setup(e.to_string()))?;
         inner.actors.insert(key, Arc::new(Actor { owner, shared }));
-        Self::send_attach(&mut inner, host_id, terminal_id);
-        Ok(())
+        Ok(true)
     }
 
     fn send_attach(inner: &mut Inner, host_id: &str, terminal_id: &str) {
