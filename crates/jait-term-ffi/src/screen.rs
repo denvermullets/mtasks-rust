@@ -213,6 +213,10 @@ pub(crate) struct Machine {
     /// Seq of the snapshot being assembled or last installed (C12: tells a
     /// catch-up snapshot from a duplicate of one already applied).
     snap_seq: Option<u64>,
+    /// A resume was sent and the Host has not answered: the first snapshot is
+    /// the Host's current state whatever its seq (a Terminal reopened fresh
+    /// while the phone was away restarts its seqs lower).
+    resuming: bool,
     /// C13: the size of the last Resize seen before a snapshot, which a VT
     /// re-emit is replayed into (the Host sends `Resize` then the re-emit).
     reemit_size: Option<Size>,
@@ -235,6 +239,7 @@ impl Machine {
             backlog: vec![],
             last_seq: 0,
             snap_seq: None,
+            resuming: false,
             reemit_size: None,
             reemit: None,
         }
@@ -257,6 +262,7 @@ impl Machine {
     /// The connection came back and a new attach was sent: the next snapshot
     /// replaces the Emulator; until it arrives the old screen stays, stale.
     fn restart(&mut self) {
+        self.resuming = false;
         self.asm = Assembler::new();
         self.awaiting = true;
         self.history_pending = false;
@@ -276,6 +282,7 @@ impl Machine {
     /// ring no longer has them, a catch-up snapshot arrives instead and replaces
     /// the screen (see `snapshot_part`).
     fn resuming(&mut self) {
+        self.resuming = true;
         self.asm = Assembler::new();
         self.history_pending = false;
         self.backlog.clear();
@@ -287,6 +294,7 @@ impl Machine {
 
     /// The Host accepted the resume (replayed or snapshot on the way).
     fn resumed(&mut self) {
+        self.resuming = false;
         if self.emu.is_some() && !self.awaiting {
             self.shared.stale.store(false, Ordering::SeqCst);
             self.changed();
@@ -361,6 +369,14 @@ impl Machine {
     }
 
     fn snapshot_part(&mut self, f: &Frame) {
+        if self.resuming && self.snap_seq.is_some_and(|s| f.seq != s) {
+            // First snapshot since the resume, from a Host whose seqs restarted: it replaces ours.
+            self.snap_seq = None;
+            self.asm = Assembler::new();
+            self.history_pending = false;
+            self.backlog.clear();
+            self.awaiting = true;
+        }
         match self.snap_seq {
             Some(s) if f.seq == s => {
                 // The rest of the snapshot in progress; a copy of one already applied is ignored.
@@ -745,5 +761,71 @@ impl TermCore {
     /// says `ThisPhone` instead of `OtherDevice`.
     pub fn set_device_name(&self, name: Option<String>) {
         *self.screen.device_name.lock().unwrap() = name;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::changes::start_dispatcher;
+    use jait_proto::envelope::split_snapshot;
+
+    const ID: &str = "0b0c2a4e-6f3a-4a52-9d44-2f6f0a1d7c10";
+
+    fn machine() -> Machine {
+        let shared = Arc::new(Shared {
+            dirty: AtomicBool::new(false),
+            status: Mutex::new(AttachStatus::Waiting),
+            stale: AtomicBool::new(false),
+            has_screen: AtomicBool::new(false),
+            seq: AtomicU64::new(0),
+        });
+        let emitter = start_dispatcher(Default::default()).unwrap();
+        Machine::new("h".into(), ID.into(), shared, emitter)
+    }
+
+    fn snapshot_frames(text: &str, seq: u64) -> Vec<Frame> {
+        let mut e = Emulator::new(40, 5, 100, &default_theme(), |_| {}, |_| {});
+        e.feed(text.as_bytes());
+        let s = e.snapshot().unwrap();
+        split_snapshot(ID, seq, &s.bytes, s.ready_offset).unwrap()
+    }
+
+    fn first_line(m: &mut Machine) -> String {
+        let holder = GridHolder { kind: GridHolderKind::Nobody, device_name: None, badge: None };
+        let g = m.grid(holder).unwrap();
+        g.rows.iter().map(|r| r.cells.iter().map(|c| c.text.as_str()).collect::<String>().trim_end().to_string()).find(|l| !l.is_empty()).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_resume_snapshot_from_a_host_whose_seqs_restarted_replaces_the_screen() {
+        let mut m = machine();
+        for f in snapshot_frames("old screen", 500) {
+            m.frame(f);
+        }
+        assert_eq!((first_line(&mut m), m.last_seq), ("old screen".to_string(), 500));
+        m.resuming();
+        for f in snapshot_frames("fresh screen", 7) {
+            m.frame(f);
+        }
+        assert_eq!((first_line(&mut m), m.last_seq), ("fresh screen".to_string(), 7));
+        m.resumed();
+        // A copy of the same snapshot (hello resume plus Call::Resume) changes nothing.
+        for f in snapshot_frames("fresh screen", 7) {
+            m.frame(f);
+        }
+        assert_eq!(first_line(&mut m), "fresh screen");
+    }
+
+    #[test]
+    fn a_stale_lower_snapshot_outside_a_resume_is_ignored() {
+        let mut m = machine();
+        for f in snapshot_frames("current", 500) {
+            m.frame(f);
+        }
+        for f in snapshot_frames("stale", 7) {
+            m.frame(f);
+        }
+        assert_eq!((first_line(&mut m), m.last_seq), ("current".to_string(), 500));
     }
 }
