@@ -189,6 +189,19 @@ impl Rig {
         panic!("never saw {what}: {:?}", self.core.host_roster("mac-1".into()));
     }
 
+    /// Callbacks are delivered on the dispatcher thread after the view has already changed,
+    /// so a count read right after `until` can lag: wait for it to pass `above`.
+    async fn changes_above(&self, above: usize, what: &str) -> usize {
+        for _ in 0..500 {
+            let n = self.roster_changes();
+            if n > above {
+                return n;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("no Roster callback for {what}: still {} (needed > {above})", self.roster_changes());
+    }
+
     fn roster_changes(&self) -> usize {
         self.changes.0.lock().unwrap().iter().filter(|c| **c == TermChange::Roster).count()
     }
@@ -249,12 +262,11 @@ async fn live_changes_fire_the_callback_and_update_the_view() {
     r.tabs(&[("t1", "Work")]).await;
     r.core.connect().unwrap();
     r.until("tabs", |v| v.has_tabs && v.tabs.len() == 1).await;
-    let before = r.roster_changes();
-    assert!(before > 0);
+    let before = r.changes_above(0, "the first roster").await;
 
     let id = r.create("t1", "a1").await;
     r.until("created", |v| v.tabs[0].terminals.len() == 1).await;
-    assert!(r.roster_changes() > before);
+    r.changes_above(before, "the created terminal").await;
 
     let r2 = r.desktop.call(Call::Rename { terminal_id: id.clone(), name: "renamed".into() }).await;
     assert!(matches!(r2.outcome, Outcome::Ok(_)));
