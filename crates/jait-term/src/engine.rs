@@ -544,7 +544,7 @@ fn reader(fd: OwnedFd, stop_r: OwnedFd, tx: Sender<Cmd>, inflight: Arc<AtomicU64
         match file.read(&mut buf) {
             // A signal can interrupt the read; that is not the shell ending.
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Ok(0) | Err(_) => {| Err(_) => {
+            Ok(0) | Err(_) => {
                 let _ = tx.send(Cmd::Exited);
                 return;
             }
