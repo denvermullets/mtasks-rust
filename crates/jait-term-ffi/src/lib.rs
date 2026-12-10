@@ -19,6 +19,7 @@ mod pairing;
 mod rename;
 mod roster;
 mod screen;
+mod scrollback;
 mod secrets;
 mod unpair;
 pub mod terminal_thread;
@@ -35,6 +36,7 @@ pub use screen::{
 };
 pub use pairing::{parse_pair_code, PairListener, PairProgress, PairTarget, RefuseKind};
 pub use unpair::{HostCheck, UnpairAllReport};
+pub use scrollback::{LinkSpan, ScrolledGrid, TermLink};
 pub use secrets::{SecretStore, SecretStoreError};
 
 use std::path::PathBuf;
