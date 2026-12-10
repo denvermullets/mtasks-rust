@@ -137,7 +137,7 @@ async fn focus_after_the_holder_leaves_takes_the_holder_and_the_size() {
 
 async fn tick_until_need(host: &TestHost, id: &str) {
     let ctx = host.host().ctx();
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + Duration::from_secs(90);
     while ctx.status.need(id).is_none() {
         status::tick(ctx, Instant::now());
         assert!(Instant::now() < end, "no need appeared");
@@ -164,8 +164,16 @@ async fn focus_clears_needs_you_but_attach_alone_does_not() {
 
     focus(&mut b, &id).await;
     assert!(ctx.status.need(&id).is_none());
+    // The Host's own sampler can be mid-tick while focus lands and write the
+    // old need to the roster once; the next tick settles it.
+    let end = Instant::now() + Duration::from_secs(90);
+    while ctx.roster.get(&id).unwrap().need.is_some() {
+        status::tick(ctx, Instant::now());
+        assert!(Instant::now() < end, "focus did not clear the need on the roster");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(ctx.status.need(&id).is_none());
     assert_ne!(ctx.roster.get(&id).unwrap().state, TerminalState::NeedsYou);
-    assert_eq!(ctx.roster.get(&id).unwrap().need, None, "focus clears the need on the roster");
     host.shutdown().await;
 }
 

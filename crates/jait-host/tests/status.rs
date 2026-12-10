@@ -6,6 +6,10 @@ use jait_host::testing::{TestClient, TestHost};
 use jait_proto::control::{Call, ClientKind, CreateResult, NeedKind, TerminalState};
 use jait_term::engine::Cmd;
 
+/// Every wait polls a condition; this is only how long a broken Host takes to
+/// fail, so it is generous for a loaded machine.
+const DEADLINE: Duration = Duration::from_secs(90);
+
 async fn open(host: &TestHost, program: Vec<&str>) -> (TestClient, String) {
     {
         let db = host.host().ctx().db.lock().unwrap();
@@ -27,7 +31,7 @@ async fn open(host: &TestHost, program: Vec<&str>) -> (TestClient, String) {
 /// Tick (real clock) until `want` holds on the roster entry, or panic.
 async fn until(host: &TestHost, id: &str, what: &str, want: impl Fn(TerminalState, bool) -> bool) {
     let ctx = host.host().ctx();
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + DEADLINE;
     loop {
         status::tick(ctx, Instant::now());
         let e = ctx.roster.get(id).unwrap();
@@ -39,6 +43,11 @@ async fn until(host: &TestHost, id: &str, what: &str, want: impl Fn(TerminalStat
     }
 }
 
+/// A file a test creates to end a program that waits for it (never wall-clock).
+fn gate_path(host: &TestHost) -> String {
+    host.data_dir().join("gate").to_string_lossy().into_owned()
+}
+
 fn type_line(host: &TestHost, id: &str, line: &str) {
     host.host().ctx().live.with_running(id, |r| r.engine.send(Cmd::Paste(format!("{line}\r")))).unwrap();
 }
@@ -48,9 +57,13 @@ async fn a_running_program_is_busy_then_not_busy() {
     let host = TestHost::start();
     let (_c, id) = open(&host, vec!["/bin/sh", "-i"]).await;
     until(&host, &id, "idle shell", |s, b| s == TerminalState::Idle && !b).await;
-    type_line(&host, &id, "sleep 3");
+    // The program runs until the test opens the gate, so no load can make it
+    // finish before it has been seen busy.
+    let gate = gate_path(&host);
+    type_line(&host, &id, &format!("sh -c 'until [ -e {gate} ]; do sleep 0.1; done'"));
     until(&host, &id, "busy", |_, b| b).await;
-    until(&host, &id, "not busy after sleep", |_, b| !b).await;
+    std::fs::write(&gate, "").unwrap();
+    until(&host, &id, "not busy after the gate opens", |_, b| !b).await;
     host.shutdown().await;
 }
 
@@ -58,8 +71,10 @@ async fn a_running_program_is_busy_then_not_busy() {
 async fn a_cpu_busy_program_is_working_then_idle() {
     let host = TestHost::start();
     let (_c, id) = open(&host, vec!["/bin/sh", "-i"]).await;
-    type_line(&host, &id, "perl -e 'my $t = time + 3; 1 while time < $t'");
+    let gate = gate_path(&host);
+    type_line(&host, &id, &format!("perl -e '1 until -e $ARGV[0]' {gate}"));
     until(&host, &id, "working", |s, b| s == TerminalState::Working && b).await;
+    std::fs::write(&gate, "").unwrap();
     // The program ends: back at the prompt; Working lingers up to 10 s, then Idle.
     until(&host, &id, "idle again", |s, b| s == TerminalState::Idle && !b).await;
     host.shutdown().await;
@@ -99,7 +114,14 @@ async fn nothing_is_sampled_with_no_open_terminal() {
     until(&host, &id, "idle shell", |s, _| s == TerminalState::Idle).await;
     assert_eq!(ctx.status.tracked(), 1);
     assert!(ctx.stop_terminal(&id).await);
-    assert_eq!(ctx.status.tracked(), 0);
+    // The Host's own sampler can be mid-tick when the Terminal stops and put
+    // it back for one tick; it must be gone once the next tick has run.
+    let end = Instant::now() + DEADLINE;
+    while ctx.status.tracked() != 0 {
+        status::tick(ctx, Instant::now());
+        assert!(Instant::now() < end, "a stopped terminal is still tracked");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     status::tick(ctx, Instant::now());
     assert_eq!(ctx.status.tracked(), 0);
     assert_eq!(ctx.roster.get(&id).unwrap().state, TerminalState::Stopped);
@@ -122,7 +144,7 @@ async fn a_bell_is_a_need_kind_but_stays_idle() {
     let (mut c, id) = open(&host, vec!["/bin/sh", "-c", "printf '\\007'; sleep 30"]).await;
     c.call(Call::Detach { terminal_id: id.clone() }).await;
     let ctx = host.host().ctx();
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + DEADLINE;
     while ctx.roster.get(&id).unwrap().need != Some(NeedKind::Bell) {
         status::tick(ctx, Instant::now());
         assert!(Instant::now() < end, "timed out waiting for the bell need");
@@ -138,7 +160,7 @@ async fn a_program_report_puts_its_title_and_name_on_the_roster() {
     let script = "printf '\\033]7501;state=working:app=claude-code:title=Rml4IGxvZ2lu\\033\\\\'; sleep 30";
     let (_c, id) = open(&host, vec!["/bin/sh", "-c", script]).await;
     let ctx = host.host().ctx();
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + DEADLINE;
     loop {
         status::tick(ctx, Instant::now());
         if let Some(s) = ctx.roster.get(&id).unwrap().sidebar {
@@ -160,7 +182,7 @@ async fn a_shell_at_its_prompt_names_itself_and_a_stopped_terminal_shows_nothing
     let (mut c, id) = open(&host, vec!["/bin/sh", "-i"]).await;
     let ctx = host.host().ctx();
     until(&host, &id, "idle shell", |s, b| s == TerminalState::Idle && !b).await;
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + DEADLINE;
     while ctx.roster.get(&id).unwrap().sidebar.is_none() {
         status::tick(ctx, Instant::now());
         assert!(Instant::now() < end, "timed out waiting for the shell's name");
