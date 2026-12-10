@@ -1159,8 +1159,9 @@ fn git_bar<'a>(slot: usize, g: GitBarView) -> Element<'a, Message> {
     }
 
     let mut counts = row![].spacing(8).align_y(iced::Alignment::Center);
+    let conflicts = if s.conflicted == 1 { "conflict" } else { "conflicts" };
     let parts = [
-        (s.conflicted, "conflicted", t::danger()),
+        (s.conflicted, conflicts, t::danger()),
         (s.staged, "staged", t::priority_low()),
         (s.modified, "modified", t::warning()),
         (s.untracked, "untracked", t::text_muted()),
