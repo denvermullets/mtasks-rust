@@ -41,4 +41,7 @@ pub enum TermError {
     /// The Host refused or failed to create the Terminal.
     #[error("could not create the Terminal: {0}")]
     CreateFailed(String),
+    /// The key is not one the Host can type (empty character, F13 and up).
+    #[error("that key cannot be sent")]
+    InvalidKey,
 }
