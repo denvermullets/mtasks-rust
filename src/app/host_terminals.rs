@@ -92,6 +92,22 @@ impl App {
         }
     }
 
+    /// JRST-879: a shell that exits by itself (`exit`, Ctrl-D) closes its
+    /// Terminal and Pane, with no Restart-or-Close notice. Nothing runs in it,
+    /// so the Close is already confirmed. A key whose Close is still pending is
+    /// not sent again on the next roster event.
+    pub(super) fn close_exited_terminals(&mut self, exited: &HashSet<String>) {
+        for key in exited {
+            let closing = self.host_calls.values().any(|c| matches!(c, HostCall::Close { key: k } if k == key));
+            if closing {
+                continue;
+            }
+            if let Some(id) = self.terminals.id_of_key(key) {
+                self.host_close(id, true);
+            }
+        }
+    }
+
     /// Everything the Host side of Terminals does after a Host event or a
     /// strip change: answers to tracked calls, the strip's calls, and the
     /// roster reconcile.

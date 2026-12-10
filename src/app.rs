@@ -9357,6 +9357,7 @@ impl App {
                     } else {
                         Default::default()
                     };
+                    self.close_exited_terminals(&exited);
                     self.terminals.set_host_exited(exited);
                 }
                 if lost {
