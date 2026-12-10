@@ -213,6 +213,11 @@ pub(crate) struct Machine {
     /// Seq of the snapshot being assembled or last installed (C12: tells a
     /// catch-up snapshot from a duplicate of one already applied).
     snap_seq: Option<u64>,
+    /// C13: the size of the last Resize seen before a snapshot, which a VT
+    /// re-emit is replayed into (the Host sends `Resize` then the re-emit).
+    reemit_size: Option<Size>,
+    /// A VT re-emit being replayed (its parts share one seq).
+    reemit: Option<(Emulator, u64)>,
 }
 
 impl Machine {
@@ -230,6 +235,8 @@ impl Machine {
             backlog: vec![],
             last_seq: 0,
             snap_seq: None,
+            reemit_size: None,
+            reemit: None,
         }
     }
 
@@ -256,6 +263,7 @@ impl Machine {
         self.backlog.clear();
         self.snap_seq = None;
         self.shared.has_screen.store(false, Ordering::SeqCst);
+        self.reemit = None;
         if self.emu.is_some() {
             self.shared.stale.store(true, Ordering::SeqCst);
         } else {
@@ -314,6 +322,9 @@ impl Machine {
                 self.changed();
             }
             Body::Resize(size) => {
+                if self.awaiting {
+                    self.reemit_size = Some(size);
+                }
                 if self.awaiting || f.seq <= self.last_seq {
                     return;
                 }
@@ -324,8 +335,28 @@ impl Machine {
                 }
                 self.changed();
             }
-            // A VT re-emit is the version-mismatch fallback: C13 decodes it.
+            Body::VtReemit { end, ref data } if self.awaiting => self.reemit_part(f.seq, end, data),
             Body::VtReemit { .. } => {}
+        }
+    }
+
+    /// The version-mismatch fallback (ADR 0009): the Host re-emits the screen as
+    /// VT bytes, which a fresh Emulator at the Resize frame's size replays.
+    /// No history, and the Host is flagged through `AttachResult::reemit`.
+    fn reemit_part(&mut self, seq: u64, end: bool, data: &[u8]) {
+        if !matches!(&self.reemit, Some((_, s)) if *s == seq) {
+            let size = self.reemit_size.unwrap_or(Size { cols: 80, rows: 24, cell_w: 8, cell_h: 16 });
+            let mut emu = Emulator::new(size.cols, size.rows, SCROLLBACK_ROWS, &default_theme(), |_| {}, |_| {});
+            apply_resize(Some(&mut emu), size);
+            self.reemit = Some((emu, seq));
+        }
+        if let Some((emu, _)) = &mut self.reemit {
+            emu.feed(data);
+        }
+        if end {
+            if let Some((emu, seq)) = self.reemit.take() {
+                self.install(emu, seq);
+            }
         }
     }
 
@@ -500,11 +531,13 @@ pub(crate) struct ScreenStore {
     emitter: Emitter,
     /// How the Host names this phone in the Input holder (see `set_device_name`).
     device_name: Mutex<Option<String>>,
+    /// C13: which Hosts sent a VT re-emit (the "update JAIT" flag).
+    pub(crate) notices: Arc<crate::version::Notices>,
 }
 
 impl ScreenStore {
     pub(crate) fn new(emitter: Emitter) -> Self {
-        Self { inner: Default::default(), emitter, device_name: Default::default() }
+        Self { inner: Default::default(), notices: Arc::new(crate::version::Notices::new(emitter.clone())), emitter, device_name: Default::default() }
     }
 
     fn attach(&self, host_id: &str, terminal_id: &str) -> Result<(), TermError> {
@@ -558,6 +591,7 @@ impl ScreenStore {
     fn detach(&self, host_id: &str, terminal_id: &str) {
         let mut inner = self.inner.lock().unwrap();
         if inner.actors.remove(&(host_id.to_string(), terminal_id.to_string())).is_some() {
+            self.notices.detach(host_id, terminal_id);
             if let Some(h) = inner.handles.get(host_id) {
                 h.call(Call::Detach { terminal_id: terminal_id.to_string() });
             }
@@ -570,6 +604,7 @@ impl ScreenStore {
         inner.handles.remove(host_id);
         inner.actors.retain(|k, _| k.0 != host_id);
         inner.pending.retain(|k, _| k.0 != host_id);
+        self.notices.forget(host_id);
     }
 
     /// The `Live` consumer. Runs inline on the connection task: no blocking.
@@ -613,7 +648,9 @@ impl ScreenStore {
                 if resume {
                     match &r.outcome {
                         Outcome::Ok(_) => {
-                            let _ = r.result_as::<ResumeResult>(); // C13 reads `reemit`
+                            if let Some(res) = r.result_as::<ResumeResult>() {
+                                self.notices.set(host_id, &terminal, res.reemit);
+                            }
                             a.owner.post(|m| m.resumed());
                         }
                         // Not Open on the Host any more: start it again with a fresh attach.
@@ -626,8 +663,10 @@ impl ScreenStore {
                 }
                 match &r.outcome {
                     Outcome::Ok(_) => {
-                        // C13 reads `AttachResult::reemit` here.
-                        let _ = r.result_as::<AttachResult>();
+                        // C13: the Host fell back to a VT re-emit (its snapshot format is newer).
+                        if let Some(res) = r.result_as::<AttachResult>() {
+                            self.notices.set(host_id, &terminal, res.reemit);
+                        }
                     }
                     Outcome::Err(e) => {
                         let msg = e.message.clone();
