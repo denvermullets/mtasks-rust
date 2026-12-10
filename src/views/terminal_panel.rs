@@ -1216,14 +1216,13 @@ fn git_files<'a>(s: &GitStatus) -> Element<'a, Message> {
         );
         for f in files.iter().take(GIT_FILES_MAX) {
             let letter = f.change.map_or(if title == "Conflicts" { "U" } else { "?" }, |c| c.letter());
-            let mut line = row![
-                text(letter).size(11).color(color).width(Length::Fixed(12.0)),
-                text(f.path.clone())
-                    .size(12)
-                    .color(t::text_primary())
-                    .width(Length::Fill)
-                    .wrapping(iced::widget::text::Wrapping::None),
-            ]
+            // A long path clips before the line counts and scrolls sideways.
+            let path = crate::views::scrollbar::with_direction(
+                text(f.path.clone()).size(12).color(t::text_primary()).wrapping(iced::widget::text::Wrapping::None),
+                scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(2).scroller_width(2).margin(0)),
+            )
+            .width(Length::Fill);
+            let mut line = row![text(letter).size(11).color(color).width(Length::Fixed(12.0)), path]
             .spacing(6)
             .align_y(iced::Alignment::Center);
             if let Some((added, deleted)) = f.lines {
