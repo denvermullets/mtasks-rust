@@ -189,7 +189,11 @@ impl Mirror {
     fn frame(&mut self) -> Option<Arc<Frame>> {
         let e = self.emu.as_mut()?;
         if self.dirty || self.frame.is_none() {
-            e.invalidate();
+            // No `invalidate()` here: the Emulator rebuilds only dirty rows and
+            // reuses the rest (by `Arc`), so the Pane re-tessellates just the
+            // rows that changed. Forcing a full frame on every echo rebuilt and
+            // redrew every row per keystroke. Resize, theme, selection and
+            // viewport moves already force a full frame inside the Emulator.
             if let Some(f) = e.frame(false) {
                 self.frame = Some(Arc::new(f));
             }
@@ -494,6 +498,20 @@ mod tests {
         let mut frames = vec![Envelope::new(ID, seq, Body::Resize(size))];
         frames.extend(split_reemit(ID, seq, &jait_term::reemit::encode(e)).unwrap());
         encode(frames)
+    }
+
+    #[test]
+    fn an_echo_rebuilds_only_the_rows_it_touched() {
+        let mut h = host();
+        h.feed(b"one\r\ntwo\r\nthree\r\n$ ");
+        let mut m = Mirrors::default();
+        m.plan(&want());
+        m.on_binary(&snapshot_msgs(&mut h, 3), &theme());
+        let before = m.frame(ID).unwrap();
+        assert!(m.on_binary(&encode(split_output(ID, 4, b"x").unwrap()), &theme()));
+        let after = m.frame(ID).unwrap();
+        let changed = crate::views::terminal_panel::changed_rows(&before.rows, &after.rows);
+        assert_eq!(changed, vec![3], "only the prompt row is rebuilt, so only its Pane cache clears");
     }
 
     #[test]
