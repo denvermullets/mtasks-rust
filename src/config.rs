@@ -141,6 +141,10 @@ pub struct Config {
     /// `window_effects::MAX_BLUR_RADIUS`). Device-wide, local-only, applied live.
     #[serde(default = "default_window_blur")]
     pub window_blur: u8,
+    /// The window's size and position when the app last quit (JRST-769).
+    /// Device-wide, local-only; `None` opens at the default.
+    #[serde(default)]
+    pub window_frame: Option<crate::window_frame::WindowFrame>,
     /// Self-update state that must survive a relaunch (`[updater]`).
     #[serde(default)]
     pub updater: UpdaterConfig,
@@ -354,6 +358,7 @@ impl Default for Config {
             terminal_panel_width: None,
             window_opacity: default_window_opacity(),
             window_blur: default_window_blur(),
+            window_frame: None,
             updater: UpdaterConfig::default(),
         }
     }
@@ -642,6 +647,17 @@ mod tests {
         assert!(back.project_cards_stacked);
         assert_eq!(back.terminal_dock, "right");
         assert_eq!(back.terminal_panel_width, Some(512.0));
+    }
+
+    #[test]
+    fn window_frame_defaults_to_none_and_round_trips() {
+        use crate::window_frame::WindowFrame;
+        let old: Config = toml::from_str("api_base_url = \"http://x\"\n").unwrap();
+        assert_eq!(old.window_frame, None);
+        let frame = WindowFrame { width: 1300.0, height: 850.0, x: Some(-40.0), y: Some(25.0) };
+        let cfg = Config { window_frame: Some(frame), ..Default::default() };
+        let back: Config = toml::from_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
+        assert_eq!(back.window_frame, Some(frame));
     }
 
     #[test]

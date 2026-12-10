@@ -48,6 +48,7 @@ mod wake;
 mod views;
 mod window_arrangement;
 mod window_effects;
+mod window_frame;
 
 // The API client and sync engine live in jait-data; these keep `crate::api` / `crate::sync` paths.
 use jait_data::{api, sync};
@@ -59,6 +60,7 @@ fn main() -> iced::Result {
     theme::set_by_key(&cfg.theme);
     theme::set_window_opacity(cfg.window_opacity);
     let font_key = cfg.font;
+    let frame = window_frame::launch(cfg.window_frame.as_ref(), &window_frame::displays());
     let mut app = iced::application(app::App::new, app::App::update, app::App::view)
         .title(app::App::title);
     for bytes in fonts::FONT_BYTES {
@@ -72,8 +74,12 @@ fn main() -> iced::Result {
         .theme(app::App::theme)
         .style(app::App::style)
         .window(window::Settings {
-            size: Size::new(1100.0, 700.0),
-            min_size: Some(Size::new(800.0, 500.0)),
+            size: Size::new(frame.width, frame.height),
+            position: match frame.position {
+                Some((x, y)) => window::Position::Specific(iced::Point::new(x, y)),
+                None => window::Position::Default,
+            },
+            min_size: Some(Size::new(window_frame::MIN_SIZE.0, window_frame::MIN_SIZE.1)),
             // Always transparent so Settings' window opacity applies live; at
             // 100% every pixel is painted opaque (see `App::style`).
             transparent: true,

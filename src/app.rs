@@ -63,6 +63,7 @@ fn leaves_terminal_list_alone(m: &Message) -> bool {
             | Message::Tab(TabMessage::DragMove(_))
             | Message::PaletteMove(_)
             | Message::ToastTick
+            | Message::WindowMoved(_)
     )
 }
 
@@ -78,6 +79,8 @@ pub enum Message {
     /// Tab bar actions; handled in `app/tab_update.rs`.
     Tab(TabMessage),
     WindowResized(iced::Size),
+    /// The window's top-left moved, in logical points (saved on quit, JRST-769).
+    WindowMoved(iced::Point),
     /// Terminal panel and keys; handled in `terminal/state.rs`.
     Terminal(crate::terminal::TerminalMessage),
     /// Open a Saved view (local id) on its team's board.
@@ -1253,6 +1256,9 @@ pub struct App {
     /// Tab in view. Neither is per Tab.
     window_width: f32,
     window_height: f32,
+    /// The window's top-left, once known: the restored spot, then each move.
+    /// Saved with the size on quit (JRST-769).
+    window_position: Option<iced::Point>,
     tab_bar_offset: f32,
     /// A Tab pressed in the bar, until the pointer is released.
     tab_drag: Option<tab_update::TabDrag>,
@@ -4466,6 +4472,9 @@ impl App {
 impl App {
     pub fn new() -> (Self, Task<Message>) {
         let (config, config_error) = config::load();
+        // The same frame `main` opened the window with.
+        let launch_frame =
+            crate::window_frame::launch(config.window_frame.as_ref(), &crate::window_frame::displays());
         let mut updater = crate::updater::machine::UpdaterState::new(
             semver::Version::parse(env!("CARGO_PKG_VERSION")).expect("crate version is semver"),
         );
@@ -4626,8 +4635,9 @@ impl App {
             restored_pages: HashMap::new(),
             saved_panels: None,
             restored_panels: HashMap::new(),
-            window_width: 1100.0,
-            window_height: 700.0,
+            window_width: launch_frame.width,
+            window_height: launch_frame.height,
+            window_position: launch_frame.position.map(|(x, y)| iced::Point::new(x, y)),
             tab_bar_offset: 0.0,
             tab_drag: None,
             modifiers: keyboard::Modifiers::default(),
@@ -4839,6 +4849,23 @@ impl App {
         // the window while AppKit is still in its terminate-later loop and
         // the leftover release segfaults.
         Task::batch([update, Task::done(Message::QuitReady)])
+    }
+
+    /// Persist the window's size and position for the next launch (JRST-769).
+    /// One write per quit, and none if nothing changed.
+    fn save_window_frame(&mut self) {
+        let frame = crate::window_frame::WindowFrame {
+            width: self.window_width,
+            height: self.window_height,
+            x: self.window_position.map(|p| p.x),
+            y: self.window_position.map(|p| p.y),
+        };
+        if self.config.window_frame == Some(frame) {
+            return;
+        }
+        let mut new_cfg = self.config.clone();
+        new_cfg.window_frame = Some(frame);
+        self.save_config_change(new_cfg);
     }
 
     pub fn title(&self) -> String {
@@ -5055,6 +5082,7 @@ impl App {
             }
             iced::Event::Window(iced::window::Event::Focused) => Some(Message::WindowFocused),
             iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::WindowUnfocused),
+            iced::Event::Window(iced::window::Event::Moved(p)) => Some(Message::WindowMoved(p)),
             _ => None,
         });
 
@@ -9449,6 +9477,8 @@ impl App {
                 self.window_width = size.width;
                 self.window_height = size.height;
             }
+            // Kept in memory only; written once, on quit.
+            Message::WindowMoved(p) => self.window_position = Some(p),
             Message::WindowFocused => {
                 // A modifier released while another app had focus never arrived.
                 self.modifiers = keyboard::Modifiers::default();
@@ -9469,6 +9499,7 @@ impl App {
             Message::QuitRequested => return self.quit(),
             Message::QuitConfirmed => return self.quit_with(true),
             Message::QuitReady => {
+                self.save_window_frame();
                 if let Some(ack) = self.claude_flush_ack.take() {
                     // A flush is one short transaction; never hold the quit longer than this.
                     ack.wait(std::time::Duration::from_secs(3));
@@ -11872,6 +11903,7 @@ mod tests {
         assert!(alone(&M::SidebarDragMove(10.0)));
         assert!(alone(&M::HoverCardEntered));
         assert!(alone(&M::Tab(super::TabMessage::DragMove(3.0))));
+        assert!(alone(&M::WindowMoved(iced::Point::new(1.0, 1.0))));
         // Anything that can change a Need, focus, Tab or Terminal rebuilds.
         assert!(!alone(&M::GoToNextNeedsYouTerminal));
         assert!(!alone(&M::ToggleTerminalsSection));
