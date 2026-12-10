@@ -371,3 +371,65 @@ async fn a_reconnect_attaches_again_and_the_screen_catches_up() {
     r.desktop_holds(&id, 64, 21).await;
     r.grid_where(&id, "64x21 after reconnect", |g| g.cols == 64 && g.rows.len() == 21 && !g.stale).await;
 }
+
+// ---- C12 (JRAN-179): resume from last_seq, or a catch-up snapshot ----
+
+/// Reads one line at a time and reports it, so the desktop can make output while the phone is away.
+const ECHO: &str = "while read l; do echo \"got-$l\"; done; sleep 60";
+
+impl Rig {
+    async fn say(&mut self, id: &str, line: &str) {
+        let r = self.desktop.call(Call::Paste { terminal_id: id.into(), text: format!("{line}\n") }).await;
+        assert!(matches!(r.outcome, Outcome::Ok(_)), "{r:?}");
+    }
+
+    /// What a fresh attach shows (the Host's own screen), through a second attach of the same Terminal after a detach.
+    async fn host_screen(&self, id: &str, wait_for: &str) -> Vec<String> {
+        self.core.detach("mac-1".into(), id.into());
+        self.core.attach("mac-1".into(), id.into()).unwrap();
+        let g = self.grid_where(id, "a fresh screen", |g| text(g).iter().any(|l| l == wait_for) && !g.history_loading).await;
+        text(&g)
+    }
+}
+
+async fn away_then_back(tag: &str, ring: Option<usize>, lines: usize) {
+    let mut r = rig(tag).await;
+    if let Some(b) = ring {
+        r.host.as_ref().unwrap().ctx().live.set_ring_bytes(b);
+    }
+    let id = r.terminal(ECHO).await;
+    r.core.connect().unwrap();
+    r.core.attach("mac-1".into(), id.clone()).unwrap();
+    r.grid_where(&id, "the screen", |g| g.cols > 0).await;
+    r.desktop_holds(&id, 80, 24).await;
+    r.say(&id, "before").await;
+    r.grid_where(&id, "before", |g| text(g).iter().any(|l| l == "got-xbefore") && !g.history_loading).await;
+    let seq_before = r.core.grid("mac-1".into(), id.clone()).unwrap().seq;
+
+    // The phone's socket drops; the Terminal keeps producing output.
+    r.core.disconnect();
+    r.wait_for(|s| matches!(s, ConnectionState::Idle), "idle").await;
+    for i in 0..lines {
+        r.say(&id, &format!("away{i}")).await;
+    }
+    let last = format!("got-away{}", lines - 1);
+    r.core.connect().unwrap();
+    let g = r.grid_where(&id, "caught up", |g| !g.stale && text(g).iter().any(|l| *l == last)).await;
+    assert!(g.seq > seq_before);
+    let resumed = text(&g);
+    r.grid_where(&id, "history", |g| !g.history_loading).await;
+    let resumed = if resumed.len() == 0 { resumed } else { text(&r.core.grid("mac-1".into(), id.clone()).unwrap()) };
+    // The grid after resume equals the Host's.
+    assert_eq!(resumed, r.host_screen(&id, &last).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn missed_output_replays_from_the_ring_and_the_grid_matches() {
+    away_then_back("resume-ring", None, 5).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn output_gone_from_the_ring_arrives_as_a_catch_up_snapshot() {
+    // A tiny ring: the missed frames are evicted, so the Host sends a snapshot instead.
+    away_then_back("resume-snap", Some(200), 40).await;
+}

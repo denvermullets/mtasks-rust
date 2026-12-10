@@ -13,11 +13,12 @@
 //! machine is [`Machine`].
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use jait_host_client::connection::{Event, Handle};
-use jait_proto::control::{AttachResult, Call, ClientKind, InputHolder, Outcome, RequestId};
+use jait_proto::control::{AttachResult, Call, ResumeResult, ClientKind, InputHolder, Outcome, RequestId};
 use jait_proto::envelope::{Assembler, Body, Frame, Progress, Size};
 use jait_term::engine::emulator::Emulator;
 use jait_term::{CursorShape, Frame as TermFrame, TermTheme};
@@ -181,6 +182,10 @@ struct Shared {
     dirty: AtomicBool,
     status: Mutex<AttachStatus>,
     stale: AtomicBool,
+    /// A screen exists (the resume point below is meaningful).
+    has_screen: AtomicBool,
+    /// The Host's seq the screen is current as of (C12: sent in `hello` to resume).
+    seq: AtomicU64,
 }
 
 /// An event after the snapshot, replayed onto the full Emulator when the
@@ -205,6 +210,9 @@ pub(crate) struct Machine {
     history_pending: bool,
     backlog: Vec<Later>,
     last_seq: u64,
+    /// Seq of the snapshot being assembled or last installed (C12: tells a
+    /// catch-up snapshot from a duplicate of one already applied).
+    snap_seq: Option<u64>,
 }
 
 impl Machine {
@@ -221,6 +229,7 @@ impl Machine {
             history_pending: false,
             backlog: vec![],
             last_seq: 0,
+            snap_seq: None,
         }
     }
 
@@ -245,11 +254,40 @@ impl Machine {
         self.awaiting = true;
         self.history_pending = false;
         self.backlog.clear();
+        self.snap_seq = None;
+        self.shared.has_screen.store(false, Ordering::SeqCst);
         if self.emu.is_some() {
             self.shared.stale.store(true, Ordering::SeqCst);
         } else {
             *self.shared.status.lock().unwrap() = AttachStatus::Waiting;
         }
+    }
+
+    /// The connection came back and the screen is kept: a `Resume` was sent from
+    /// `last_seq`. Replayed frames after it are applied in order; if the Host's
+    /// ring no longer has them, a catch-up snapshot arrives instead and replaces
+    /// the screen (see `snapshot_part`).
+    fn resuming(&mut self) {
+        self.asm = Assembler::new();
+        self.history_pending = false;
+        self.backlog.clear();
+        self.awaiting = false;
+        if self.emu.is_some() {
+            self.shared.stale.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The Host accepted the resume (replayed or snapshot on the way).
+    fn resumed(&mut self) {
+        if self.emu.is_some() && !self.awaiting {
+            self.shared.stale.store(false, Ordering::SeqCst);
+            self.changed();
+        }
+    }
+
+    fn set_seq(&mut self, seq: u64) {
+        self.last_seq = seq;
+        self.shared.seq.store(seq, Ordering::SeqCst);
     }
 
     fn mark_stale(&mut self) {
@@ -261,12 +299,12 @@ impl Machine {
 
     fn frame(&mut self, f: Frame) {
         match f.body {
-            Body::SnapshotPart { .. } if self.awaiting || self.history_pending => self.snapshot_part(&f),
+            Body::SnapshotPart { .. } => self.snapshot_part(&f),
             Body::Output(ref data) => {
                 if self.awaiting || f.seq <= self.last_seq {
                     return;
                 }
-                self.last_seq = f.seq;
+                self.set_seq(f.seq);
                 if let Some(emu) = &mut self.emu {
                     emu.feed(data);
                 }
@@ -279,7 +317,7 @@ impl Machine {
                 if self.awaiting || f.seq <= self.last_seq {
                     return;
                 }
-                self.last_seq = f.seq;
+                self.set_seq(f.seq);
                 apply_resize(self.emu.as_mut(), size);
                 if self.history_pending {
                     self.backlog.push(Later::Resize(size));
@@ -287,11 +325,30 @@ impl Machine {
                 self.changed();
             }
             // A VT re-emit is the version-mismatch fallback: C13 decodes it.
-            Body::VtReemit { .. } | Body::SnapshotPart { .. } => {}
+            Body::VtReemit { .. } => {}
         }
     }
 
     fn snapshot_part(&mut self, f: &Frame) {
+        match self.snap_seq {
+            Some(s) if f.seq == s => {
+                // The rest of the snapshot in progress; a copy of one already applied is ignored.
+                if !(self.awaiting || self.history_pending) {
+                    return;
+                }
+            }
+            Some(s) if f.seq < s => return,
+            Some(_) => {
+                // A newer snapshot (resume fallback, or a catch-up after the backlog cap):
+                // it replaces the screen; the old one stays until its READY part.
+                self.asm = Assembler::new();
+                self.history_pending = false;
+                self.backlog.clear();
+                self.awaiting = true;
+                self.snap_seq = Some(f.seq);
+            }
+            None => self.snap_seq = Some(f.seq),
+        }
         match self.asm.push(f) {
             Err(e) => self.fail(format!("bad snapshot: {e}")),
             Ok(Progress::Pending) => {}
@@ -328,7 +385,8 @@ impl Machine {
     fn install(&mut self, emu: Emulator, seq: u64) {
         self.emu = Some(emu);
         self.frame = None;
-        self.last_seq = seq;
+        self.set_seq(seq);
+        self.shared.has_screen.store(true, Ordering::SeqCst);
         self.awaiting = false;
         self.shared.stale.store(false, Ordering::SeqCst);
         *self.shared.status.lock().unwrap() = AttachStatus::Ready;
@@ -433,7 +491,8 @@ struct Inner {
     /// Attached (wanted) Terminals, by (host, terminal).
     actors: HashMap<(String, String), Arc<Actor>>,
     /// Attach calls awaiting their answer.
-    pending: HashMap<(String, RequestId), String>,
+    /// (Terminal, was it a `Resume`).
+    pending: HashMap<(String, RequestId), (String, bool)>,
 }
 
 pub(crate) struct ScreenStore {
@@ -458,6 +517,8 @@ impl ScreenStore {
             dirty: AtomicBool::new(false),
             status: Mutex::new(AttachStatus::Waiting),
             stale: AtomicBool::new(false),
+            has_screen: AtomicBool::new(false),
+            seq: AtomicU64::new(0),
         });
         let (h, t, s, e) = (host_id.to_string(), terminal_id.to_string(), shared.clone(), self.emitter.clone());
         let owner = Owner::spawn("jait-term-screen", move || Machine::new(h, t, s, e))
@@ -470,8 +531,28 @@ impl ScreenStore {
     fn send_attach(inner: &mut Inner, host_id: &str, terminal_id: &str) {
         if let Some(h) = inner.handles.get(host_id) {
             let id = h.call(Call::Attach { terminal_id: terminal_id.to_string() });
-            inner.pending.insert((host_id.to_string(), id), terminal_id.to_string());
+            inner.pending.insert((host_id.to_string(), id), (terminal_id.to_string(), false));
         }
+    }
+
+    /// A Terminal with a screen picks up from its seq (the Host replays what it
+    /// still has, else sends a catch-up snapshot).
+    fn send_resume(inner: &mut Inner, host_id: &str, terminal_id: &str, last_seq: u64) {
+        if let Some(h) = inner.handles.get(host_id) {
+            let id = h.call(Call::Resume { terminal_id: terminal_id.to_string(), last_seq });
+            inner.pending.insert((host_id.to_string(), id), (terminal_id.to_string(), true));
+        }
+    }
+
+    /// `hello` resume points: each attached Terminal that has a screen, with the seq it is current as of.
+    pub(crate) fn resume_points(&self, host_id: &str) -> BTreeMap<String, u64> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .actors
+            .iter()
+            .filter(|(k, a)| k.0 == host_id && a.shared.has_screen.load(Ordering::SeqCst))
+            .map(|(k, a)| (k.1.clone(), a.shared.seq.load(Ordering::SeqCst)))
+            .collect()
     }
 
     fn detach(&self, host_id: &str, terminal_id: &str) {
@@ -498,13 +579,17 @@ impl ScreenStore {
             LiveEvent::Up(handle) => {
                 inner.handles.insert(host_id.to_string(), handle);
                 inner.pending.retain(|k, _| k.0 != host_id);
-                // C12 resumes from last_seq here; today every reconnect is a fresh attach.
                 let ids: Vec<String> = inner.actors.keys().filter(|k| k.0 == host_id).map(|k| k.1.clone()).collect();
                 for t in ids {
-                    if let Some(a) = inner.actors.get(&(host_id.to_string(), t.clone())) {
+                    let Some(a) = inner.actors.get(&(host_id.to_string(), t.clone())).cloned() else { continue };
+                    if a.shared.has_screen.load(Ordering::SeqCst) {
+                        a.owner.post(|m| m.resuming());
+                        let seq = a.shared.seq.load(Ordering::SeqCst);
+                        Self::send_resume(&mut inner, host_id, &t, seq);
+                    } else {
                         a.owner.post(|m| m.restart());
+                        Self::send_attach(&mut inner, host_id, &t);
                     }
-                    Self::send_attach(&mut inner, host_id, &t);
                 }
             }
             LiveEvent::Down => {
@@ -523,8 +608,22 @@ impl ScreenStore {
                 }
             }
             LiveEvent::Event(Event::Response(r)) => {
-                let Some(terminal) = inner.pending.remove(&(host_id.to_string(), r.id)) else { return };
-                let Some(a) = inner.actors.get(&(host_id.to_string(), terminal)) else { return };
+                let Some((terminal, resume)) = inner.pending.remove(&(host_id.to_string(), r.id)) else { return };
+                let Some(a) = inner.actors.get(&(host_id.to_string(), terminal.clone())).cloned() else { return };
+                if resume {
+                    match &r.outcome {
+                        Outcome::Ok(_) => {
+                            let _ = r.result_as::<ResumeResult>(); // C13 reads `reemit`
+                            a.owner.post(|m| m.resumed());
+                        }
+                        // Not Open on the Host any more: start it again with a fresh attach.
+                        Outcome::Err(_) => {
+                            a.owner.post(|m| m.restart());
+                            Self::send_attach(&mut inner, host_id, &terminal);
+                        }
+                    }
+                    return;
+                }
                 match &r.outcome {
                     Outcome::Ok(_) => {
                         // C13 reads `AttachResult::reemit` here.

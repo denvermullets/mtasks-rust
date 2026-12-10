@@ -200,8 +200,8 @@ impl TermCore {
         let screen = self.screen.clone();
         l.add_consumer(Arc::new(move |host_id, ev| screen.on_live(host_id, ev)));
         let store = self.roster.clone();
-        // C8 adds the per-Terminal seqs here.
-        l.set_resume_provider(Arc::new(move |host_id| (Default::default(), store.revision(host_id))));
+        let screen = self.screen.clone();
+        l.set_resume_provider(Arc::new(move |host_id| (screen.resume_points(host_id), store.revision(host_id))));
         Ok(self.live.get_or_init(|| l))
     }
 
