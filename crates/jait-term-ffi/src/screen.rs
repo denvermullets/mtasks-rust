@@ -1,0 +1,611 @@
+//! C7 (JRAN-170): attach to a Terminal and read its grid (ADRs 0009, 0011, 0024).
+//!
+//! `attach(host, terminal)` asks the Host to stream the Terminal. Each attached
+//! Terminal is an actor: one thread (an [`Owner`]) that owns the phone's own
+//! libghostty-vt `Emulator`. It reassembles the Host's snapshot (usable at the
+//! READY part, history fills in at END), then follows the seq'd Output and
+//! Resize frames. The Emulator is always at the Input holder's size: the Host
+//! resizes the PTY to the holder and sends that as a Resize frame, so the grid
+//! simply follows. Kotlin reads `grid()` when `TermChange::Screen` fires.
+//!
+//! Crate-private surface for C8, C9, C12, C13, C14: [`ScreenStore`] is the
+//! `Live` consumer (registered in `TermCore::live()`); the per-Terminal state
+//! machine is [`Machine`].
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use jait_host_client::connection::{Event, Handle};
+use jait_proto::control::{AttachResult, Call, ClientKind, InputHolder, Outcome, RequestId};
+use jait_proto::envelope::{Assembler, Body, Frame, Progress, Size};
+use jait_term::engine::emulator::Emulator;
+use jait_term::{CursorShape, Frame as TermFrame, TermTheme};
+
+use crate::changes::{Emitter, TermChange};
+use crate::live::LiveEvent;
+use crate::terminal_thread::Owner;
+use crate::{TermCore, TermError};
+
+/// Rows of history the phone keeps per attached Terminal.
+const SCROLLBACK_ROWS: usize = 5_000;
+
+/// Bits of [`GridCell::attrs`].
+pub const ATTR_BOLD: u8 = 1;
+pub const ATTR_ITALIC: u8 = 2;
+pub const ATTR_FAINT: u8 = 4;
+pub const ATTR_UNDERLINE: u8 = 8;
+pub const ATTR_STRIKE: u8 = 16;
+
+/// One cell of the grid.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GridCell {
+    /// What is drawn: one grapheme, `" "` for a blank. Empty for the second
+    /// half of a wide character (the wide cell before it has `wide = true`).
+    pub text: String,
+    /// A double-width character: it covers this cell and the next.
+    pub wide: bool,
+    /// Foreground, `0xRRGGBB`, already resolved (inverse applied).
+    pub fg: u32,
+    /// Background, `0xRRGGBB`.
+    pub bg: u32,
+    /// Bits: bold 1, italic 2, faint 4, underline 8, strikethrough 16.
+    pub attrs: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GridRow {
+    /// Exactly `cols` cells.
+    pub cells: Vec<GridCell>,
+    /// The text soft-wraps onto the next row.
+    pub wrapped: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum GridCursorShape {
+    Block,
+    Bar,
+    Underline,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GridCursor {
+    pub col: u16,
+    pub row: u16,
+    pub shape: GridCursorShape,
+    /// `0xRRGGBB`.
+    pub color: u32,
+}
+
+/// Who holds a Terminal's input (the one whose size the grid has).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum GridHolderKind {
+    /// Nobody typed yet: the grid keeps the last size the Host used.
+    Nobody,
+    /// The desktop.
+    Desktop,
+    /// This phone (see `set_device_name`).
+    ThisPhone,
+    /// Another paired device, named in `device_name`.
+    OtherDevice,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GridHolder {
+    pub kind: GridHolderKind,
+    pub device_name: Option<String>,
+    /// "On iPad" for another device holding it; `None` otherwise.
+    pub badge: Option<String>,
+}
+
+/// One screen of a Terminal, at the Input holder's size.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TermGrid {
+    pub host_id: String,
+    pub terminal_id: String,
+    /// The grid's size: the Input holder's `cols` x `rows` (`rows.len()`).
+    pub cols: u16,
+    pub rows: Vec<GridRow>,
+    /// Cell size in pixels the holder reported (0 when unknown).
+    pub cell_width: u16,
+    pub cell_height: u16,
+    pub cursor: Option<GridCursor>,
+    /// Default colours (`0xRRGGBB`), for the area outside the grid.
+    pub fg: u32,
+    pub bg: u32,
+    pub title: String,
+    /// The program is on the alternate screen (vim, less).
+    pub alt_screen: bool,
+    /// A program is capturing the mouse.
+    pub mouse_tracking: bool,
+    /// Older history is still arriving (the screen itself is complete).
+    pub history_loading: bool,
+    /// The connection to the Host dropped: this is the last screen it showed.
+    pub stale: bool,
+    /// The Host's seq this screen is current as of.
+    pub seq: u64,
+    pub holder: GridHolder,
+}
+
+/// Where an attach stands.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum AttachStatus {
+    /// `attach` was not called (or `detach` was).
+    NotAttached,
+    /// Waiting for the Host (connecting, or the snapshot is on its way).
+    Waiting,
+    /// The screen is available through `grid()`.
+    Ready,
+    /// The Host refused or the snapshot was bad.
+    Failed { message: String },
+}
+
+fn rgb(c: [u8; 3]) -> u32 {
+    (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32
+}
+
+/// The theme every attached Terminal starts with (the grid carries resolved
+/// colours, so a later `set_theme` call can change it).
+fn default_theme() -> TermTheme {
+    let ansi: [[u8; 3]; 16] = [
+        [0x1d, 0x1f, 0x21],
+        [0xcc, 0x66, 0x66],
+        [0xb5, 0xbd, 0x68],
+        [0xf0, 0xc6, 0x74],
+        [0x81, 0xa2, 0xbe],
+        [0xb2, 0x94, 0xbb],
+        [0x8a, 0xbe, 0xb7],
+        [0xc5, 0xc8, 0xc6],
+        [0x96, 0x98, 0x96],
+        [0xde, 0x93, 0x5f],
+        [0xa8, 0xc2, 0x7b],
+        [0xf5, 0xd5, 0x8a],
+        [0x93, 0xb6, 0xd2],
+        [0xc7, 0xa8, 0xd0],
+        [0x9c, 0xd0, 0xca],
+        [0xff, 0xff, 0xff],
+    ];
+    TermTheme {
+        fg: [0xc5, 0xc8, 0xc6],
+        bg: [0x1d, 0x1f, 0x21],
+        cursor: [0xc5, 0xc8, 0xc6],
+        selection: [0x37, 0x3b, 0x41],
+        light: false,
+        ansi,
+    }
+}
+
+/// What every thread sees of one attached Terminal.
+struct Shared {
+    /// A change was announced and `grid()` has not been read since.
+    dirty: AtomicBool,
+    status: Mutex<AttachStatus>,
+    stale: AtomicBool,
+}
+
+/// An event after the snapshot, replayed onto the full Emulator when the
+/// history arrives.
+enum Later {
+    Output(Vec<u8>),
+    Resize(Size),
+}
+
+/// The per-Terminal state machine. Lives on the actor thread (the Emulator is !Send).
+pub(crate) struct Machine {
+    host_id: String,
+    terminal_id: String,
+    shared: Arc<Shared>,
+    emitter: Emitter,
+    emu: Option<Emulator>,
+    frame: Option<TermFrame>,
+    asm: Assembler,
+    /// A snapshot is expected (first attach, or a reconnect): output before it is not ours.
+    awaiting: bool,
+    /// READY arrived, END has not.
+    history_pending: bool,
+    backlog: Vec<Later>,
+    last_seq: u64,
+}
+
+impl Machine {
+    fn new(host_id: String, terminal_id: String, shared: Arc<Shared>, emitter: Emitter) -> Self {
+        Self {
+            host_id,
+            terminal_id,
+            shared,
+            emitter,
+            emu: None,
+            frame: None,
+            asm: Assembler::new(),
+            awaiting: true,
+            history_pending: false,
+            backlog: vec![],
+            last_seq: 0,
+        }
+    }
+
+    fn changed(&self) {
+        if !self.shared.dirty.swap(true, Ordering::SeqCst) {
+            self.emitter.emit(vec![TermChange::Screen {
+                host_id: self.host_id.clone(),
+                terminal_id: self.terminal_id.clone(),
+            }]);
+        }
+    }
+
+    fn fail(&mut self, message: String) {
+        *self.shared.status.lock().unwrap() = AttachStatus::Failed { message };
+        self.changed();
+    }
+
+    /// The connection came back and a new attach was sent: the next snapshot
+    /// replaces the Emulator; until it arrives the old screen stays, stale.
+    fn restart(&mut self) {
+        self.asm = Assembler::new();
+        self.awaiting = true;
+        self.history_pending = false;
+        self.backlog.clear();
+        if self.emu.is_some() {
+            self.shared.stale.store(true, Ordering::SeqCst);
+        } else {
+            *self.shared.status.lock().unwrap() = AttachStatus::Waiting;
+        }
+    }
+
+    fn mark_stale(&mut self) {
+        if self.emu.is_some() {
+            self.shared.stale.store(true, Ordering::SeqCst);
+            self.changed();
+        }
+    }
+
+    fn frame(&mut self, f: Frame) {
+        match f.body {
+            Body::SnapshotPart { .. } if self.awaiting || self.history_pending => self.snapshot_part(&f),
+            Body::Output(ref data) => {
+                if self.awaiting || f.seq <= self.last_seq {
+                    return;
+                }
+                self.last_seq = f.seq;
+                if let Some(emu) = &mut self.emu {
+                    emu.feed(data);
+                }
+                if self.history_pending {
+                    self.backlog.push(Later::Output(data.clone()));
+                }
+                self.changed();
+            }
+            Body::Resize(size) => {
+                if self.awaiting || f.seq <= self.last_seq {
+                    return;
+                }
+                self.last_seq = f.seq;
+                apply_resize(self.emu.as_mut(), size);
+                if self.history_pending {
+                    self.backlog.push(Later::Resize(size));
+                }
+                self.changed();
+            }
+            // A VT re-emit is the version-mismatch fallback: C13 decodes it.
+            Body::VtReemit { .. } | Body::SnapshotPart { .. } => {}
+        }
+    }
+
+    fn snapshot_part(&mut self, f: &Frame) {
+        match self.asm.push(f) {
+            Err(e) => self.fail(format!("bad snapshot: {e}")),
+            Ok(Progress::Pending) => {}
+            Ok(Progress::Ready) => {
+                let prefix = self.asm.bytes().to_vec();
+                match Emulator::from_snapshot_ready(&prefix, SCROLLBACK_ROWS, &default_theme(), |_| {}, |_| {}) {
+                    Ok(emu) => {
+                        self.install(emu, f.seq);
+                        self.history_pending = true;
+                    }
+                    Err(e) => self.fail(format!("bad snapshot: {e}")),
+                }
+            }
+            Ok(Progress::Done(bytes)) => match Emulator::from_snapshot(&bytes, SCROLLBACK_ROWS, &default_theme(), |_| {}, |_| {}) {
+                Ok(mut emu) => {
+                    for later in std::mem::take(&mut self.backlog) {
+                        match later {
+                            Later::Output(d) => emu.feed(&d),
+                            Later::Resize(s) => apply_resize(Some(&mut emu), s),
+                        }
+                    }
+                    let seq = if self.history_pending { self.last_seq } else { f.seq };
+                    self.install(emu, seq);
+                    self.history_pending = false;
+                }
+                Err(e) => {
+                    self.history_pending = false;
+                    self.fail(format!("bad snapshot: {e}"));
+                }
+            },
+        }
+    }
+
+    fn install(&mut self, emu: Emulator, seq: u64) {
+        self.emu = Some(emu);
+        self.frame = None;
+        self.last_seq = seq;
+        self.awaiting = false;
+        self.shared.stale.store(false, Ordering::SeqCst);
+        *self.shared.status.lock().unwrap() = AttachStatus::Ready;
+        self.changed();
+    }
+
+    fn grid(&mut self, holder: GridHolder) -> Option<TermGrid> {
+        // Cleared on the actor thread, at the instant the state is read: a change after this re-announces.
+        self.shared.dirty.store(false, Ordering::SeqCst);
+        let emu = self.emu.as_mut()?;
+        if let Some(f) = emu.frame(false) {
+            self.frame = Some(f);
+        }
+        let f = self.frame.as_ref()?;
+        let (_, _, cw, ch) = emu.size();
+        Some(TermGrid {
+            host_id: self.host_id.clone(),
+            terminal_id: self.terminal_id.clone(),
+            cols: f.cols,
+            rows: f.rows.iter().map(|r| expand_row(r, f)).collect(),
+            cell_width: cw as u16,
+            cell_height: ch as u16,
+            cursor: f.cursor.map(|c| GridCursor {
+                col: c.x,
+                row: c.y,
+                shape: match c.shape {
+                    CursorShape::Block => GridCursorShape::Block,
+                    CursorShape::Bar => GridCursorShape::Bar,
+                    CursorShape::Underline => GridCursorShape::Underline,
+                },
+                color: rgb(c.color),
+            }),
+            fg: rgb(f.fg),
+            bg: rgb(f.bg),
+            title: f.title.clone(),
+            alt_screen: f.alt,
+            mouse_tracking: f.tracking,
+            history_loading: self.history_pending,
+            stale: self.shared.stale.load(Ordering::SeqCst),
+            seq: self.last_seq,
+            holder,
+        })
+    }
+}
+
+fn apply_resize(emu: Option<&mut Emulator>, s: Size) {
+    if let Some(emu) = emu {
+        emu.resize(s.cols, s.rows, s.cell_w as f32, s.cell_h as f32);
+    }
+}
+
+/// One row as exactly `cols` cells (runs and background spans, expanded).
+fn expand_row(row: &jait_term::RowData, f: &TermFrame) -> GridRow {
+    let cols = f.cols as usize;
+    let blank = GridCell { text: " ".into(), wide: false, fg: rgb(f.fg), bg: rgb(f.bg), attrs: 0 };
+    let mut cells = vec![blank; cols];
+    for bg in &row.bgs {
+        for c in cells.iter_mut().skip(bg.col as usize).take(bg.len as usize) {
+            c.bg = rgb(bg.color);
+        }
+    }
+    for run in &row.runs {
+        let attrs = (run.bold as u8) * ATTR_BOLD
+            | (run.italic as u8) * ATTR_ITALIC
+            | (run.faint as u8) * ATTR_FAINT
+            | (run.underline as u8) * ATTR_UNDERLINE
+            | (run.strike as u8) * ATTR_STRIKE;
+        let mut put = |col: usize, text: String, wide: bool| {
+            if let Some(c) = cells.get_mut(col) {
+                c.text = text;
+                c.wide = wide;
+                c.fg = rgb(run.fg);
+                c.attrs = attrs;
+            }
+        };
+        let col = run.col as usize;
+        if run.ascii {
+            for (i, ch) in run.text.chars().enumerate() {
+                put(col + i, ch.to_string(), false);
+            }
+        } else {
+            // A non-ASCII run is one grapheme, one or two cells wide.
+            put(col, run.text.clone(), run.cells == 2);
+            if run.cells == 2 {
+                put(col + 1, String::new(), false);
+            }
+        }
+    }
+    GridRow { cells, wrapped: row.wrapped }
+}
+
+/// One attached Terminal.
+struct Actor {
+    owner: Owner<Machine>,
+    shared: Arc<Shared>,
+}
+
+#[derive(Default)]
+struct Inner {
+    /// The live connection's handle, per Host (`Up` .. `Down`).
+    handles: HashMap<String, Handle>,
+    /// Attached (wanted) Terminals, by (host, terminal).
+    actors: HashMap<(String, String), Arc<Actor>>,
+    /// Attach calls awaiting their answer.
+    pending: HashMap<(String, RequestId), String>,
+}
+
+pub(crate) struct ScreenStore {
+    inner: Mutex<Inner>,
+    emitter: Emitter,
+    /// How the Host names this phone in the Input holder (see `set_device_name`).
+    device_name: Mutex<Option<String>>,
+}
+
+impl ScreenStore {
+    pub(crate) fn new(emitter: Emitter) -> Self {
+        Self { inner: Default::default(), emitter, device_name: Default::default() }
+    }
+
+    fn attach(&self, host_id: &str, terminal_id: &str) -> Result<(), TermError> {
+        let mut inner = self.inner.lock().unwrap();
+        let key = (host_id.to_string(), terminal_id.to_string());
+        if inner.actors.contains_key(&key) {
+            return Ok(());
+        }
+        let shared = Arc::new(Shared {
+            dirty: AtomicBool::new(false),
+            status: Mutex::new(AttachStatus::Waiting),
+            stale: AtomicBool::new(false),
+        });
+        let (h, t, s, e) = (host_id.to_string(), terminal_id.to_string(), shared.clone(), self.emitter.clone());
+        let owner = Owner::spawn("jait-term-screen", move || Machine::new(h, t, s, e))
+            .map_err(|e| TermError::Setup(e.to_string()))?;
+        inner.actors.insert(key, Arc::new(Actor { owner, shared }));
+        Self::send_attach(&mut inner, host_id, terminal_id);
+        Ok(())
+    }
+
+    fn send_attach(inner: &mut Inner, host_id: &str, terminal_id: &str) {
+        if let Some(h) = inner.handles.get(host_id) {
+            let id = h.call(Call::Attach { terminal_id: terminal_id.to_string() });
+            inner.pending.insert((host_id.to_string(), id), terminal_id.to_string());
+        }
+    }
+
+    fn detach(&self, host_id: &str, terminal_id: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.actors.remove(&(host_id.to_string(), terminal_id.to_string())).is_some() {
+            if let Some(h) = inner.handles.get(host_id) {
+                h.call(Call::Detach { terminal_id: terminal_id.to_string() });
+            }
+        }
+    }
+
+    /// Unpair or forget: drop everything held for the Host.
+    pub(crate) fn forget(&self, host_id: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.handles.remove(host_id);
+        inner.actors.retain(|k, _| k.0 != host_id);
+        inner.pending.retain(|k, _| k.0 != host_id);
+    }
+
+    /// The `Live` consumer. Runs inline on the connection task: no blocking.
+    pub(crate) fn on_live(&self, host_id: &str, ev: LiveEvent) {
+        let mut inner = self.inner.lock().unwrap();
+        match ev {
+            LiveEvent::Up(handle) => {
+                inner.handles.insert(host_id.to_string(), handle);
+                inner.pending.retain(|k, _| k.0 != host_id);
+                // C12 resumes from last_seq here; today every reconnect is a fresh attach.
+                let ids: Vec<String> = inner.actors.keys().filter(|k| k.0 == host_id).map(|k| k.1.clone()).collect();
+                for t in ids {
+                    if let Some(a) = inner.actors.get(&(host_id.to_string(), t.clone())) {
+                        a.owner.post(|m| m.restart());
+                    }
+                    Self::send_attach(&mut inner, host_id, &t);
+                }
+            }
+            LiveEvent::Down => {
+                inner.handles.remove(host_id);
+                inner.pending.retain(|k, _| k.0 != host_id);
+                for (_, a) in inner.actors.iter().filter(|(k, _)| k.0 == host_id) {
+                    a.owner.post(|m| m.mark_stale());
+                }
+            }
+            LiveEvent::Event(Event::Binary(frames)) => {
+                for bytes in frames {
+                    let Ok(frame) = Frame::decode(&bytes) else { continue };
+                    if let Some(a) = inner.actors.get(&(host_id.to_string(), frame.terminal_id.clone())) {
+                        a.owner.post(move |m| m.frame(frame));
+                    }
+                }
+            }
+            LiveEvent::Event(Event::Response(r)) => {
+                let Some(terminal) = inner.pending.remove(&(host_id.to_string(), r.id)) else { return };
+                let Some(a) = inner.actors.get(&(host_id.to_string(), terminal)) else { return };
+                match &r.outcome {
+                    Outcome::Ok(_) => {
+                        // C13 reads `AttachResult::reemit` here.
+                        let _ = r.result_as::<AttachResult>();
+                    }
+                    Outcome::Err(e) => {
+                        let msg = e.message.clone();
+                        a.owner.post(move |m| m.fail(msg));
+                    }
+                }
+            }
+            LiveEvent::Event(_) => {}
+        }
+    }
+
+    fn actor(&self, host_id: &str, terminal_id: &str) -> Option<Arc<Actor>> {
+        self.inner.lock().unwrap().actors.get(&(host_id.to_string(), terminal_id.to_string())).cloned()
+    }
+}
+
+fn holder_of(h: Option<InputHolder>, own: Option<&str>) -> GridHolder {
+    let Some(h) = h else { return GridHolder { kind: GridHolderKind::Nobody, device_name: None, badge: None } };
+    match h.kind {
+        ClientKind::Desktop => GridHolder { kind: GridHolderKind::Desktop, device_name: None, badge: None },
+        ClientKind::Device => {
+            let mine = own.is_some() && h.device_name.as_deref().map(str::trim) == own.map(str::trim);
+            let badge = if mine { None } else { Some(match h.device_name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+                Some(name) => format!("On {name}"),
+                None => "On another device".to_string(),
+            }) };
+            GridHolder {
+                kind: if mine { GridHolderKind::ThisPhone } else { GridHolderKind::OtherDevice },
+                device_name: h.device_name,
+                badge,
+            }
+        }
+    }
+}
+
+#[uniffi::export]
+impl TermCore {
+    /// Show a Terminal: ask the Host to stream it (this starts a Stopped
+    /// Terminal) and keep a screen for it. Returns at once. If the Host is not
+    /// connected yet the attach is sent when it is; after a reconnect it is sent
+    /// again. Safe to call twice. Watch `TermChange::Screen` and `attach_status`,
+    /// then read `grid`.
+    pub fn attach(&self, host_id: String, terminal_id: String) -> Result<(), TermError> {
+        self.live()?;
+        self.screen.attach(&host_id, &terminal_id)
+    }
+
+    /// Stop showing a Terminal: the Host stops streaming it (it keeps running)
+    /// and its screen is dropped. Safe on one that is not attached.
+    pub fn detach(&self, host_id: String, terminal_id: String) {
+        self.screen.detach(&host_id, &terminal_id);
+    }
+
+    /// Where an attach stands: waiting, ready, or failed with the Host's words.
+    pub fn attach_status(&self, host_id: String, terminal_id: String) -> AttachStatus {
+        match self.screen.actor(&host_id, &terminal_id) {
+            Some(a) => a.shared.status.lock().unwrap().clone(),
+            None => AttachStatus::NotAttached,
+        }
+    }
+
+    /// The Terminal's screen now, at the Input holder's size, with who holds
+    /// input. `None` until the snapshot's READY part has arrived (or when not
+    /// attached). Blocks only while the Terminal's thread catches up on queued
+    /// output, so call it off the main thread. Reading it re-arms the next
+    /// `TermChange::Screen`.
+    pub fn grid(&self, host_id: String, terminal_id: String) -> Option<TermGrid> {
+        let a = self.screen.actor(&host_id, &terminal_id)?;
+        let own = self.screen.device_name.lock().unwrap().clone();
+        let holder = holder_of(self.roster.input_holder(&host_id, &terminal_id), own.as_deref());
+        a.owner.with(move |m| m.grid(holder)).flatten()
+    }
+
+    /// The name the Host shows for this phone (its tailnet node name, as in
+    /// "On Pixel" on the desktop). With it, a grid whose holder is this phone
+    /// says `ThisPhone` instead of `OtherDevice`.
+    pub fn set_device_name(&self, name: Option<String>) {
+        *self.screen.device_name.lock().unwrap() = name;
+    }
+}

@@ -27,6 +27,12 @@ impl<T: 'static> Owner<T> {
         Ok(Self { tx: Mutex::new(tx) })
     }
 
+    /// Queue `f` on the owning thread and return at once (for callers that must
+    /// not wait, such as a connection callback). `false` if the thread is gone.
+    pub fn post(&self, f: impl FnOnce(&mut T) + Send + 'static) -> bool {
+        self.tx.lock().unwrap().send(Box::new(f)).is_ok()
+    }
+
     /// Run `f` on the owning thread and return its result. `None` if the
     /// thread is gone (it panicked).
     pub fn with<R: Send + 'static>(&self, f: impl FnOnce(&mut T) -> R + Send + 'static) -> Option<R> {

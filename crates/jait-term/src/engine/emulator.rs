@@ -619,6 +619,22 @@ impl Emulator {
         Ok(Self::wrap(term, theme, reply, signal))
     }
 
+    /// Like [`Emulator::from_snapshot`] but from the prefix through READY only: the
+    /// screens, cursor and modes, without the older history, so a client can draw
+    /// before the history pages arrive. Build the full one with `from_snapshot` later.
+    pub fn from_snapshot_ready(
+        prefix: &[u8],
+        scrollback_rows: usize,
+        theme: &TermTheme,
+        reply: impl Fn(Vec<u8>) + 'static,
+        signal: impl Fn(Signal) + 'static,
+    ) -> Result<Emulator, SnapshotError> {
+        let mut term = snapshot::decode_ready(prefix)?;
+        term.set_scrollback_max_lines(Some(scrollback_rows)).map_err(|e| SnapshotError::Malformed(e.to_string()))?;
+        term.set_scrollback_max_bytes(Some(SCROLLBACK_BYTES)).map_err(|e| SnapshotError::Malformed(e.to_string()))?;
+        Ok(Self::wrap(term, theme, reply, signal))
+    }
+
     fn wrap(
         mut term: Terminal<'static, 'static>,
         theme: &TermTheme,

@@ -18,6 +18,7 @@ mod live;
 mod pairing;
 mod rename;
 mod roster;
+mod screen;
 mod secrets;
 mod unpair;
 pub mod terminal_thread;
@@ -28,6 +29,10 @@ pub use error::TermError;
 pub use hosts::PairedHost;
 pub use live::{ConnectionState, HostConnection};
 pub use roster::{HolderKind, HostRosterView, TabGroup, TermHolder, TermNeed, TermState, TerminalRow};
+pub use screen::{
+    AttachStatus, GridCell, GridCursor, GridCursorShape, GridHolder, GridHolderKind, GridRow, TermGrid, ATTR_BOLD,
+    ATTR_FAINT, ATTR_ITALIC, ATTR_STRIKE, ATTR_UNDERLINE,
+};
 pub use pairing::{parse_pair_code, PairListener, PairProgress, PairTarget, RefuseKind};
 pub use unpair::{HostCheck, UnpairAllReport};
 pub use secrets::{SecretStore, SecretStoreError};
@@ -54,6 +59,7 @@ pub struct TermCore {
     rename_replies: Arc<rename::RenameReplies>,
     closer: Arc<close::Waiters>,
     creates: Arc<create::Creates>,
+    screen: Arc<screen::ScreenStore>,
     me: std::sync::Weak<TermCore>,
 }
 
@@ -74,6 +80,7 @@ impl TermCore {
             secrets,
             listener,
             roster: Arc::new(roster::RosterStore::new(emitter.clone())),
+            screen: Arc::new(screen::ScreenStore::new(emitter.clone())),
             emitter,
             closer: Default::default(),
             creates: Default::default(),
@@ -190,6 +197,8 @@ impl TermCore {
         l.add_consumer(Arc::new(move |host_id, ev| closer.on_live(host_id, ev)));
         let creates = self.creates.clone();
         l.add_consumer(Arc::new(move |host_id, ev| creates.on_live(host_id, ev)));
+        let screen = self.screen.clone();
+        l.add_consumer(Arc::new(move |host_id, ev| screen.on_live(host_id, ev)));
         let store = self.roster.clone();
         // C8 adds the per-Terminal seqs here.
         l.set_resume_provider(Arc::new(move |host_id| (Default::default(), store.revision(host_id))));
@@ -211,6 +220,7 @@ impl TermCore {
             live.stop_host(host_id);
         }
         self.roster.forget(host_id);
+        self.screen.forget(host_id);
     }
 
     /// The data dir this core was opened at.
