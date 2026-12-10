@@ -45,7 +45,8 @@ pub enum LiveState {
     Live,
     /// Not connected: never started, stopped, or the socket ended.
     Stopped,
-    /// Rails rejected the token. The connection is stopped for good.
+    /// Rails refused the connection. It is stopped for good; whether that
+    /// signs anyone out is the caller's call (jait-ffi does not, JRAN-229).
     Unauthorized,
 }
 

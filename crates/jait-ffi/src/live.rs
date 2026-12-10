@@ -4,10 +4,14 @@
 //! The app starts it with [`JaitCore::start_live`] (from the foreground
 //! service) and stops it with [`JaitCore::stop_live`]; [`LiveState`] says where
 //! it is, readable with [`JaitCore::live_state`] and pushed to a
-//! [`LiveListener`]. A 401 (a rejected handshake, or ActionCable's
-//! `unauthorized` disconnect) ends the connection and flips the session to
-//! `SignedOut` exactly as a 401 on sync does. The socket itself is
-//! `jait_data::live`; this file holds the state and the lifecycle.
+//! [`LiveListener`]. A refusal (a 401 or 403 at the handshake, or ActionCable's
+//! `unauthorized` disconnect) ends the connection as `Unauthorized` and leaves
+//! the session alone (JRAN-229, ADR 0015): only a sync or Notification poll 401
+//! signs the phone out. A server without bearer-token ActionCable auth, or with
+//! a stricter Origin policy, refuses the socket while REST accepts the same
+//! token, so a refusal says nothing about the token. The app falls back to the
+//! Notification poll. The socket itself is `jait_data::live`; this file holds
+//! the state and the lifecycle.
 //!
 //! The connection keeps itself up (JRAN-151): a socket that errors, closes or
 //! goes 6 s without an ActionCable ping is dropped and re-opened with a capped
@@ -38,8 +42,9 @@ pub enum LiveState {
     /// Not running: never started, or `stop_live` was called. A socket that
     /// ends or goes quiet is `Connecting` again while it retries, not `Stopped`.
     Stopped,
-    /// Rails rejected the token. The connection is stopped, and the session is
-    /// `SignedOut` (see `SessionListener`); sign in again before `start_live`.
+    /// Rails refused the connection. It is stopped and does not retry; the
+    /// session is untouched (a refusal is not a sign-out, JRAN-229), so the app
+    /// keeps polling. `start_live` makes a fresh attempt.
     Unauthorized,
 }
 
@@ -190,15 +195,13 @@ impl JaitCore {
                 Arc::new(move || slot.0.lock().unwrap().notices.clone()),
             )
         };
-        let (on_live, on_session, on_connect_feed) = (live.clone(), self.session.clone(), feed.clone());
+        let (on_live, on_connect_feed) = (live.clone(), feed.clone());
         let on_state: Arc<dyn Fn(socket::LiveState) + Send + Sync> = Arc::new(move |s| {
             if s == socket::LiveState::Live {
                 on_connect_feed.on_connect(); // the on-connect hook: runs on every subscribe
             }
-            let state = LiveState::from(s);
-            if on_live.report(generation, state) && state == LiveState::Unauthorized {
-                on_session.token_rejected();
-            }
+            // A refusal is reported, never turned into a sign-out (JRAN-229).
+            on_live.report(generation, LiveState::from(s));
         });
         // Inbox events (JRAN-152) and Needs you events (JRAN-158).
         let on_message: Arc<dyn Fn(serde_json::Value) + Send + Sync> = Arc::new(move |m| feed.on_message(&m));
@@ -305,20 +308,25 @@ mod tests {
     }
 
     #[test]
-    fn a_401_stops_live_and_signs_the_session_out() {
+    fn a_refusal_stops_live_and_leaves_the_session_signed_in() {
         let cable = FakeCable::start();
         cable.require_token("right");
-        let (core, states, dir) = core("401", &cable, "revoked");
+        let (core, states, dir) = core("401", &cable, "refused");
         let sessions = Arc::new(Sessions::default());
         core.set_session_listener(Some(sessions.clone()));
+        let before = core.session_state();
         core.start_live().unwrap();
         assert!(eventually(WAIT, || core.live_state() == LiveState::Unauthorized));
-        assert!(eventually(WAIT, || core.session_state() == SessionState::SignedOut));
-        assert_eq!(*sessions.0.lock().unwrap(), vec![SessionState::SignedOut]);
+        std::thread::sleep(Duration::from_millis(200)); // room for a late sign-out, which must not come
+        assert_eq!(core.session_state(), before);
+        assert_ne!(core.session_state(), SessionState::SignedOut);
+        assert!(sessions.0.lock().unwrap().is_empty());
         assert_eq!(*states.0.lock().unwrap(), vec![LiveState::Connecting, LiveState::Unauthorized]);
-        assert!(matches!(core.start_live(), Err(CoreError::SignedOut)));
+        assert_eq!(cable.handshakes().len(), 1); // no retry loop against a refusing server
         core.stop_live(); // stays Unauthorized
         assert_eq!(core.live_state(), LiveState::Unauthorized);
+        core.start_live().unwrap(); // a fresh attempt is allowed
+        assert!(eventually(WAIT, || cable.handshakes().len() == 2));
         let _ = std::fs::remove_dir_all(dir);
     }
 

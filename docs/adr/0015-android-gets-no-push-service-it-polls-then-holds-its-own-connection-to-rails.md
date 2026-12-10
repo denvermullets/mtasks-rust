@@ -2,6 +2,8 @@
 
 > Android-specific. The Android repo (mtasks-android) keeps a copy.
 
+> Amended in JRAN-229: a refused Live connection stops the Live connection and leaves the session signed in. Only a 401 on sync or on a Notification poll signs the phone out.
+
 Rails alone delivers the phone's System notifications. There's no Firebase/FCM, UnifiedPush or other relay. On Android, the only way to get a message to a sleeping phone without one of those is for the app to keep its **own** connection to Rails open. That takes a foreground service with a permanent notification and an exemption from battery optimization. Only the Terminal companion needs that cost: "A Terminal needs you" is useless an hour late. So delivery is **phased**:
 
 - **Tracker release: polling only.** The app runs a Notification poll when it opens and from a periodic WorkManager job (15-minute floor, deferred in Doze, so realistically 15 minutes to an hour or more). It raises System notifications for what a poll finds. There's no foreground service and no Rails push work.
@@ -26,6 +28,7 @@ iOS (later) keeps APNs as ADR 0012 has it. APNs is Apple's own platform service,
 - When the phone is also attached to the Host, a Needs you from the Host and the same Needs you from Rails share a tag (`host_id` + `terminal_id`), so the second replaces the first. If the user is looking at that Terminal, the app raises nothing.
 - Rails applies its 60 s per-Terminal cap (ADR 0012) to these events too.
 - It's a setting, on by default when the user grants notification permission during onboarding. With it off, the phone falls back to polling.
+- **A refused Live connection is not a sign-out (JRAN-229).** When Rails refuses the socket (a 401 or 403 at the handshake, or ActionCable's `unauthorized` disconnect), the Live connection stops and doesn't retry, the foreground service ends, and the phone falls back to polling. The session stays signed in. The next app launch, sign-in or change to the setting tries again. A refusal can come from a server that lacks bearer-token auth on ActionCable or rejects the phone's Origin while REST accepts the same token. If a refusal signed the phone out, every sign-in on such a server would end at "Your session expired" within a second. A token that is really revoked still signs the phone out, through the next sync or poll 401.
 
 ## Considered Options
 
