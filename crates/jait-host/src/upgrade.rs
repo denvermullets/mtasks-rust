@@ -390,6 +390,9 @@ mod tests {
         cfg.settle = Duration::from_millis(50);
         let up = Upgrader::spawn(host.host().ctx().clone(), cfg);
         replace(&exe, "v2 longer");
+        // The kqueue watcher arms on its own thread, so the replace can land before it
+        // exists. Kick the task so the check does not depend on that race.
+        up.check_now();
         assert!(until(&count, 1).await);
         drop(up);
         host.shutdown().await;
