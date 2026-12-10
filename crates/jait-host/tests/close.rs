@@ -108,12 +108,28 @@ async fn closing_an_open_terminal_ends_its_shell_after_the_last_bytes() {
     use jait_proto::envelope::{Body, Frame};
     let host = seeded();
     let ctx = host.host().ctx();
-    ctx.live.set_program(Some(("/bin/sh".into(), vec!["-c".into(), "echo last-bytes; sleep 60".into()])));
+    // The shell holds its echo until the test says go, so the session is attached first
+    // (bytes printed before the attach would arrive in the snapshot, not as Output).
+    // It touches a marker after the echo, so the marker's existence means the bytes are
+    // already in the PTY. Conditions to wait on, not sleeps to guess.
+    let (go, marker) = (host.data_dir().join("go"), host.data_dir().join("printed"));
+    let script = format!(
+        "while [ ! -e '{go}' ]; do sleep 0.02; done; echo last-bytes; touch '{m}'; sleep 60",
+        go = go.display(),
+        m = marker.display()
+    );
+    ctx.live.set_program(Some(("/bin/sh".into(), vec!["-c".into(), script])));
     let mut c = client(&host).await;
     c.call(Call::Attach { terminal_id: "t".into() }).await.result_as::<AttachResult>().unwrap();
     let pid = ctx.live.with_running("t", |r| r.engine.pid()).unwrap() as i32;
-    // Let the shell print before closing.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    std::fs::write(&go, "").unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !marker.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the shell printed before the close");
     assert!(matches!(c.call(close("t", true)).await.outcome, Outcome::Ok(_)));
     assert!(!ctx.live.is_open("t"));
     assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "shell process is gone");
@@ -130,12 +146,15 @@ async fn closing_an_open_terminal_ends_its_shell_after_the_last_bytes() {
         }
     }
     let mut text = Vec::new();
+    let mut kinds: Vec<String> = Vec::new();
     while let Ok(b) = tokio::time::timeout(Duration::from_millis(50), c.next_binary()).await {
-        if let Ok(Frame { body: Body::Output(o), .. }) = Frame::decode(&b) {
-            text.extend(o);
+        match Frame::decode(&b) {
+            Ok(Frame { body: Body::Output(o), .. }) => text.extend(o),
+            Ok(other) => kinds.push(format!("{:?}", other.body).chars().take(60).collect::<String>()),
+            Err(_) => {}
         }
     }
-    assert!(String::from_utf8_lossy(&text).contains("last-bytes"), "attached client saw the final bytes");
+    assert!(String::from_utf8_lossy(&text).contains("last-bytes"), "attached client saw the final bytes; other frames: {kinds:?}");
     assert!(!stored(&host));
     host.shutdown().await;
 }
