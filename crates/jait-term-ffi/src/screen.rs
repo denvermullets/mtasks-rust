@@ -571,7 +571,7 @@ impl ScreenStore {
         let handle = inner.handles.get(host_id).cloned().ok_or(TermError::NotConnected)?;
         self.ensure_actor(&mut inner, host_id, terminal_id)?;
         let id = handle.call(Call::Restart { terminal_id: terminal_id.to_string() });
-        inner.pending.insert((host_id.to_string(), id), terminal_id.to_string());
+        inner.pending.insert((host_id.to_string(), id), (terminal_id.to_string(), false));
         if let Some(a) = inner.actors.get(&(host_id.to_string(), terminal_id.to_string())) {
             a.owner.post(|m| m.restart());
         }
