@@ -42,9 +42,9 @@ pub enum ConnectionState {
     /// the app offers Pair again.
     NotPaired,
     /// The Host refused over protocol versions. `host_version` is "major.minor".
-    /// Retried slowly (an update on either side fixes it). C13 decides the
-    /// wording (app too old vs Host too old); it has the two versions.
-    VersionNotice { host_version: String, reason: String },
+    /// Retried slowly (an update on either side fixes it). `update` says which
+    /// side has to update (C13).
+    VersionNotice { host_version: String, update: crate::version::UpdateSide, reason: String },
 }
 
 /// One Host's connection state, for `host_connections()`.
@@ -56,6 +56,9 @@ pub struct HostConnection {
     pub last_connected: Option<i64>,
     /// Why the last attempt failed (for a "details" line), while not Connected.
     pub detail: Option<String>,
+    /// The Host sent a VT re-emit because its snapshot format is newer than the
+    /// phone reads (C13): Terminals still show, but JAIT should be updated.
+    pub update_jait: bool,
 }
 
 /// What a consumer (C6+) sees, per Host, in order.
@@ -103,6 +106,8 @@ struct Shared {
     resume: Mutex<Option<ResumeProvider>>,
     asleep: Mutex<HashSet<String>>,
     tuning: Mutex<Tuning>,
+    /// What `hello` says the phone reads (tests change it).
+    snapshot_formats: Mutex<Vec<u32>>,
     /// Bumped by `reconnect_now`; each supervisor watches it.
     nudge: watch::Sender<u64>,
     wanted: AtomicBool,
@@ -174,6 +179,7 @@ impl Live {
                 resume: Default::default(),
                 asleep: Default::default(),
                 tuning: Default::default(),
+                snapshot_formats: Mutex::new(jait_proto::hello::SNAPSHOT_FORMATS.to_vec()),
                 nudge,
                 wanted: AtomicBool::new(false),
             }),
@@ -251,6 +257,10 @@ impl Live {
     pub(crate) fn call(&self, host_id: &str, call: Call) -> Result<RequestId, NotConnected> {
         let h = self.shared.handles.lock().unwrap().get(host_id).cloned().ok_or(NotConnected)?;
         Ok(h.call(call))
+    }
+
+    pub(crate) fn set_snapshot_formats(&self, formats: Vec<u32>) {
+        *self.shared.snapshot_formats.lock().unwrap() = formats;
     }
 
     pub(crate) fn set_tuning(&self, t: Tuning) {
@@ -339,7 +349,8 @@ async fn supervise(core: Weak<TermCore>, host_id: String, shared: Arc<Shared>) {
                 }
                 failures += 1;
                 if code == RefuseCode::UnsupportedVersion {
-                    let state = ConnectionState::VersionNotice { host_version: host.to_string(), reason: reason.clone() };
+                    let update = crate::version::classify(host, ProtocolVersion::CURRENT);
+                    let state = ConnectionState::VersionNotice { host_version: host.to_string(), update, reason: reason.clone() };
                     shared.set_state(&host_id, state, Some(reason));
                     let max = shared.tuning.lock().unwrap().max;
                     wait(max, &mut nudged).await;
@@ -393,6 +404,7 @@ async fn attempt(
     };
     let mut hello = Hello::new(ClientKind::Device);
     hello.device_secret = Some(secret.to_string());
+    hello.snapshot_formats = shared.snapshot_formats.lock().unwrap().clone();
     if let Some((seqs, rev)) = resume {
         hello.resume = seqs;
         hello.roster_revision = rev;
