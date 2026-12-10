@@ -1,7 +1,39 @@
+# The repo root is both the desktop app package and the workspace root. Later
+# crates (Terminal Host protocol/core, jait-host) go under crates/ and are added
+# to `members`. Shared dependency pins live in [workspace.dependencies]. Shared build output stays in the root target/.
+[workspace]
+members = [".", "crates/jait-core", "crates/jait-data", "crates/jait-ffi", "crates/jait-proto", "crates/jait-host", "crates/jait-term", "crates/jait-host-client", "crates/jait-term-ffi"]
+# Plain `cargo build` / `cargo test` cover the app and the Host (jait-proto comes in as its dependency).
+default-members = [".", "crates/jait-core", "crates/jait-data", "crates/jait-host", "crates/jait-term", "crates/jait-host-client"]
+resolver = "2"
+
+[workspace.dependencies]
+# Shared versions (JRAN-28): declared once here, inherited by the desktop crate and
+# by the shared crates carved out of it.
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+# TLS backends are chosen where reqwest is used (jait-data picks by target; the desktop
+# app keeps default-tls + rustls-tls), so no TLS feature is forced on every user.
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "sync", "process"] }
+
+# Terminal engine (docs/adr/0002). Pinned and upgraded together, on purpose:
+# libghostty-vt commit + Zig 0.17.1 (mise.toml) + portable-pty. crates.io 0.2.2
+# only builds on Zig 0.15, so it is not usable. Only the engine in
+# crates/jait-term/src/engine.rs and engine/ touches libghostty-vt and portable-pty.
+libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs.git", rev = "3d8befe806d9c0801919b7c0209d4e13be943fd1" }
+portable-pty = "=0.9.0"
+libc = "0.2"
+# Encoder only (no image/svg features): the Pair a phone QR (jait-host-client).
+qrcode = { version = "0.15", default-features = false }
+
 [package]
 name = "mtasks-rusty"
 version = "0.24.0"
 edition = "2021"
+default-run = "JAIT"
 
 # The executable is named after the app: macOS uses it for the process name and
 # the "About/Hide/Quit" items in the app menu.
@@ -11,14 +43,26 @@ path = "src/main.rs"
 
 [dependencies]
 iced = { version = "0.14", features = ["tokio", "canvas", "lazy", "image", "advanced", "svg"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { workspace = true }
 memchr = "2"
-serde = { version = "1", features = ["derive"] }
+serde = { workspace = true }
 serde_json = { version = "1", features = ["preserve_order"] }
-chrono = { version = "0.4", features = ["serde"] }
-uuid = { version = "1", features = ["v4", "serde"] }
-reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+chrono = { workspace = true }
+uuid = { workspace = true }
+reqwest = { workspace = true, features = ["default-tls", "rustls-tls"] }
+tokio = { workspace = true }
+# Terminal Host client (src/host_client): protocol types, DataDir, and the Host
+# library for in-process tests.
+jait-proto = { path = "crates/jait-proto" }
+# Models and pure logic (ADR 0017, step 2); the desktop adds the SQLite row mapping.
+jait-core = { path = "crates/jait-core", features = ["rusqlite"] }
+# The db layer, API client, sync engine and migration runner (ADR 0017, step 3).
+jait-data = { path = "crates/jait-data" }
+jait-host = { path = "crates/jait-host" }
+# Pairing and Paired-devices client logic (ADR 0017); re-exported from src/host_client.
+jait-host-client = { path = "crates/jait-host-client" }
+tokio-tungstenite = "0.26"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 dirs = "5"
 toml = "0.8"
 thiserror = "1"
@@ -33,16 +77,20 @@ png = "0.17"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 semver = "1"
+# Encoder only (no image/svg features): the Pair a phone sheet draws the modules itself (JRST-854).
+qrcode = { workspace = true }
 sha2 = "0.10"
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-syntaxes", "regex-fancy"] }
 
-# Terminal engine (docs/adr/0002). Pinned and upgraded together, on purpose:
-# libghostty-vt commit + Zig 0.17.1 (mise.toml) + portable-pty. crates.io 0.2.2
-# only builds on Zig 0.15, so it is not usable. Only src/terminal/engine.rs
-# touches libghostty-vt and portable-pty.
-libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs.git", rev = "3d8befe806d9c0801919b7c0209d4e13be943fd1" }
-portable-pty = "=0.9.0"
-libc = "0.2"
+# The Terminal engine lives in crates/jait-term (docs/adr/0002); its pins
+# (libghostty-vt, portable-pty) are in [workspace.dependencies] above.
+jait-term = { path = "crates/jait-term" }
+libc = { workspace = true }
+
+[dev-dependencies]
+# Only the JRST-764 spike example (examples/proto_jrst764_screen_transport.rs) names these; same pins as jait-term.
+libghostty-vt = { workspace = true }
+portable-pty = { workspace = true }
 
 [features]
 # `cargo run --release --features perf`, then F12: iced's timing overlay

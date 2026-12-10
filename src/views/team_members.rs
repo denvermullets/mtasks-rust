@@ -3,7 +3,7 @@ use crate::views::text;
 use iced::{Border, Element, Length, Theme};
 
 use crate::app::{Message, TeamWebSection};
-use crate::db::models::{Member, Team};
+use jait_core::models::{Member, Team};
 use crate::theme as t;
 
 /// Read-only members panel for a team. Members are Rails-managed (invites,

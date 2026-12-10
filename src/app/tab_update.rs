@@ -83,7 +83,7 @@ pub struct TabDrag {
 /// Whether a Tab's team or Dashboard is still in the local mirror.
 /// An archived team still exists.
 fn tab_subject_exists(
-    teams: &[crate::db::models::Team],
+    teams: &[jait_core::models::Team],
     dashboards: &[crate::db::dashboards::Dashboard],
     key: &TabKey,
 ) -> bool {
@@ -186,7 +186,7 @@ impl App {
         let Some(tab) = self.tab_set.as_ref().and_then(|s| s.tabs().get(index)).cloned() else {
             return Task::none();
         };
-        if !confirmed && !self.terminals.busy_names(tab.id).is_empty() {
+        if !confirmed && !self.tab_busy_names(tab.id).is_empty() {
             self.modal = super::Modal::TabCloseConfirm(tab.id);
             return Task::none();
         }
@@ -221,6 +221,7 @@ impl App {
         }
         // Shells stop; the records stay for Cmd+Shift+T.
         self.terminals.stop_tab(closed.tab.id);
+        self.host_stop_tab(closed.tab.id);
         if closed.tab.id == from.id {
             self.discard_live_composers();
         }
@@ -390,13 +391,48 @@ impl App {
             return true;
         }
         let conn = self.db();
-        if crate::db::open_tabs::save(&conn, &set, &pages).is_ok() {
+        if crate::open_tabs_store::save(&conn, &set, &pages).is_ok() {
             self.saved_tabs = Some((set, pages));
             // A Tab may be on another team's project: its label needs the name.
             self.reload_tab_projects(&conn);
             true
         } else {
             false
+        }
+    }
+
+    /// JRST-828: tell the Host the open Tabs (id, name, team, project) when
+    /// they differ from what it was last told, and once on connect. Builds
+    /// nothing while the link is down.
+    pub(super) fn send_host_tabs(&mut self) {
+        use crate::host_client::tabs;
+        use jait_proto::control::Call;
+        let up = self.host.is_up();
+        let mut sync = std::mem::take(&mut self.host_tabs);
+        let list = || {
+            let Some(set) = &self.tab_set else {
+                return Vec::new();
+            };
+            let pages = self.tab_pages(set);
+            let labels = self.tab_labels();
+            let facts = set.tabs().iter().zip(&pages).zip(&labels).map(|((tab, page), (name, _))| {
+                let team = match &tab.key {
+                    TabKey::Team(id) => Some(id.as_str()),
+                    _ => None,
+                };
+                let project = match page {
+                    Page::Project(id) => Some(id.as_str()),
+                    _ => None,
+                };
+                let cwd = self.terminals.start_dir(team.unwrap_or(crate::terminal::Scope::NO_TEAM), project);
+                tabs::TabFacts { id: tab.id.to_string(), name, team, project, cwd }
+            });
+            tabs::build(facts)
+        };
+        let next = sync.next(up, list);
+        self.host_tabs = sync;
+        if let Some(tabs) = next {
+            self.host.handle().map(|h| h.call(Call::SetTabs { tabs }));
         }
     }
 
@@ -430,7 +466,7 @@ impl App {
         }
         let conn = self.db();
         let fallback = self.fallback_tab_key();
-        let stored = crate::db::open_tabs::load(&conn, &fallback).ok().flatten();
+        let stored = crate::open_tabs_store::load(&conn, &fallback).ok().flatten();
         let relaunch = stored.is_some();
         let (stored_set, pages) = match stored {
             Some(s) => (Some(s.tabs), s.pages),
@@ -469,6 +505,7 @@ impl App {
         let open = self.tab_set.as_ref().is_some_and(|s| s.tabs().iter().any(|t| t.key == TabKey::Settings));
         if !open && self.view != View::Settings {
             self.settings_form = Some(crate::views::settings::SettingsFormState::from_config(&self.config));
+            self.sync_devices_form();
         }
         let Some(set) = self.tab_set.as_mut() else {
             self.switch_view(View::Settings);
@@ -851,7 +888,8 @@ impl App {
         self.project_map = None;
         self.view = view;
         // A Tab never shown has the default hidden panel.
-        self.terminals.restore_panel(&panel.unwrap_or_default());
+        let may_drop = crate::terminal::panel::may_drop_unknown(self.host.roster().is_loaded());
+        self.terminals.restore_panel_when(&panel.unwrap_or_default(), may_drop);
         let archived = self.claude_sync();
         self.reload_data();
         if self.view == View::Inbox {

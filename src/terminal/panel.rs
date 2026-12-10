@@ -124,6 +124,13 @@ impl PaneTree {
     }
 }
 
+/// Whether Panes whose Terminal id is unknown may be dropped from a restored
+/// layout: only once the Host has sent a roster. While connecting or down,
+/// "unknown" just means "not heard yet" (JRST-819).
+pub fn may_drop_unknown(roster_loaded: bool) -> bool {
+    roster_loaded
+}
+
 impl PanelState {
     /// The Terminal in the focused pane.
     pub fn focused_terminal(&self) -> Option<TerminalId> {
@@ -361,6 +368,7 @@ impl PanelState {
     }
 
     /// Whether every pane holds something (a new Terminal would displace one).
+    #[cfg(test)]
     pub fn is_full(&self) -> bool {
         self.tree.contents().iter().all(|c| !c.is_empty())
     }
@@ -546,6 +554,7 @@ pub fn too_small(cols: u16, rows: u16) -> bool {
 }
 
 /// The size a new shell starts at: the pane's, or the smallest usable one.
+#[cfg(test)]
 pub fn spawn_grid((cols, rows): (u16, u16)) -> (u16, u16) {
     (cols.max(MIN_COLS), rows.max(MIN_ROWS))
 }
@@ -574,16 +583,21 @@ pub fn visible_after_click(open_terminals: usize, visible: bool) -> bool {
 pub enum PaneNotice {
     /// The shell exited: Restart or Close.
     Exited,
-    /// The Terminal's owner thread panicked: Close only.
-    Dead,
+    /// The Host crashed while it ran (JRST-845): Restart or Close.
+    HostCrashed,
+    /// The Host runs a newer snapshot format than this app reads (JRST-814):
+    /// the screen is a plain re-emit. Close only.
+    UpdateJait,
 }
 
 /// The notice for the Terminal a pane shows, from its latest frame.
-pub fn pane_notice(exited: bool, dead: bool) -> Option<PaneNotice> {
-    if dead {
-        Some(PaneNotice::Dead)
+pub fn pane_notice(exited: bool, crashed: bool, reemit: bool) -> Option<PaneNotice> {
+    if crashed {
+        Some(PaneNotice::HostCrashed)
+    } else if exited {
+        Some(PaneNotice::Exited)
     } else {
-        exited.then_some(PaneNotice::Exited)
+        reemit.then_some(PaneNotice::UpdateJait)
     }
 }
 
@@ -880,6 +894,12 @@ mod tests {
         let (a, b, c) = ids();
         let p = state("columns", [Some(a), None, None, None]);
         assert_eq!(p.unshown(&[a, b, c]), vec![b, c]);
+    }
+
+    #[test]
+    fn unknown_panes_drop_only_with_the_host_off_or_answered() {
+        assert!(!may_drop_unknown(false));
+        assert!(may_drop_unknown(true));
     }
 
     fn key_of(id: TerminalId) -> Option<String> {
@@ -1385,13 +1405,10 @@ mod tests {
 
     #[test]
     fn an_exited_shell_gets_a_notice_and_a_live_one_none() {
-        assert_eq!(pane_notice(true, false), Some(PaneNotice::Exited));
-        assert_eq!(pane_notice(false, false), None);
-    }
-
-    #[test]
-    fn a_dead_terminal_says_so_even_though_it_also_counts_as_exited() {
-        assert_eq!(pane_notice(true, true), Some(PaneNotice::Dead));
+        assert_eq!(pane_notice(true, false, false), Some(PaneNotice::Exited));
+        assert_eq!(pane_notice(false, false, false), None);
+        assert_eq!(pane_notice(false, false, true), Some(PaneNotice::UpdateJait));
+        assert_eq!(pane_notice(true, false, true), Some(PaneNotice::Exited));
     }
 
     #[test]

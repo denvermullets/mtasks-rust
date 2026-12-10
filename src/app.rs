@@ -8,7 +8,7 @@ use iced::{event, Element, Length, Subscription, Task, Theme};
 use crate::api::{ApiClient, ApiError, CommentDto, TeamDto};
 use crate::config::{self, Config};
 use crate::csv_io;
-use crate::db::models::{
+use jait_core::models::{
     Comment, Issue, IssueDependency, Label, Lane, Member, Priority, Project, ProjectStatus,
     RoadmapCommitment, Team,
 };
@@ -36,6 +36,7 @@ use crate::views::{
 
 mod form_keys;
 mod claude_wiring;
+mod host_terminals;
 mod tab_update;
 mod updater_wiring;
 pub use tab_update::{NewTabTarget, TabMessage};
@@ -128,13 +129,13 @@ pub enum Message {
     /// Move a dashboard group (local id) up or down.
     MoveDashboardGroup(String, crate::db::dashboards::MoveDirection),
     /// Pick a dashboard filter tab (Today / Week / Hot / Open).
-    SetDashboardFilter(crate::dashboard_eval::Filter),
-    SetDashboardSort(crate::dashboard_eval::Sort),
+    SetDashboardFilter(jait_core::dashboard_eval::Filter),
+    SetDashboardSort(jait_core::dashboard_eval::Sort),
     /// Local team id, or None for all teams.
     SetDashboardTeam(Option<String>),
     SetDashboardStatus(Option<String>),
     /// Dashboard header: pick an assignee (or Unassigned); None clears it.
-    SetDashboardAssignee(Option<crate::dashboard_eval::AssigneeFilter>),
+    SetDashboardAssignee(Option<jait_core::dashboard_eval::AssigneeFilter>),
     SetDashboardLabel(Option<String>),
 
     // Team menu (sidebar kebab)
@@ -293,15 +294,15 @@ pub enum Message {
     /// `NavigateToView(View::IssueDetail(_))` which only swaps the view.
     OpenIssueDetail(String),
     /// Click on a link in rendered body text, carrying its typed target.
-    OpenBodyLink(crate::mentions::LinkTarget),
+    OpenBodyLink(jait_core::mentions::LinkTarget),
     /// The hovered body span changed (`None` = pointer left). JRST-299 consumes it.
     /// A body paragraph's hovered span changed. The id is the reporting
     /// widget's owner id (see `hover_rich::HoverRich::on_hover`).
-    BodyHover(u64, Option<crate::views::hover_rich::Hover<crate::mentions::LinkTarget>>),
+    BodyHover(u64, Option<crate::views::hover_rich::Hover<jait_core::mentions::LinkTarget>>),
     /// The pointer entered (`Some`) or left (`None`) a row that anchors a hover
     /// card, with the row's window rectangle (`views::row_hover`). The id is
     /// the row widget's owner id.
-    RowHover(u64, Option<(crate::body_hover::Anchor, iced::Rectangle)>),
+    RowHover(u64, Option<(crate::card_content::Anchor, iced::Rectangle)>),
     /// A hover-card timer elapsed (see `hover_card::Effect`).
     HoverTimer(u64),
     /// The pointer entered or left the hover card itself.
@@ -380,6 +381,41 @@ pub enum Message {
 
     // UI
     CloseModal,
+    /// The answer to the one-time "keep Terminals running in the background?"
+    /// question (JRST-835).
+    BackgroundTerminalsAnswered(bool),
+    /// Settings, Pair a phone: open the sheet and ask the Host for a code (JRST-854).
+    PairPhoneOpen,
+    /// The sheet's "New code" button: ask the Host for another token.
+    PairPhoneNew,
+    /// One second passed while the sheet shows a code (only then is it subscribed).
+    PairPhoneTick,
+    /// Settings, Sign in a phone: open the sheet and ask Rails for a code (JRAN-131).
+    SignInPhoneOpen,
+    /// The sheet's "New code" button.
+    SignInPhoneNew,
+    /// One second passed while the sheet shows a code.
+    SignInPhoneTick,
+    /// Rails' answer to the code request (the error text is shown as is).
+    SignInPhoneMinted(Result<jait_data::api::device_tokens::PairingCode, String>),
+    /// The Approve dialog's buttons (JRST-855): let the shown device pair, or not.
+    PairingApprove,
+    PairingDeny,
+    /// Settings, Devices, a row's Remove: delete that Paired device and end its
+    /// connections (JRST-857). The Host's `DevicesChanged` refreshes the list.
+    RemoveDevice(String),
+    /// The Login Item registration finished.
+    LoginItemRegistered(crate::host_client::login_item::Registered),
+    /// Settings: the background toggle was flipped (JRST-837).
+    SettingsBackgroundToggled(bool),
+    /// The confirmation before a toggle that replaces the running Host.
+    BackgroundSwitchConfirmed(bool),
+    /// The Login Item change finished: `Ok(true)` = registered but awaiting approval.
+    BackgroundSwitched(bool, Result<bool, String>),
+    /// What macOS says about the Login Item now (`None`: unbundled build).
+    LoginItemStatus(Option<crate::host_client::login_item::Status>),
+    SettingsStopAllTerminals,
+    StopAllConfirmed,
     /// `?`: open or focus the Shortcuts Tab.
     OpenShortcuts,
     /// A Terminals section row was clicked: go to that Terminal.
@@ -512,8 +548,8 @@ pub enum Message {
     GroupNameChanged(String),
     GroupDescriptionChanged(String),
     GroupColorPicked(String),
-    GroupToggleSource(crate::db::dashboards::SourceType, i64),
-    GroupSetIncludeAll(crate::db::dashboards::SourceType, i64, bool),
+    GroupToggleSource(jait_core::dashboard::SourceType, i64),
+    GroupSetIncludeAll(jait_core::dashboard::SourceType, i64, bool),
     GroupSubmit,
     /// Inert click target (swallows clicks inside a popover).
     Noop,
@@ -607,6 +643,15 @@ pub enum Message {
     UpdaterWoke,
     /// The Claude watcher's channel: its command sender, then its events.
     Claude(crate::claude::watcher::Output),
+    /// The Terminal Host connection.
+    HostClient(crate::host_client::Event),
+    /// Retry from the Terminal panel's Host-down state.
+    HostRetry,
+    /// JRST-843: restart the Host from the "need a restart to update" screen.
+    HostRestart,
+    /// JRST-842: the status-bar "Restart Terminals to update" chip.
+    HostRestartToUpdate,
+    HostRestartToUpdateConfirmed,
     /// A pinned Claude panel's session row from the Session archive.
     ClaudeArchived(String, Option<Box<crate::db::claude_archive::ClaudeSession>>),
     /// Whether Claude Code still keeps an ended session's transcript file
@@ -812,13 +857,9 @@ struct CommentDrafts<'a> {
     comment: &'a mut crate::undo_editor::UndoableContent,
     reply_to: &'a mut Option<String>,
     reply: &'a mut crate::undo_editor::UndoableContent,
-    suggest: &'a mut Option<crate::mentions::SuggestState>,
+    suggest: &'a mut Option<jait_core::mentions::SuggestState>,
     files: &'a mut crate::views::issue_detail::ComposerFiles,
 }
-
-/// Longest the app waits for Terminals to close on quit: the 2 second
-/// grace, the 5 second kill wait, and some slack.
-const QUIT_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Modal {
@@ -827,6 +868,19 @@ pub enum Modal {
     DeleteConfirm(String),
     /// Ask before closing a busy Terminal.
     TerminalCloseConfirm(crate::terminal::TerminalId),
+    /// The one-time question before the first Terminal (JRST-835); the
+    /// Terminal action that raised it waits in `App::background_ask_pending`.
+    BackgroundTerminalsAsk,
+    /// Settings, Pair a phone: the QR sheet (JRST-854). State in `App::pair_sheet`.
+    PairPhone,
+    /// Settings, Sign in a phone: the QR sheet (JRAN-131). State in `App::phone_signin`.
+    SignInPhone,
+    /// Settings: ends the Open Terminals by replacing the Host (`true` = turning on).
+    BackgroundSwitchConfirm(bool),
+    /// Settings: Stop all Terminals.
+    StopAllConfirm,
+    /// Busy Terminals will stop for the Host update (JRST-842).
+    HostRestartConfirm,
     /// Ask before quitting with a busy Terminal.
     QuitConfirm,
     /// "Restart to update?": Restart now with a busy Terminal. The Quit
@@ -1176,9 +1230,9 @@ pub struct App {
     /// State of the dashboard "Add group" modal.
     group_form: GroupForm,
     /// The open dashboard's groups with their sources (reloaded with the mirror).
-    dashboard_groups: Vec<crate::dashboard_eval::GroupConfig>,
+    dashboard_groups: Vec<jait_core::dashboard_eval::GroupConfig>,
     /// Header state of the open dashboard. Per-dashboard memory is a later ticket.
-    dashboard_header: crate::dashboard_eval::Header,
+    dashboard_header: jait_core::dashboard_eval::Header,
     /// Collapsed group ids per dashboard, for the session.
     collapsed_dashboard_groups: crate::views::dashboard::CollapsedGroups,
     /// Header state and focus parked per dashboard (session only).
@@ -1270,7 +1324,7 @@ pub struct App {
     /// Hierarchy outline nodes toggled away from their default open state.
     map_flipped: HashSet<String>,
     /// Every stored dependency; feeds the board's dependency lines.
-    board_deps: Vec<crate::db::models::IssueDependency>,
+    board_deps: Vec<jait_core::models::IssueDependency>,
     /// Members of the open detail's own team: what its bodies and comments
     /// resolve mentions against. Not `members`, which is the selected team's
     /// (or every team's in My Issues). Empty outside a detail view.
@@ -1316,7 +1370,7 @@ pub struct App {
     detail_comment_attachments:
         std::collections::HashMap<String, Vec<crate::db::attachments::Attachment>>,
     /// Issues whose description/comments mention the open detail issue ("Referenced In").
-    detail_references: Vec<crate::mentions::Reference>,
+    detail_references: Vec<jait_core::mentions::Reference>,
     /// Title of the recurring issue that spawned the open issue detail, if any.
     detail_origin: Option<String>,
     /// Search + direction state for the open issue-dependency picker modal.
@@ -1411,7 +1465,7 @@ pub struct App {
     body_hover: crate::body_hover::BodyHover,
     /// The open hover card's content, read from the local database when the
     /// card opened (never on the view path). `None` content = no card.
-    hover_content: Option<(crate::body_hover::Anchor, Option<crate::body_hover::CardContent>)>,
+    hover_content: Option<(crate::card_content::Anchor, Option<crate::card_content::CardContent>)>,
     /// Monotonic id source for toasts (so dismiss/retry target the right one).
     next_toast_id: u64,
     /// Set when sync hit a 401; pauses the sync timer until the user saves a
@@ -1422,6 +1476,33 @@ pub struct App {
     updater: crate::updater::machine::UpdaterState,
     /// The Claude watcher's command channel, once it has started (project 348).
     claude_watcher: Option<crate::claude::watcher::CommandSender>,
+    /// Dev-switch Host connection: link state, call handle and the roster.
+    host: crate::host_client::HostState,
+    /// The Terminal action held back while the background question is open.
+    background_ask_pending: Option<crate::terminal::TerminalMessage>,
+    /// JRST-839: the New Terminal asked for while the Host was not ready; at
+    /// most one. Replayed when the roster loads.
+    pending_new: Option<crate::terminal::TerminalMessage>,
+    /// What the Pair a phone sheet shows (JRST-854).
+    pair_sheet: crate::host_client::pair::Sheet,
+    /// What the Sign in a phone sheet shows (JRAN-131).
+    phone_signin: crate::phone_signin::Sheet,
+    /// A Login Item change is running; the toggle ignores clicks until it ends.
+    background_switching: bool,
+    /// The Host confirmed the import of `terminal_records` (JRST-818); the
+    /// table is frozen from then on. Mirrors `db::host_import`.
+    host_import_confirmed: bool,
+    /// JRST-828: what the Host was last told about the open Tabs.
+    host_tabs: crate::host_client::tabs::TabSync,
+    host_theme: crate::host_client::theme::ThemeSync,
+    /// JRST-821: in-flight Resume calls, by request id -> Host Terminal id.
+    host_resumes: std::collections::HashMap<u64, String>,
+    /// JRST-826: what each tracked New/Close call was for.
+    host_calls: std::collections::HashMap<jait_proto::control::RequestId, host_terminals::HostCall>,
+    /// JRST-826: every Terminal key the Host roster has shown this run.
+    host_seen: std::collections::HashSet<String>,
+    /// JRST-824: what the Host was last told about Pane sizes and focus.
+    host_report: crate::host_client::report::Reporter,
     /// Claude sessions running on this device now, as the watcher last said.
     claude_live: Vec<crate::claude::watcher::LiveSession>,
     /// The account's Usage as the watcher last read it.
@@ -1443,6 +1524,10 @@ pub struct App {
     claude_transcripts: crate::claude::held::Transcripts,
     /// The Terminal state last sent to the watcher; sent again only on change.
     claude_sent_terminals: Vec<crate::claude::watcher::TerminalFg>,
+    /// JRST-833: foreground pids of Host Terminals, asked of the Host.
+    host_foreground: crate::host_client::foreground::Foreground,
+    /// JRST-856: the Paired devices shown in Settings.
+    host_devices: crate::host_client::devices::Devices,
     /// The screen state last sent to the watcher.
     claude_sent_screen: Option<(Vec<String>, bool)>,
     /// The drilled-in Subagents last sent as `SetSubagentsOnScreen`.
@@ -1652,7 +1737,7 @@ impl App {
 
     /// The app's data folder (where the Usage script and Usage file live).
     fn app_data_dir() -> std::path::PathBuf {
-        connection::db_path().parent().map(|p| p.to_path_buf()).unwrap_or_default()
+        crate::config::db_path().parent().map(|p| p.to_path_buf()).unwrap_or_default()
     }
 
     /// Re-read whether the Usage script is installed, for the Settings page.
@@ -1664,7 +1749,7 @@ impl App {
     }
 
     fn db(&self) -> rusqlite::Connection {
-        connection::open().expect("Failed to open database")
+        crate::config::open_db().expect("Failed to open database")
     }
 
     /// Queue a toast for display. Error messages are de-duped so a repeatedly
@@ -1940,7 +2025,7 @@ impl App {
             View::Dashboard(id) => dashboards::groups_for(conn, id)
                 .unwrap_or_default()
                 .into_iter()
-                .map(|group| crate::dashboard_eval::GroupConfig {
+                .map(|group| jait_core::dashboard_eval::GroupConfig {
                     sources: dashboards::sources_for(conn, &group.id).unwrap_or_default(),
                     group,
                 })
@@ -1950,10 +2035,10 @@ impl App {
     }
 
     /// The open dashboard evaluated over the loaded cross-team data.
-    fn dashboard_evaluation(&self) -> crate::dashboard_eval::Evaluation<'_> {
-        crate::dashboard_eval::evaluate(&crate::dashboard_eval::Input {
+    fn dashboard_evaluation(&self) -> jait_core::dashboard_eval::Evaluation<'_> {
+        jait_core::dashboard_eval::evaluate(&jait_core::dashboard_eval::Input {
             groups: &self.dashboard_groups,
-            mirror: crate::dashboard_eval::Mirror {
+            mirror: jait_core::dashboard_eval::Mirror {
                 teams: &self.teams,
                 projects: &self.projects,
                 labels: &self.labels,
@@ -1964,7 +2049,7 @@ impl App {
             },
             current_user_remote_id: self.config.current_user_remote_id,
             today: chrono::Local::now().date_naive(),
-            header: crate::dashboard_eval::Header {
+            header: jait_core::dashboard_eval::Header {
                 search: self.active_search().to_string(),
                 ..self.dashboard_header.clone()
             },
@@ -1992,17 +2077,8 @@ impl App {
 
     /// Remove a dashboard group locally and queue its server delete if it was pushed.
     fn delete_dashboard_group(&mut self, id: &str) {
-        match crate::db::dashboards::delete_group_local(&self.db(), id) {
-            Ok(Some(payload)) => {
-                self.enqueue_sync(
-                    crate::db::dashboards::GROUP_ENTITY_TYPE,
-                    id,
-                    "delete",
-                    Some(payload.as_str()),
-                );
-            }
-            Ok(None) => {}
-            Err(e) => eprintln!("[dashboards] delete group failed: {e}"),
+        if let Err(e) = crate::db::dashboards::delete_group(&self.db(), id) {
+            eprintln!("[dashboards] delete group failed: {e}");
         }
         self.focused_lane = 0;
         self.focused_issue = 0;
@@ -2063,7 +2139,7 @@ impl App {
             return;
         };
         let session = crate::dashboard_session::Session {
-            header: crate::dashboard_eval::Header {
+            header: jait_core::dashboard_eval::Header {
                 search: self.active_search().to_string(),
                 ..self.dashboard_header.clone()
             },
@@ -2274,7 +2350,7 @@ impl App {
         &self,
         conn: &rusqlite::Connection,
         issue_id: &str,
-    ) -> Vec<crate::mentions::Reference> {
+    ) -> Vec<jait_core::mentions::Reference> {
         let Ok(Some(target)) = queries::get_issue(conn, issue_id) else {
             return Vec::new();
         };
@@ -2282,12 +2358,12 @@ impl App {
             return Vec::new();
         };
         let comments = queries::comments_for_team(conn, &target.team_id).unwrap_or_default();
-        crate::mentions::referenced_in(&target, &team.identifier, &self.issues, &comments)
+        jait_core::mentions::referenced_in(&target, &team.identifier, &self.issues, &comments)
     }
 
     /// Recompute the `@`/`#` suggestion list for `target` from its cursor.
-    fn refresh_suggestions(&mut self, target: crate::mentions::EditorTarget) {
-        use crate::mentions::{self as m, EditorTarget};
+    fn refresh_suggestions(&mut self, target: jait_core::mentions::EditorTarget) {
+        use jait_core::mentions::{self as m, EditorTarget};
         self.composer_focused = matches!(target, EditorTarget::Comment);
         // On project detail only the comment composers exist; the id excluded
         // from `#` suggestions is the project's, which matches no issue.
@@ -2325,7 +2401,7 @@ impl App {
 
     /// Same for the issue form's description (new/edit modal).
     fn refresh_form_suggestions(&mut self) {
-        use crate::mentions::{self as m, EditorTarget};
+        use jait_core::mentions::{self as m, EditorTarget};
         let Some(form) = &self.issue_form else { return };
         let (line, col) = form.description.cursor_position();
         let team = self.selected_team();
@@ -2350,7 +2426,7 @@ impl App {
     /// highlighted one).
     fn insert_suggestion(
         content: &mut crate::undo_editor::UndoableContent,
-        s: &crate::mentions::SuggestState,
+        s: &jait_core::mentions::SuggestState,
         idx: Option<usize>,
     ) {
         use iced::widget::text_editor::{Action, Edit};
@@ -2364,7 +2440,7 @@ impl App {
 
     /// The open suggestion list: the form's while its modal is up, else the
     /// detail view's.
-    fn open_suggest_mut(&mut self) -> Option<&mut Option<crate::mentions::SuggestState>> {
+    fn open_suggest_mut(&mut self) -> Option<&mut Option<jait_core::mentions::SuggestState>> {
         if self.modal == Modal::IssueForm {
             return self.issue_form.as_mut().map(|f| &mut f.suggest);
         }
@@ -2439,7 +2515,7 @@ impl App {
     }
 
     fn pick_suggestion(&mut self, idx: Option<usize>) {
-        use crate::mentions::EditorTarget;
+        use jait_core::mentions::EditorTarget;
         if self.modal == Modal::IssueForm {
             if let Some(form) = &mut self.issue_form {
                 if let Some(s) = form.suggest.take() {
@@ -2847,7 +2923,7 @@ impl App {
         let ids = display::my_member_ids(&self.members, self.config.current_user_remote_id);
         let visible: usize = self.board_columns().iter().map(|c| c.issues.len()).sum();
         let narrowed = self.board_filters().count() > self.board_filters().assignees.len()
-            || !crate::search_match::needle(self.active_search()).is_empty();
+            || !jait_core::search_match::needle(self.active_search()).is_empty();
         display::my_issues_empty_message(!ids.is_empty(), visible, narrowed)
     }
 
@@ -2910,6 +2986,7 @@ impl App {
                 .groups
                 .into_iter()
                 .map(|g| display::Column {
+                    key: String::new(),
                     title: g.group.name.clone(),
                     lane_icon: None,
                     issues: g.issues,
@@ -2918,7 +2995,7 @@ impl App {
                 .collect();
         }
         let data = self.board_data();
-        let needle = crate::search_match::needle(self.active_search());
+        let needle = jait_core::search_match::needle(self.active_search());
         if self.view == View::MyIssues {
             let ids = display::my_member_ids(&self.members, self.config.current_user_remote_id);
             let filters = display::my_issues_filters(self.board_filters(), &ids, &self.lanes);
@@ -2996,7 +3073,7 @@ impl App {
                 // Rails' "Show: Active" drops completed and canceled issues.
                 .filter(|i| {
                     self.project_issue_filter == display::ProjectIssueFilter::All
-                        || crate::dep_graph::is_active(i, lanes)
+                        || jait_core::dep_graph::is_active(i, lanes)
                 }),
             &data,
             &display_opts,
@@ -3331,7 +3408,7 @@ impl App {
             _ => 0,
         };
         self.board_filters().count() - ignored
-            + usize::from(!crate::search_match::needle(self.active_search()).is_empty())
+            + usize::from(!jait_core::search_match::needle(self.active_search()).is_empty())
     }
 
     /// The header's view actions on an open view on the Board: Update view, Save
@@ -3590,7 +3667,7 @@ impl App {
             self.push_toast("Sign in to open files", ToastKind::Error, false);
             return Task::none();
         }
-        let cache = crate::files::cache::FileCache::at_default_root();
+        let cache = crate::config::file_cache();
         if let Ok(Some(path)) = cache.get(&self.db(), &key) {
             self.open_cached_attachment(&att, &key, &path);
             return Task::none();
@@ -3630,7 +3707,7 @@ impl App {
             self.images.set_failed(&key);
             return Task::none();
         }
-        let cache = crate::files::cache::FileCache::at_default_root();
+        let cache = crate::config::file_cache();
         if let Ok(Some(path)) = cache.get(&self.db(), &key) {
             self.images.set_ready(&key, path);
             return Task::none();
@@ -3665,7 +3742,7 @@ impl App {
             self.images.set_failed(&key);
             return Task::none();
         }
-        let cache = crate::files::cache::FileCache::at_default_root();
+        let cache = crate::config::file_cache();
         if let Ok(Some(path)) = cache.get(&self.db(), &key) {
             self.images.set_ready(&key, path);
             return Task::none();
@@ -3794,7 +3871,7 @@ impl App {
         key: &str,
         cached: &std::path::Path,
     ) {
-        let root = crate::files::default_root();
+        let root = crate::config::files_root();
         let opened = crate::files::open::materialize(&root, key, &att.filename, cached)
             .and_then(|p| crate::files::open::open_in_default_app(&p));
         if let Err(e) = opened {
@@ -3816,9 +3893,10 @@ impl App {
             return Task::none();
         };
         let issue_id = issue.id.clone();
+        let storage = crate::config::storage();
         Task::perform(
             async move {
-                let stored = match activity_sync::fetch(&client, &issue_id).await {
+                let stored = match activity_sync::fetch(&client, &storage, &issue_id).await {
                     FetchOutcome::Fetched { stored } => stored,
                     FetchOutcome::Skipped => 0,
                     FetchOutcome::Failed(msg) => {
@@ -4171,39 +4249,14 @@ impl App {
             Some(d) => d.issue_id.clone(),
             None => return,
         };
-        if current_id == target_id {
-            self.push_toast("An issue can't depend on itself", ToastKind::Error, false);
-            return;
-        }
         let conn = self.db();
-        // Rails allows one link per pair, in either order and of any kind.
-        if queries::issue_dependency_pair_exists(&conn, &current_id, target_id).unwrap_or(false) {
-            self.push_toast("Those issues are already linked", ToastKind::Error, false);
-            return;
-        }
         let (blocking_issue_id, blocked_issue_id, kind) =
             direction.stored_edge(&current_id, target_id);
-        let now = crate::db::now_iso();
-        let dep = IssueDependency {
-            id: uuid::Uuid::new_v4().to_string(),
-            remote_id: None,
-            blocking_issue_id,
-            blocked_issue_id,
-            kind: kind.into(),
-            direction: crate::api::dependencies::direction_for_edge(kind)
-                .as_str()
-                .into(),
-            created_at: now.clone(),
-            updated_at: now,
-        };
-        match queries::insert_issue_dependency_queued(&conn, &dep) {
-            Ok(_) => {
-                self.reload_data();
-            }
-            Err(_) => {
-                // Almost always the UNIQUE(blocking, blocked) constraint.
-                self.push_toast("Those issues are already linked", ToastKind::Error, false);
-            }
+        // The shared check (self link, existing pair, blocking loop) lives in
+        // jait_core::link_check; the phone's link commands run the same one.
+        match queries::add_issue_link_queued(&conn, &blocking_issue_id, &blocked_issue_id, kind) {
+            Ok(_) => self.reload_data(),
+            Err(e) => self.push_toast(e.to_string(), ToastKind::Error, false),
         }
     }
 
@@ -4423,7 +4476,7 @@ impl App {
             crate::updater::install::InstallContext::SelfInstall { .. }
         ));
 
-        let conn = connection::open().expect("Failed to open database");
+        let conn = crate::config::open_db().expect("Failed to open database");
         // Skip the local "My Project" seed when the user has configured an API
         // token — the first sync will populate teams from Rails. Dev builds keep
         // the seed without a token so they stay usable offline; release builds
@@ -4585,13 +4638,13 @@ impl App {
             text_undo: Default::default(),
             terminals: {
                 let mut terminals = crate::terminal::TerminalState::new();
-                if let Ok(dirs) = connection::open().and_then(|c| crate::db::terminal_dirs::all(&c)) {
+                if let Ok(dirs) = crate::config::open_db().and_then(|c| crate::db::terminal_dirs::all(&c)) {
                     terminals.set_team_dirs(dirs);
                 }
-                if let Ok(dirs) = connection::open().and_then(|c| crate::db::terminal_dirs::all_projects(&c)) {
+                if let Ok(dirs) = crate::config::open_db().and_then(|c| crate::db::terminal_dirs::all_projects(&c)) {
                     terminals.set_project_dirs(dirs);
                 }
-                match connection::open().and_then(|c| {
+                match crate::config::open_db().and_then(|c| {
                     crate::db::terminal_records::purge_closed_tabs(&c)?;
                     crate::db::terminal_records::all(&c)
                 }) {
@@ -4620,6 +4673,21 @@ impl App {
             sync_paused_auth: false,
             updater,
             claude_watcher: None,
+            host: crate::host_client::HostState::new(),
+            host_tabs: Default::default(),
+            host_theme: Default::default(),
+            host_resumes: Default::default(),
+            host_calls: Default::default(),
+            host_seen: Default::default(),
+            host_report: Default::default(),
+            background_ask_pending: None,
+            pending_new: None,
+            pair_sheet: Default::default(),
+            phone_signin: Default::default(),
+            background_switching: false,
+            host_import_confirmed: crate::config::open_db()
+                .and_then(|c| crate::db::host_import::is_confirmed(&c))
+                .unwrap_or(false),
             claude_live: Vec::new(),
             claude_usage: crate::claude::watcher::UsageState::NotSetUp,
             claude_gauges: Default::default(),
@@ -4630,6 +4698,8 @@ impl App {
             claude_panel_ui: Default::default(),
             claude_transcripts: Default::default(),
             claude_sent_terminals: Vec::new(),
+            host_foreground: Default::default(),
+            host_devices: Default::default(),
             claude_sent_screen: None,
             claude_sent_subs: Vec::new(),
             claude_usage_wake_gen: 0,
@@ -4668,6 +4738,7 @@ impl App {
         // The Settings page's form lives for the session, so a Settings Tab
         // restored at launch (or focused later) always has one to show.
         app.settings_form = Some(settings::SettingsFormState::from_config(&app.config));
+        app.sync_devices_form();
         // Restore the stored Tabs, focused where the last run left off. Doing
         // this before anything reloads keeps `ensure_tab_set` from opening a
         // stray team Tab.
@@ -4691,7 +4762,7 @@ impl App {
         } else {
             Task::none()
         };
-        let task = Task::batch([restored, opened, settings]);
+        let task = Task::batch([restored, opened, settings, Self::refresh_login_item()]);
 
         // The app delegate exists once the event loop is up; hook terminate then.
         let task = Task::batch([task, Task::done(Message::InstallTerminateHook)]);
@@ -4713,11 +4784,10 @@ impl App {
     }
 
     /// Runs once per quit, after the ask is answered (or skipped because
-    /// nothing is busy) and before any Terminal is closed or waited on. Every
+    /// nothing is busy). Every
     /// quit path lands here: close button, Cmd+Q, Dock, AppleScript, and
     /// logout/restart/shutdown. Installs the Staged update (JRST-519) and
-    /// drops an in-flight download. Keep it quick; the Terminal wait that
-    /// follows can take up to `QUIT_WAIT`.
+    /// drops an in-flight download. Keep it quick: the app exits right after.
     fn on_quit_confirmed(&mut self) -> Task<Message> {
         // Write the Session archive's pending buckets; `QuitReady` waits for it.
         if self.claude_watcher.is_some() && self.claude_flush_ack.is_none() {
@@ -4729,16 +4799,19 @@ impl App {
     }
 
     /// Quit: ask first if any Terminal is busy (any team, shown or hidden),
-    /// then close every Terminal and exit as soon as they have all gone,
-    /// waiting at most `QUIT_WAIT` so a stuck process can't keep the app open.
+    /// then exit (the Host owns the Terminals; see `shutdown_after`).
     fn quit_with(&mut self, confirmed: bool) -> Task<Message> {
         use crate::terminal::panel::QuitPlan;
         // The restart already swapped and will exit; a pending terminate is
-        // answered by `QuitReady` when the Terminals are gone.
+        // answered by `QuitReady`.
         if crate::updater::swap::ignores_quit(self.restart_exiting) {
             return Task::none();
         }
-        match self.terminals.quit_plan(confirmed) {
+        let host_busy = self.host.is_up() && self.host.roster().entries().iter().any(|e| e.busy);
+        let fate = crate::host_client::quit::fate_now(crate::host_client::login_item::Answer::from_config(
+            self.config.terminal_background,
+        ));
+        match self.terminals.quit_plan(host_busy, fate, confirmed) {
             QuitPlan::Ignore => Task::none(),
             QuitPlan::Ask => {
                 self.modal = Modal::QuitConfirm;
@@ -4754,27 +4827,18 @@ impl App {
         }
     }
 
-    /// Close every Terminal and exit once they have gone (at most `QUIT_WAIT`),
-    /// running `update` alongside. Restart now calls this directly, after its
-    /// own swap, so the quit hook doesn't swap a second time.
+    /// Exit, running `update` alongside. The Host owns every Terminal, so
+    /// there is nothing to close or wait for here: an app-owned Host ends in
+    /// `QuitReady` (`stop_owned`), a Login Item keeps running. Restart now
+    /// calls this directly, after its own swap, so the quit hook doesn't swap
+    /// a second time.
     pub(super) fn shutdown_after(&mut self, update: Task<Message>) -> Task<Message> {
-        let closings = self.terminals.begin_shutdown();
-        if closings.is_empty() {
-            // Through `QuitReady`, not a bare `iced::exit()`: a pending Cmd+Q /
-            // Dock / AppleScript terminate must be answered first, or iced frees
-            // the window while AppKit is still in its terminate-later loop and
-            // the leftover release segfaults.
-            return Task::batch([update, Task::done(Message::QuitReady)]);
-        }
-        let (tx, rx) = iced::futures::channel::oneshot::channel();
-        std::thread::spawn(move || {
-            crate::terminal::wait_all(closings, QUIT_WAIT);
-            let _ = tx.send(());
-        });
-        Task::batch([
-            update,
-            Task::perform(async move { let _ = rx.await; }, |_| Message::QuitReady),
-        ])
+        self.terminals.begin_quit();
+        // Through `QuitReady`, not a bare `iced::exit()`: a pending Cmd+Q /
+        // Dock / AppleScript terminate must be answered first, or iced frees
+        // the window while AppKit is still in its terminate-later loop and
+        // the leftover release segfaults.
+        Task::batch([update, Task::done(Message::QuitReady)])
     }
 
     pub fn title(&self) -> String {
@@ -4803,6 +4867,19 @@ impl App {
     /// The Tab bar's (shared window width, left x): see `tab_bar::tab_span`.
     pub(crate) fn tab_span(&self) -> (f32, f32) {
         tab_bar::tab_span(self.config.sidebar_side, self.drawn_sidebar_width(), self.window_width)
+    }
+
+    /// Whether this Terminal action is the first need for a Terminal in a
+    /// bundled build that hasn't asked about the background yet.
+    fn asks_background_first(&self, m: &crate::terminal::TerminalMessage) -> bool {
+        use crate::host_client::login_item::{startup_now, Answer, Startup};
+        use crate::terminal::TerminalMessage as T;
+        let creates = match m {
+            T::New | T::NewIn(_) => true,
+            T::ToggleFocus => !self.terminals.any_open(),
+            _ => false,
+        };
+        creates && startup_now(Answer::from_config(self.config.terminal_background)) == Startup::Ask
     }
 
     fn save_config_change(&mut self, new_cfg: Config) {
@@ -4844,12 +4921,100 @@ impl App {
         crate::window_effects::set_blur(radius)
     }
 
+    /// The Host's Open Terminals (empty while it is not connected).
+    fn host_open(&self) -> crate::host_client::background::Open {
+        if self.host.is_up() {
+            crate::host_client::background::open_terminals(self.host.roster().entries())
+        } else {
+            Default::default()
+        }
+    }
+
+    /// Ask macOS for the Login Item's status (off the UI thread).
+    fn refresh_login_item() -> Task<Message> {
+        Task::perform(
+            async { tokio::task::spawn_blocking(crate::host_client::login_item::status_now).await.unwrap_or(None) },
+            Message::LoginItemStatus,
+        )
+    }
+
+    /// Flip the Login Item. A bundled build changes it off the UI thread; the
+    /// saved answer follows once that succeeded.
+    fn apply_background_switch(&mut self, on: bool) -> Task<Message> {
+        use crate::host_client::background::{switch, Switch};
+        use crate::host_client::login_item;
+        match switch(login_item::bundled_now(), on) {
+            Switch::ConfigOnly => {
+                let mut new_cfg = self.config.clone();
+                new_cfg.terminal_background = Some(on);
+                self.save_config_change(new_cfg);
+                self.sync_background_toggle(None);
+                Task::none()
+            }
+            sw => {
+                // Either way the Host this app talks to goes away on purpose.
+                self.host.expect_stop();
+                self.background_switching = true;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            if sw == Switch::Register {
+                                // The app's own Host (if any) makes way for the Login Item's.
+                                crate::host_client::stop_owned();
+                                match login_item::register_now() {
+                                    login_item::Registered::Yes => Ok(false),
+                                    login_item::Registered::NeedsApproval => Ok(true),
+                                    login_item::Registered::Failed(why) => Err(why),
+                                }
+                            } else {
+                                match login_item::unregister_now() {
+                                    login_item::Unregistered::Yes => {
+                                        let socket = jait_host::store::DataDir::resolve().socket_path();
+                                        crate::host_client::wait_until_gone(&socket, std::time::Duration::from_secs(3));
+                                        Ok(false)
+                                    }
+                                    login_item::Unregistered::Failed(why) => Err(why),
+                                }
+                            }
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    move |r| Message::BackgroundSwitched(on, r),
+                )
+            }
+        }
+    }
+
+    /// Show the toggle as macOS (or, unbundled, the saved answer) says.
+    fn sync_background_toggle(&mut self, status: Option<crate::host_client::login_item::Status>) {
+        use crate::host_client::login_item::Answer;
+        let answer = Answer::from_config(self.config.terminal_background);
+        if let Some(f) = self.settings_form.as_mut() {
+            f.background_on = crate::host_client::background::shown_on(answer, status);
+        }
+    }
+
+    /// The status bar's chips: the app update, and the Host update (JRST-842).
+    fn update_chips(&self) -> Option<Element<'_, Message>> {
+        let app = crate::views::update_chip::chip(&self.updater.view());
+        let host = self.host.update_waiting().then(crate::views::update_chip::host_chip);
+        match (app, host) {
+            (Some(a), Some(h)) => Some(row![a, h].spacing(8).align_y(iced::Alignment::Center).into()),
+            (a, h) => a.or(h),
+        }
+    }
+
     /// What the confirm button of the open running-program dialog sends.
     fn confirm_accept_message(&self) -> Option<Message> {
         match &self.modal {
             Modal::QuitConfirm => Some(Message::QuitConfirmed),
             Modal::RestartConfirm(_) => Some(Message::RestartConfirmed),
             Modal::TabCloseConfirm(key) => Some(Message::Tab(TabMessage::CloseConfirmed(*key))),
+            Modal::BackgroundTerminalsAsk => Some(Message::BackgroundTerminalsAnswered(true)),
+            Modal::BackgroundSwitchConfirm(on) => Some(Message::BackgroundSwitchConfirmed(*on)),
+            Modal::StopAllConfirm => Some(Message::StopAllConfirmed),
+            Modal::HostRestartConfirm => Some(Message::HostRestartToUpdateConfirmed),
             Modal::TerminalCloseConfirm(id) => Some(Message::Terminal(
                 crate::terminal::TerminalMessage::CloseConfirmed(*id),
             )),
@@ -4901,7 +5066,7 @@ impl App {
             _ => None,
         });
 
-        let banner_clicks = crate::sync::banner::clicks().map(Message::BannerClicked);
+        let banner_clicks = crate::desktop_banner::clicks().map(Message::BannerClicked);
         let resizes = iced::window::resize_events().map(|(_, size)| Message::WindowResized(size));
         let close_requests = iced::window::close_requests().map(|_| Message::QuitRequested);
         let opens = iced::window::open_events().map(|_| Message::WindowOpened);
@@ -4928,6 +5093,23 @@ impl App {
             self.updater_subscription(),
             Subscription::run(crate::claude::watcher::stream).map(Message::Claude),
         ];
+        // The attempt number is the identity: Retry changes it, iced drops the
+        // dead task and starts a new one. Only "allowed" is in it: answering
+        // "Not now" must not restart the app's own child (it keeps its
+        // Terminals); allowing is handed over by `BackgroundSwitched`.
+        subs.push(
+            Subscription::run_with(
+                (self.host.attempt(), self.config.terminal_background == Some(true)),
+                |(_, allowed)| {
+                    crate::host_client::stream(if *allowed {
+                        crate::host_client::login_item::Answer::Allowed
+                    } else {
+                        crate::host_client::login_item::Answer::Unasked
+                    })
+                },
+            )
+            .map(Message::HostClient),
+        );
         // A form chip holds the keyboard until the mouse is used.
         if self.form_chip_focused() {
             subs.push(event::listen_with(|e, _status, _id| match e {
@@ -4980,6 +5162,26 @@ impl App {
                     .map(|_| Message::SyncTick),
             );
         }
+        // A drag held past a Host Terminal's edge scrolls its mirror; the
+        // timer exists only while one is (JRST-822).
+        if let Some(wait) = self.terminals.host_autoscroll_wait() {
+            subs.push(
+                iced::time::every(wait.max(std::time::Duration::from_millis(25)))
+                    .map(|_| Message::Terminal(crate::terminal::TerminalMessage::MirrorAutoscroll)),
+            );
+        }
+        // The Pair a phone countdown: a 1s tick only while a code is on screen.
+        if self.modal == Modal::PairPhone && self.pair_sheet.is_counting() {
+            subs.push(
+                iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::PairPhoneTick),
+            );
+        }
+        // The Sign in a phone countdown (JRAN-131).
+        if self.modal == Modal::SignInPhone && self.phone_signin.is_counting() {
+            subs.push(
+                iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::SignInPhoneTick),
+            );
+        }
         // Only run the 1s toast-expiry timer while toasts are on screen.
         if !self.toasts.is_empty() {
             subs.push(
@@ -5019,8 +5221,9 @@ impl App {
         match ApiClient::new(base_url, token) {
             Ok(client) => {
                 self.sync_in_progress = true;
+                let storage = crate::config::storage();
                 Task::perform(
-                    async move { notif_poll::poll(&client).await },
+                    async move { notif_poll::poll(&client, &storage).await },
                     Message::NotifPollCompleted,
                 )
             }
@@ -5039,11 +5242,17 @@ impl App {
                 self.last_sync_error = None;
                 return match kind {
                     CycleKind::Full => Task::perform(
-                        async move { SyncEngine::full_cycle(&client).await },
+                        {
+                            let storage = crate::config::storage();
+                            async move { SyncEngine::full_cycle(&client, &storage).await }
+                        },
                         Message::SyncCompleted,
                     ),
                     CycleKind::PushOnly => Task::perform(
-                        async move { SyncEngine::push_cycle(&client).await },
+                        {
+                            let storage = crate::config::storage();
+                            async move { SyncEngine::push_cycle(&client, &storage).await }
+                        },
                         Message::SyncCompleted,
                     ),
                 };
@@ -5068,7 +5277,7 @@ impl App {
     /// The token lost access: delete the file cache (never the outbox) and
     /// forget what is on screen, so cached files are no longer reachable.
     fn lock_files(&mut self) {
-        let _ = crate::files::cache::FileCache::at_default_root().clear(&self.db());
+        let _ = crate::config::file_cache().clear(&self.db());
         self.images.clear();
     }
 
@@ -5157,6 +5366,10 @@ impl App {
         self.discard_dead_composers();
         let tabs_saved = self.save_tabs();
         self.save_terminal_records(tabs_saved);
+        self.send_host_ops();
+        self.send_host_tabs();
+        self.send_host_theme();
+        self.send_host_report();
         self.save_expanded_teams();
         self.save_panel();
         self.save_panel_width();
@@ -5231,7 +5444,8 @@ impl App {
         if alerts.is_empty() || self.scheduler.is_focused() || !self.config.native_notifications {
             return;
         }
-        crate::sync::banner::post(
+        crate::sync::notifier::Notifier::post(
+            &crate::desktop_banner::MacBanners,
             alerts
                 .into_iter()
                 .map(|a| crate::db::notifications::Banner {
@@ -5283,6 +5497,187 @@ impl App {
         match crate::db::panel_states::save(&self.db(), &rows) {
             Ok(()) => self.saved_panels = Some(rows),
             Err(e) => eprintln!("could not save panel state: {e}"),
+        }
+    }
+
+    /// JRST-854: ask the Host for a pairing token and show its QR. Without a
+    /// connection there is nothing to ask, and the sheet says so.
+    fn begin_pair_sheet(&mut self) {
+        use crate::host_client::pair::Sheet;
+        use crate::host_client::Pending;
+        // A new code voids the old one on the Host (begin_pairing replaces it).
+        let sent = self.host.call_tracked(jait_proto::control::Call::BeginPairing, Pending::BeginPairing);
+        self.pair_sheet = if sent.is_some() { Sheet::Starting } else { Sheet::HostOffline };
+    }
+
+    /// JRAN-131: ask Rails for a one-time code that signs a phone in. It needs
+    /// the desktop's own token; without one the sheet says so.
+    fn begin_phone_signin(&mut self) -> Task<Message> {
+        use crate::phone_signin::Sheet;
+        let base_url = self.config.api_base_url.trim().to_string();
+        let token = self.config.api_token.clone().unwrap_or_default();
+        let Ok(client) = ApiClient::new(base_url, token) else {
+            self.phone_signin = Sheet::NotSignedIn;
+            return Task::none();
+        };
+        self.phone_signin = Sheet::Requesting;
+        Task::perform(
+            async move { jait_data::api::device_tokens::mint_user_code(&client).await.map_err(|e| e.to_string()) },
+            Message::SignInPhoneMinted,
+        )
+    }
+
+    /// JRST-854: the sheet closed; void the token on the Host.
+    fn end_pair_sheet(&mut self) {
+        if self.pair_sheet.holds_token() {
+            // Untracked: nobody waits for the answer. A stray BeginPairing
+            // answer arriving later is ignored by `pair_step` (sheet closed).
+            self.host.handle().map(|h| h.call(jait_proto::control::Call::EndPairing));
+        }
+        self.pair_sheet = Default::default();
+    }
+
+    /// JRST-854: the Host's answer to `begin_pairing`. If the sheet was closed
+    /// meanwhile, the token it minted is voided at once.
+    fn pair_step(&mut self, answers: &[crate::host_client::Answer]) {
+        use crate::host_client::{approve::Resolved, pair::Sheet, Pending};
+        // JRST-855: the Host's answer to Approve / Deny. After Approve the
+        // Pair sheet closes (its token is spent) and the device shows in
+        // Settings, Devices via the Host's `DevicesChanged`.
+        for answer in answers.iter().filter(|a| a.pending == Pending::Approval) {
+            match self.host.approval_resolved(answer) {
+                Some(Resolved::Paired { node_name }) => {
+                    if self.modal == Modal::PairPhone {
+                        self.end_pair_sheet();
+                        self.modal = Modal::None;
+                    }
+                    self.push_toast(format!("{node_name} is paired"), ToastKind::Info, false);
+                }
+                Some(Resolved::Failed(why)) => self.push_toast(why, ToastKind::Error, false),
+                Some(Resolved::Denied | Resolved::AlreadyEnded) | None => {}
+            }
+        }
+        for answer in answers.iter().filter(|a| a.pending == Pending::BeginPairing) {
+            if self.modal != Modal::PairPhone {
+                self.host.handle().map(|h| h.call(jait_proto::control::Call::EndPairing));
+                continue;
+            }
+            // The Mac's name rides in the QR only; Rails never sees it (ADR 0022).
+            let name = crate::host_client::pair::computer_name();
+            self.pair_sheet = Sheet::from_response(&answer.response, name.as_deref());
+        }
+    }
+
+    /// JRST-818: take the Host's answer to the import, then send the import if
+    /// it is time (see `host_client::import`). Reads the records only when an
+    /// import is actually worth considering.
+    fn host_import_step(&mut self, answers: &[crate::host_client::Answer]) {
+        use crate::host_client::import::{self, Action, Outcome};
+        use crate::host_client::Pending;
+        for answer in answers {
+            if answer.pending != Pending::Import {
+                continue;
+            }
+            match import::outcome(&answer.response) {
+                Outcome::Confirmed { .. } => self.confirm_host_import(),
+                Outcome::NotImported(why) => eprintln!("Terminal Host import not done (retried on next connect): {why}"),
+            }
+        }
+        let roster = self.host.roster();
+        if !import::wanted(self.host.is_up(), roster.is_loaded(), self.host_import_confirmed, self.host.import_tried()) {
+            return;
+        }
+        let local = match crate::db::terminal_records::all(&self.db()) {
+            Ok(local) => local,
+            Err(e) => {
+                eprintln!("could not read Terminal records for the Host import: {e}");
+                return;
+            }
+        };
+        let keys: Vec<&str> = roster.entries().iter().map(|e| e.terminal_id.as_str()).collect();
+        match import::decide(&local, &keys) {
+            Action::Skip => {}
+            Action::HostHoldsOthers => {
+                self.host.skip_import();
+                eprintln!("Terminal Host import skipped: the Host already holds other Terminals; the app's earlier Terminals were not moved");
+                self.push_toast(
+                    "Your earlier Terminals were not moved: the Terminal Host already has other Terminals",
+                    ToastKind::Info,
+                    false,
+                );
+            }
+            Action::Confirm => self.confirm_host_import(),
+            Action::Send(terminals) => {
+                self.host.send_import(terminals);
+            }
+        }
+    }
+
+    /// Stream only the shown Panes' Host Terminals (the active Tab's, ADR
+    /// 0011): `Attach` new ones, `Resume` ones seen before from their mirror's
+    /// last seq, `Detach` the hidden. The stream comes back as binary frames
+    /// (possibly before the response); a Resume answered NotFound falls back
+    /// to `Attach`. `answers` are the tracked responses just taken.
+    fn host_attach_step(&mut self, answers: &[crate::host_client::Answer]) {
+        use crate::host_client::attach::Op;
+        use jait_proto::control::{Call, ErrorCode, Outcome};
+        if !self.host.is_up() {
+            return;
+        }
+        for a in answers.iter().filter(|a| a.pending == crate::host_client::Pending::Resume) {
+            let Some(id) = self.host_resumes.remove(&a.response.id) else { continue };
+            if matches!(&a.response.outcome, Outcome::Err(e) if e.code == ErrorCode::NotFound)
+                && self.terminals.host_restart(&id)
+            {
+                self.host_report.forget(std::slice::from_ref(&id));
+                if let Some(h) = self.host.handle() {
+                    h.call(Call::Attach { terminal_id: id });
+                }
+            }
+        }
+        // The stored roster may be stale until this connection's full one lands.
+        if !self.host.roster_synced() {
+            return;
+        }
+        let roster = self.host.roster();
+        let open = |key: &str| roster.get(key).map(|e| e.state != jait_proto::control::TerminalState::Stopped);
+        self.terminals.host_settle(|key| open(key).unwrap_or(false));
+        let ops = self.terminals.host_attach_plan(open);
+        // A fresh attach may follow a restart on the Host: say size and focus again.
+        let fresh: Vec<String> = ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::Attach(id) | Op::Resume { id, .. } => Some(id.clone()),
+                Op::Detach(_) => None,
+            })
+            .collect();
+        self.host_report.forget(&fresh);
+        for op in ops {
+            match op {
+                Op::Attach(terminal_id) => {
+                    if let Some(h) = self.host.handle() {
+                        h.call(Call::Attach { terminal_id });
+                    }
+                }
+                Op::Detach(terminal_id) => {
+                    if let Some(h) = self.host.handle() {
+                        h.call(Call::Detach { terminal_id });
+                    }
+                }
+                Op::Resume { id, last_seq } => {
+                    let call = Call::Resume { terminal_id: id.clone(), last_seq };
+                    if let Some(req) = self.host.call_tracked(call, crate::host_client::Pending::Resume) {
+                        self.host_resumes.insert(req, id);
+                    }
+                }
+            }
+        }
+    }
+
+    fn confirm_host_import(&mut self) {
+        match crate::db::host_import::confirm(&self.db()) {
+            Ok(()) => self.host_import_confirmed = true,
+            Err(e) => eprintln!("could not record the Host import: {e}"),
         }
     }
 
@@ -6050,10 +6445,13 @@ impl App {
                     return self.update(Message::Terminal(m));
                 }
             }
-            Message::Terminal(crate::terminal::TerminalMessage::Close(id))
-                if self.terminals.close_needs_confirm(id) =>
-            {
-                self.modal = Modal::TerminalCloseConfirm(id);
+            // The Host closes (and says when a program runs).
+            Message::Terminal(crate::terminal::TerminalMessage::Close(id)) => {
+                self.host_close(id, false);
+            }
+            Message::Terminal(crate::terminal::TerminalMessage::CloseConfirmed(id)) => {
+                self.modal = Modal::None;
+                self.host_close(id, true);
             }
             Message::Terminal(crate::terminal::TerminalMessage::DirPicked(Some(dir))) => {
                 if let Some(scope) = self.panel_scope().filter(|s| s.team != crate::terminal::Scope::NO_TEAM) {
@@ -6092,6 +6490,163 @@ impl App {
                     }
                 }
             }
+            // The first Terminal asks once, before anything is created (JRST-835).
+            Message::Terminal(m) if self.modal == Modal::None && self.asks_background_first(&m) => {
+                self.background_ask_pending = Some(m);
+                self.modal = Modal::BackgroundTerminalsAsk;
+            }
+            Message::Terminal(
+                m @ (crate::terminal::TerminalMessage::New | crate::terminal::TerminalMessage::NewIn(_)),
+            ) if self.panel_scope().is_some() => {
+                self.host_new_terminal(m);
+            }
+            Message::BackgroundTerminalsAnswered(allowed) => {
+                self.modal = Modal::None;
+                // Unasked builds start with the app's own child Host. Allowing
+                // hands over to the Login Item the way the Settings toggle does
+                // (stop the child, register); with Terminals open it confirms
+                // first. The New that raised the ask waits as `pending_new` and
+                // replays once the restarted Host's roster loads.
+                if allowed && crate::host_client::owns_host() {
+                    let asked = self.background_ask_pending.take();
+                    if self.host_open().count > 0 {
+                        self.modal = Modal::BackgroundSwitchConfirm(true);
+                        return Task::none();
+                    }
+                    self.pending_new = asked;
+                    return self.apply_background_switch(true);
+                }
+                let mut new_cfg = self.config.clone();
+                new_cfg.terminal_background = Some(allowed);
+                self.save_config_change(new_cfg);
+                let register = if allowed {
+                    Task::perform(
+                        async { tokio::task::spawn_blocking(crate::host_client::login_item::register_now).await },
+                        |r| {
+                            Message::LoginItemRegistered(r.unwrap_or_else(|e| {
+                                crate::host_client::login_item::Registered::Failed(e.to_string())
+                            }))
+                        },
+                    )
+                } else {
+                    Task::none()
+                };
+                // Now do what the user asked for in the first place.
+                let replay = match self.background_ask_pending.take() {
+                    Some(m) => self.update(Message::Terminal(m)),
+                    None => Task::none(),
+                };
+                return Task::batch([register, replay]);
+            }
+            Message::PairPhoneOpen => {
+                self.modal = Modal::PairPhone;
+                self.begin_pair_sheet();
+            }
+            Message::PairPhoneNew => self.begin_pair_sheet(),
+            // The tick only re-renders the countdown; nothing to change.
+            Message::PairPhoneTick => {}
+            Message::SignInPhoneOpen => {
+                self.modal = Modal::SignInPhone;
+                return self.begin_phone_signin();
+            }
+            Message::SignInPhoneNew => return self.begin_phone_signin(),
+            // The tick only re-renders the countdown; nothing to change.
+            Message::SignInPhoneTick => {}
+            Message::SignInPhoneMinted(result) => {
+                // Closed (or reopened elsewhere) meanwhile: the code is just unused.
+                if self.modal == Modal::SignInPhone && self.phone_signin == crate::phone_signin::Sheet::Requesting {
+                    let now = chrono::Utc::now().timestamp().max(0) as u64;
+                    self.phone_signin = crate::phone_signin::Sheet::from_mint(
+                        self.config.api_base_url.trim(),
+                        result,
+                        now,
+                    );
+                }
+            }
+            Message::PairingApprove => {
+                self.host.answer_approval(true);
+            }
+            Message::PairingDeny => {
+                self.host.answer_approval(false);
+            }
+            Message::RemoveDevice(device_id) => {
+                self.host
+                    .handle()
+                    .map(|h| h.call(jait_proto::control::Call::RemoveDevice { device_id }));
+            }
+            Message::SettingsBackgroundToggled(on) => {
+                use crate::host_client::{background, login_item};
+                if self.background_switching {
+                    return Task::none();
+                }
+                let replaces = background::switch(login_item::bundled_now(), on) != background::Switch::ConfigOnly;
+                if replaces && self.modal == Modal::None && background::switch_body(&self.host_open(), on).is_some() {
+                    self.modal = Modal::BackgroundSwitchConfirm(on);
+                } else {
+                    return self.apply_background_switch(on);
+                }
+            }
+            Message::BackgroundSwitchConfirmed(on) => {
+                self.modal = Modal::None;
+                return self.apply_background_switch(on);
+            }
+            Message::BackgroundSwitched(on, result) => {
+                self.background_switching = false;
+                match result {
+                    Ok(needs_approval) => {
+                        let mut new_cfg = self.config.clone();
+                        new_cfg.terminal_background = Some(on);
+                        self.save_config_change(new_cfg);
+                        if needs_approval {
+                            self.push_toast(
+                                "Allow JAIT in System Settings, Login Items, to keep Terminals running in the background",
+                                ToastKind::Info,
+                                false,
+                            );
+                        }
+                        // The old Host is gone; reconnect (or start our own) under the new answer.
+                        self.host.retry();
+                    }
+                    Err(why) => {
+                        eprintln!("Terminal Host Login Item: {why}");
+                        self.push_toast("Could not change background Terminals", ToastKind::Error, false);
+                        self.host.retry();
+                    }
+                }
+                return Self::refresh_login_item();
+            }
+            Message::LoginItemStatus(status) => self.sync_background_toggle(status),
+            Message::SettingsStopAllTerminals => {
+                if !self.host.is_up() {
+                    self.push_toast("The Terminal host is not running", ToastKind::Info, false);
+                } else if self.host_open().count == 0 {
+                    self.push_toast("No Terminals are open", ToastKind::Info, false);
+                } else if self.modal == Modal::None {
+                    self.modal = Modal::StopAllConfirm;
+                }
+            }
+            Message::StopAllConfirmed => {
+                self.modal = Modal::None;
+                let sent = self.host.call_tracked(jait_proto::control::Call::StopAll, crate::host_client::Pending::StopAll);
+                if sent.is_none() {
+                    self.push_toast("The Terminal host is not running", ToastKind::Error, false);
+                }
+            }
+            Message::LoginItemRegistered(result) => {
+                use crate::host_client::login_item::Registered;
+                match result {
+                    Registered::Yes => {}
+                    Registered::NeedsApproval => self.push_toast(
+                        "Allow JAIT in System Settings, Login Items, to keep Terminals running in the background",
+                        ToastKind::Info,
+                        false,
+                    ),
+                    Registered::Failed(why) => {
+                        eprintln!("Terminal Host Login Item: {why}");
+                        self.push_toast("Could not set up background Terminals", ToastKind::Error, false);
+                    }
+                }
+            }
             Message::Terminal(m) => {
                 if matches!(m, crate::terminal::TerminalMessage::CloseConfirmed(_)) {
                     self.modal = Modal::None;
@@ -6125,12 +6680,9 @@ impl App {
                 // Terminal has focus or what it runs, so they skip the sync.
                 let can_change_claude = !matches!(
                     m,
-                    crate::terminal::TerminalMessage::Wake
-                        | crate::terminal::TerminalMessage::Mouse(..)
+                    crate::terminal::TerminalMessage::Mouse(..)
                         | crate::terminal::TerminalMessage::Wheel(..)
                         | crate::terminal::TerminalMessage::Hover(..)
-                        | crate::terminal::TerminalMessage::GitTick
-                        | crate::terminal::TerminalMessage::GitLoaded(..)
                         | crate::terminal::TerminalMessage::Window(_)
                         | crate::terminal::TerminalMessage::BodySize(_)
                         | crate::terminal::TerminalMessage::GhostFadeTick
@@ -6138,6 +6690,9 @@ impl App {
                         | crate::terminal::TerminalMessage::Key(..)
                 );
                 let task = self.terminals.update(m, scope.as_ref());
+                if can_change_claude {
+                    self.host_attach_step(&[]);
+                }
                 let archived = if can_change_claude { self.claude_sync() } else { Task::none() };
                 // A finished move of the panel stores its Dock, and only that.
                 if let Some(dock) = self.terminals.take_dock_to_save() {
@@ -6812,7 +7367,7 @@ impl App {
                         let conn = self.db();
                         let intake = crate::files::intake::queue_files(
                             &conn,
-                            &crate::files::outbox::default_root(),
+                            &crate::config::outbox_root(),
                             crate::db::attachments::OwnerKind::Issue,
                             id,
                             &form.files,
@@ -6856,7 +7411,7 @@ impl App {
                 if let Some(d) = &mut self.issue_detail {
                     d.description.apply(action);
                 }
-                self.refresh_suggestions(crate::mentions::EditorTarget::Description);
+                self.refresh_suggestions(jait_core::mentions::EditorTarget::Description);
             }
 
             Message::StopEditingIssueDescription => {
@@ -6894,7 +7449,7 @@ impl App {
                 if let Some(d) = self.comment_drafts_mut() {
                     d.comment.apply(action);
                 }
-                self.refresh_suggestions(crate::mentions::EditorTarget::Comment);
+                self.refresh_suggestions(jait_core::mentions::EditorTarget::Comment);
             }
             Message::PickSuggestion(idx) => self.pick_suggestion(Some(idx)),
             Message::AcceptSuggestion => self.pick_suggestion(None),
@@ -6957,7 +7512,7 @@ impl App {
                 if let Some(d) = self.comment_drafts_mut() {
                     d.reply.apply(action);
                 }
-                self.refresh_suggestions(crate::mentions::EditorTarget::Reply);
+                self.refresh_suggestions(jait_core::mentions::EditorTarget::Reply);
             }
             Message::SubmitReply => {
                 let (body, parent) = match self.comment_drafts_mut() {
@@ -7015,7 +7570,7 @@ impl App {
                 };
                 match target {
                     Some((key, name, cached)) => {
-                        let root = crate::files::default_root();
+                        let root = crate::config::files_root();
                         let opened = crate::files::open::materialize(&root, &key, &name, &cached)
                             .and_then(|p| crate::files::open::open_in_default_app(&p));
                         if let Err(e) = opened {
@@ -7046,7 +7601,7 @@ impl App {
             Message::AttachmentDownloaded(att, result) => match result {
                 Ok(bytes) => {
                     let conn = self.db();
-                    let cache = crate::files::cache::FileCache::at_default_root();
+                    let cache = crate::config::file_cache();
                     let key = crate::files::open::blob_key(&att).unwrap_or_default();
                     match cache.put(&conn, &key, &bytes) {
                         Ok(path) => self.open_cached_attachment(&att, &key, &path),
@@ -7064,7 +7619,7 @@ impl App {
                 ),
             },
             Message::ImageFetched(key, result) => {
-                let cache = crate::files::cache::FileCache::at_default_root();
+                let cache = crate::config::file_cache();
                 match result.map_err(|e| e.to_string()).and_then(|bytes| {
                     cache.put(&self.db(), &key, &bytes).map_err(|e| e.to_string())
                 }) {
@@ -7083,9 +7638,9 @@ impl App {
             Message::CommentsFetched(issue_id, result) => {
                 if let Ok(dtos) = result {
                     let conn = self.db();
-                    crate::api::dto::merge_comment_tree(
+                    crate::sync::dto_rows::merge_comment_tree(
                         &conn,
-                        &crate::db::models::CommentOwner::Issue(issue_id),
+                        &jait_core::models::CommentOwner::Issue(issue_id),
                         dtos,
                         None,
                     );
@@ -7097,9 +7652,9 @@ impl App {
             Message::ProjectCommentsFetched(project_id, result) => {
                 if let Ok(dtos) = result {
                     let conn = self.db();
-                    crate::api::dto::merge_comment_tree(
+                    crate::sync::dto_rows::merge_comment_tree(
                         &conn,
-                        &crate::db::models::CommentOwner::Project(project_id),
+                        &jait_core::models::CommentOwner::Project(project_id),
                         dtos,
                         None,
                     );
@@ -7159,7 +7714,7 @@ impl App {
             }
             Message::BodyHover(owner, hover) => {
                 let span = hover.map(|h| {
-                    let anchor = h.link.as_ref().and_then(crate::body_hover::Anchor::from_link);
+                    let anchor = h.link.as_ref().and_then(crate::card_content::Anchor::from_link);
                     // The widget saw no pointer move yet (fresh after a rebuild):
                     // fall back to the content-space rectangle.
                     let rect = h.window_bounds.unwrap_or(h.bounds);
@@ -7190,10 +7745,10 @@ impl App {
                 // A click ends the hover: close the card, cancel a pending one.
                 self.body_hover.event(crate::hover_card::Event::Clicked);
                 match target {
-                    crate::mentions::LinkTarget::Issue(id) => {
+                    jait_core::mentions::LinkTarget::Issue(id) => {
                         return self.update(Message::OpenIssueDetail(id));
                     }
-                    crate::mentions::LinkTarget::External(url) => {
+                    jait_core::mentions::LinkTarget::External(url) => {
                         // Defence in depth: the document module already filters.
                         if crate::document::is_openable_link(&url) {
                             if let Err(e) = std::process::Command::new("open").arg(url.trim()).spawn() {
@@ -7202,7 +7757,7 @@ impl App {
                         }
                     }
                     // A later ticket fills this.
-                    crate::mentions::LinkTarget::Mention(_) => {}
+                    jait_core::mentions::LinkTarget::Mention(_) => {}
                 }
             }
             Message::OpenIssueDetail(issue_id) => {
@@ -7667,6 +8222,13 @@ impl App {
             }
 
             Message::CloseModal => {
+                if self.modal == Modal::SignInPhone {
+                    self.phone_signin = Default::default();
+                }
+                // Closing the Pair a phone sheet voids its token (JRST-854).
+                if self.modal == Modal::PairPhone {
+                    self.end_pair_sheet();
+                }
                 // "Not now": the Staged update stays, installing on the next quit.
                 if matches!(self.modal, Modal::RestartConfirm(_)) {
                     self.modal = Modal::None;
@@ -8075,6 +8637,9 @@ impl App {
                 if section == settings::SettingsSection::Usage {
                     self.refresh_usage_state();
                 }
+                if section == settings::SettingsSection::Terminal {
+                    return Self::refresh_login_item();
+                }
             }
 
             Message::SettingsUsageSetUp => {
@@ -8304,7 +8869,7 @@ impl App {
                 let conn = self.db();
                 match crate::files::paste::paste_image_placeholder(
                     &conn,
-                    &crate::files::outbox::default_root(),
+                    &crate::config::outbox_root(),
                     crate::db::attachments::OwnerKind::Issue,
                     &issue_id,
                     &png,
@@ -8334,7 +8899,7 @@ impl App {
                 let conn = self.db();
                 match crate::files::paste::paste_image_placeholder(
                     &conn,
-                    &crate::files::outbox::default_root(),
+                    &crate::config::outbox_root(),
                     crate::db::attachments::OwnerKind::Issue,
                     &owner,
                     &png,
@@ -8364,7 +8929,7 @@ impl App {
                 let conn = self.db();
                 match crate::files::paste::paste_image_placeholder(
                     &conn,
-                    &crate::files::outbox::default_root(),
+                    &crate::config::outbox_root(),
                     crate::db::attachments::OwnerKind::Project,
                     &project_id,
                     &png,
@@ -8396,7 +8961,7 @@ impl App {
                 let owner = if reply { d.files.reply_id.clone() } else { d.files.comment_id.clone() };
                 match crate::files::paste::paste_image_placeholder(
                     &conn,
-                    &crate::files::outbox::default_root(),
+                    &crate::config::outbox_root(),
                     crate::db::attachments::OwnerKind::Comment,
                     &owner,
                     &png,
@@ -8458,7 +9023,7 @@ impl App {
                 let conn = self.db();
                 let intake = crate::files::intake::queue_files(
                     &conn,
-                    &crate::files::outbox::default_root(),
+                    &crate::config::outbox_root(),
                     owner_kind,
                     &owner_id,
                     &paths,
@@ -8496,7 +9061,7 @@ impl App {
                 };
                 let intake = crate::files::intake::queue_files(
                     &conn,
-                    &crate::files::outbox::default_root(),
+                    &crate::config::outbox_root(),
                     crate::db::attachments::OwnerKind::Comment,
                     &d.files.comment_id,
                     &paths,
@@ -8731,6 +9296,117 @@ impl App {
             Message::UpdateAutoCheckToggled(on) => return self.update_auto_check_toggled(on),
             Message::UpdaterTick => return self.updater_background(updater_wiring::Trigger::Tick),
             Message::Claude(output) => return self.claude_output(output),
+            Message::HostClient(event) => {
+                if let crate::host_client::Event::Failed(why) = &event {
+                    eprintln!("Terminal Host: {why}");
+                }
+                use crate::host_client::Event as HostEvent;
+                if let HostEvent::Binary(messages) = &event {
+                    // Redraws only when a mirror got new bytes.
+                    self.terminals.host_binary(messages);
+                    return Task::none();
+                }
+                let connected = matches!(event, HostEvent::Connected(_));
+                let lost = matches!(event, HostEvent::Failed(_) | HostEvent::Disconnected);
+                let reconnect = connected || lost;
+                if connected {
+                    self.host_resumes.clear();
+                }
+                if connected || lost {
+                    self.host_foreground.reset();
+                }
+                if connected {
+                    self.host_devices.mark_stale();
+                }
+                if lost {
+                    self.host_devices.link_lost();
+                }
+                let was_up = self.host.is_up();
+                let mut changed = self.host.on_event(event);
+                // A connection that dropped after being up is a crash (JRST-846):
+                // reconnect once, unless it was the third in five minutes. Not
+                // during a background switch (JRST-873): reconnecting drops the
+                // old connection task and with it the owned child Host
+                // (kill_on_drop), killing it mid clean shutdown; the switch
+                // reconnects itself once the hand-over is done.
+                if lost && was_up && !self.background_switching && self.host.reconnect() {
+                    changed = true;
+                }
+                if changed || reconnect {
+                    // Only a roster/link change recomputes the list's Host facts.
+                    let facts = (self.host.is_up() && self.host.roster().is_loaded())
+                        .then(|| crate::terminal_list::host_facts(self.host.roster().entries()));
+                    self.terminals.set_host_facts(facts);
+                    // The Host's git bars come with the same events (JRST-832).
+                    self.terminals.set_host_bars(self.host.git().all().clone());
+                    let held = if self.host.is_up() {
+                        crate::host_client::holder::badges(self.host.roster().entries())
+                    } else {
+                        Default::default()
+                    };
+                    self.terminals.set_held_away(held);
+                    let ended = if self.host.is_up() {
+                        crate::host_client::ended::crashed_keys(self.host.roster().entries())
+                    } else {
+                        Default::default()
+                    };
+                    self.terminals.set_host_ended(ended);
+                    let exited = if self.host.is_up() {
+                        crate::host_client::ended::exited_keys(self.host.roster().entries())
+                    } else {
+                        Default::default()
+                    };
+                    self.terminals.set_host_exited(exited);
+                }
+                if lost {
+                    self.host_resumes.clear();
+                    self.terminals.host_link_lost();
+                } else if connected {
+                    self.terminals.host_link_up();
+                }
+                if self.host.roster().is_loaded() {
+                    self.terminals.release_held_panel();
+                }
+                let answers = self.host.take_answers();
+                self.host_devices_step(&answers);
+                self.host_import_step(&answers);
+                self.host_terminals_step(&answers);
+                self.host_attach_step(&answers);
+                self.pair_step(&answers);
+                self.host_stop_all_step(&answers);
+                if let Some(f) = self.settings_form.as_mut() {
+                    f.host_up = self.host.is_up();
+                }
+                // The Host decided these banners (JRST-806/831); post them.
+                for b in self.host.take_notifies() {
+                    self.terminals.host_notify(&b.terminal_id, b.title, b.body);
+                }
+                self.post_terminal_alerts();
+                // The watcher hears of a roster change or a new pid; a no-op
+                // when neither moved the list it was last sent.
+                let pids_changed = self.host_foreground_step(&answers);
+                let replay = match self.take_pending_new() {
+                    Some(m) => self.update(Message::Terminal(m)),
+                    None => Task::none(),
+                };
+                if changed || reconnect || pids_changed {
+                    return Task::batch([replay, self.claude_sync()]);
+                }
+                return replay;
+            }
+            Message::HostRestartToUpdate => self.host_restart_to_update(false),
+            Message::HostRestartToUpdateConfirmed => self.host_restart_to_update(true),
+            Message::HostRetry => {
+                self.host.retry();
+            }
+            Message::HostRestart => {
+                // Stops the Host this app started (its Terminals close), then
+                // reconnects, which starts the current one. A Host the Login
+                // Item runs is relaunched by launchd only once it exits.
+                self.host.expect_stop();
+                crate::host_client::stop_owned();
+                self.host.retry();
+            }
             Message::ClaudeArchived(id, row) => return self.claude_archived(id, row),
             Message::ClaudeTranscript(msg) => return self.claude_transcript_msg(msg),
             Message::ClaudeFileGone(id, gone) => self.claude_transcripts.set_gone(&id, gone),
@@ -8750,7 +9426,11 @@ impl App {
             }
             Message::RestartNowClicked => {
                 self.modal = Modal::None;
-                let busy_terminals = self.terminals.any_busy();
+                // Only a Host that stops with the app takes Busy Terminals down.
+                let fate = crate::host_client::quit::fate_now(crate::host_client::login_item::Answer::from_config(
+                    self.config.terminal_background,
+                ));
+                let busy_terminals = crate::host_client::quit::asks(self.terminals.any_busy(), fate);
                 return self.apply_updater_event(crate::updater::machine::Event::RestartRequested { busy_terminals });
             }
 
@@ -8769,12 +9449,16 @@ impl App {
                 // A modifier released while another app had focus never arrived.
                 self.modifiers = keyboard::Modifiers::default();
                 self.terminals.set_window_focused(true);
+                self.send_host_report();
                 self.claude_send(crate::claude::watcher::Command::SetWindowFocus(true));
-                return self.drive_sync(SchedEvent::FocusGained);
+                // The Login Item may have been changed in System Settings meanwhile.
+                let status = if self.view == View::Settings { Self::refresh_login_item() } else { Task::none() };
+                return Task::batch([status, self.drive_sync(SchedEvent::FocusGained)]);
             }
             Message::WindowUnfocused => {
                 self.modifiers = keyboard::Modifiers::default();
                 self.terminals.set_window_focused(false);
+                self.send_host_report();
                 self.claude_send(crate::claude::watcher::Command::SetWindowFocus(false));
                 return self.drive_sync(SchedEvent::FocusLost);
             }
@@ -8787,6 +9471,8 @@ impl App {
                 }
                 // Lets a pending system terminate go ahead (a no-op for the close button).
                 crate::quit::reply_to_terminate(true);
+                // A Host this app started (unasked, "Not now", unbundled) ends with it.
+                crate::host_client::stop_owned();
                 return iced::exit();
             }
             Message::InstallTerminateHook => {
@@ -8941,12 +9627,15 @@ impl App {
                     if self.view == View::Inbox {
                         self.reload_inbox();
                     }
-                    crate::sync::banner::post(crate::db::notifications::banners_to_fire(
-                        &report.new_unread,
-                        self.scheduler.is_focused(),
-                        report.backfill,
-                        self.config.native_notifications,
-                    ));
+                    crate::sync::notifier::Notifier::post(
+                        &crate::desktop_banner::MacBanners,
+                        crate::db::notifications::banners_to_fire(
+                            &report.new_unread,
+                            self.scheduler.is_focused(),
+                            report.backfill,
+                            self.config.native_notifications,
+                        ),
+                    );
                     self.last_notif_poll = Some(report);
                 }
                 let finish = self.drive_sync(SchedEvent::CycleFinished {
@@ -9700,26 +10389,26 @@ impl App {
         }
         let anchor = anchor.clone();
         let content = match &anchor {
-            crate::body_hover::Anchor::Issue(id) => {
+            crate::card_content::Anchor::Issue(id) => {
                 let conn = self.db();
-                crate::db::queries::card_records(&conn, id)
+                crate::db::card_records::card_records(&conn, id)
                     .ok()
-                    .and_then(|r| crate::body_hover::content_for(&anchor, &r.records()))
+                    .and_then(|r| crate::card_content::content_for(&anchor, &r.records()))
             }
-            crate::body_hover::Anchor::Project(id) => {
+            crate::card_content::Anchor::Project(id) => {
                 let conn = self.db();
-                crate::db::queries::project_card_records(&conn, id)
+                crate::db::card_records::project_card_records(&conn, id)
                     .ok()
-                    .and_then(|r| crate::body_hover::content_for(&anchor, &r.records()))
+                    .and_then(|r| crate::card_content::content_for(&anchor, &r.records()))
             }
             // A mention resolves on the body's team, whichever team is
             // selected: that team's members and issues, read once as the
             // card opens.
-            crate::body_hover::Anchor::Mention(_) => self.detail_team_id().and_then(|team_id| {
+            crate::card_content::Anchor::Mention(_) => self.detail_team_id().and_then(|team_id| {
                 let conn = self.db();
-                crate::db::queries::mention_records(&conn, team_id)
+                crate::db::card_records::mention_records(&conn, team_id)
                     .ok()
-                    .and_then(|r| crate::body_hover::content_for(&anchor, &r.records()))
+                    .and_then(|r| crate::card_content::content_for(&anchor, &r.records()))
             }),
         };
         self.hover_content = Some((anchor, content));
@@ -9777,7 +10466,7 @@ impl App {
         ];
 
         let search = self.active_search();
-        let needle = crate::search_match::needle(search);
+        let needle = jait_core::search_match::needle(search);
         let header = if let View::Dashboard(id) = &self.view {
             let dashboard = self.dashboards.iter().find(|d| d.id == *id);
             header::dashboard_bar(
@@ -9855,7 +10544,36 @@ impl App {
         let panel_scope = self.panel_scope();
         let dock = self.terminals.dock();
         let claude_feed = self.claude_feed();
-        let mut terminal_panel = self.terminals.panel_view(panel_scope.as_ref(), &self.tab_titles(), claude_feed);
+        // Host down: the panel is a Host-down card with Retry; the
+        // Terminal state and its Pane layouts are left exactly as they are.
+        let mut terminal_panel = match self.host.link() {
+            crate::host_client::Link::Down { why } => {
+                let title = if self.host.keeps_failing() {
+                    crate::host_client::crash_loop::MESSAGE
+                } else {
+                    "Terminal Host not reachable"
+                };
+                self.terminals.host_down_view(panel_scope.as_ref(), title, why, false)
+            }
+            crate::host_client::Link::Outdated { host, compat } => {
+                use crate::host_client::version as hv;
+                let app = jait_proto::hello::ProtocolVersion::CURRENT;
+                // The roster is the last one heard (the refused connection
+                // brings none), so this lists what was Busy when it was.
+                let busy = hv::busy_names(self.host.roster().entries());
+                let why = hv::explain(*compat, app, *host, &busy);
+                let action = if compat.can_restart() {
+                    ("Restart Terminals", Message::HostRestart)
+                } else {
+                    ("Retry", Message::HostRetry)
+                };
+                self.terminals.host_outdated_view(panel_scope.as_ref(), hv::TITLE, &why, action)
+            }
+            crate::host_client::Link::Connecting => {
+                self.terminals.host_down_view(panel_scope.as_ref(), "Terminal Host not reachable", "Connecting to the Host.", true)
+            }
+            _ => self.terminals.panel_view(panel_scope.as_ref(), &self.tab_titles(), claude_feed),
+        };
         let terminal_width = self.terminals.side_panel_width(panel_scope.as_ref());
         let side_panel = if dock.is_side() { terminal_panel.take() } else { None };
 
@@ -10154,7 +10872,7 @@ impl App {
             &self.inaccessible_teams,
             self.sync_read_only,
             &self.claude_usage,
-            crate::views::update_chip::chip(&self.updater.view()),
+            self.update_chips(),
         );
 
         // An open create/edit form takes the page, as on the web (JRST-454).
@@ -10349,7 +11067,7 @@ impl App {
                 modal_layer(confirm).into()
             }
             Modal::TabCloseConfirm(key) => {
-                let names = self.terminals.busy_names(*key);
+                let names = self.tab_busy_names(*key);
                 let body = match names.as_slice() {
                     [one] => format!("A program is still running in \"{one}\". Closing this Tab will stop it."),
                     many => format!(
@@ -10362,6 +11080,59 @@ impl App {
                     body,
                     "Close",
                     Message::Tab(TabMessage::CloseConfirmed(*key)),
+                );
+                modal_layer(confirm).into()
+            }
+            Modal::HostRestartConfirm => {
+                let busy = crate::host_client::update::busy_names(self.host.roster().entries());
+                let confirm = crate::views::terminal_panel::confirm_modal(
+                    "Restart Terminals to update?",
+                    crate::host_client::update::confirm_body(&busy),
+                    "Restart Terminals",
+                    Message::HostRestartToUpdateConfirmed,
+                );
+                modal_layer(confirm).into()
+            }
+            Modal::BackgroundTerminalsAsk => {
+                let ask = crate::views::terminal_panel::confirm_modal_with(
+                    "Keep Terminals running in the background?",
+                    "JAIT can start a small helper when you log in, so your Terminals keep running \
+                     after you quit JAIT and are there when you come back. It uses almost nothing \
+                     while idle, and you can turn it off later in System Settings, Login Items."
+                        .to_string(),
+                    "Allow",
+                    Message::BackgroundTerminalsAnswered(true),
+                    "Not now",
+                    Message::BackgroundTerminalsAnswered(false),
+                );
+                modal_layer(ask).into()
+            }
+            Modal::SignInPhone => {
+                let now = chrono::Utc::now().timestamp().max(0) as u64;
+                modal_layer(crate::views::phone_signin::view(&self.phone_signin, now)).into()
+            }
+            Modal::PairPhone => {
+                let now = chrono::Utc::now().timestamp().max(0) as u64;
+                modal_layer(crate::views::pair_phone::view(&self.pair_sheet, now)).into()
+            }
+            Modal::BackgroundSwitchConfirm(on) => {
+                let open = self.host_open();
+                let body = crate::host_client::background::switch_body(&open, *on).unwrap_or_default();
+                let confirm = crate::views::terminal_panel::confirm_modal(
+                    if *on { "Run Terminals in the background?" } else { "Stop running in the background?" },
+                    body,
+                    "Continue",
+                    Message::BackgroundSwitchConfirmed(*on),
+                );
+                modal_layer(confirm).into()
+            }
+            Modal::StopAllConfirm => {
+                let open = self.host_open();
+                let confirm = crate::views::terminal_panel::confirm_modal(
+                    "Stop all Terminals?",
+                    crate::host_client::background::stop_all_body(&open),
+                    "Stop all",
+                    Message::StopAllConfirmed,
                 );
                 modal_layer(confirm).into()
             }
@@ -10592,9 +11363,19 @@ impl App {
         // Always a stack, empty when no modal is open: wrapping `base` only
         // while a modal shows changes the tree's shape, and iced then rebuilds
         // the widget state underneath, scrolling the page back to the top.
+        // The Approve dialog (JRST-855) sits above any modal: a device is waiting.
+        let approve: Element<'_, Message> = match self.host.approvals().current() {
+            Some(req) => iced::widget::opaque(crate::views::approve_pairing::view(
+                req,
+                self.host.approvals().waiting_behind(),
+            ))
+            .into(),
+            None => iced::widget::Space::new().width(0).height(0).into(),
+        };
         let content: Element<'_, Message> = iced::widget::stack![
             base,
-            modal_layer.unwrap_or_else(|| iced::widget::Space::new().width(0).height(0).into())
+            modal_layer.unwrap_or_else(|| iced::widget::Space::new().width(0).height(0).into()),
+            approve
         ]
         .into();
 
@@ -10843,6 +11624,7 @@ fn delete_confirm_modal(issue_title: &str) -> Element<'_, Message> {
     let modal =
         container(content)
             .padding(28)
+            .max_width(420)
             .style(|_theme: &Theme| iced::widget::container::Style {
                 background: Some(iced::Background::Color(t::bg_modal())),
                 border: iced::Border {
@@ -11288,7 +12070,7 @@ mod tests {
     fn issue_search_matches_title_or_identifier() {
         let jait = team("JAIT", false);
         let i = issue("i1", "Header bar — Search", 184);
-        let m = |q: &str| crate::search_match::issue_matches(&i, Some(&jait), &crate::search_match::needle(q));
+        let m = |q: &str| jait_core::search_match::issue_matches(&i, Some(&jait), &jait_core::search_match::needle(q));
         assert!(m(""));
         assert!(m("  HEADER "));
         assert!(m("jait-184"));

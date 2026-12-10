@@ -6,7 +6,9 @@
 //! nothing of the database.
 use std::path::{Path, PathBuf};
 
-use super::{Scope, TerminalId};
+#[cfg(test)]
+use super::Scope;
+use super::TerminalId;
 use crate::db::terminal_records::{Change, Stored};
 use crate::tabs::TabId;
 
@@ -58,11 +60,13 @@ pub fn default_name(label: Option<&str>, taken: &[&str]) -> String {
 
 impl Roster {
     /// Add a Terminal to the Tab of `scope`; returns the default name it got.
+#[cfg(test)]
     pub fn add(&mut self, id: TerminalId, scope: &Scope, cwd: Option<PathBuf>) -> String {
         self.add_labeled(id, scope, cwd, None)
     }
 
     /// `add`, naming the Terminal after `label` (the team's identifier) when given.
+#[cfg(test)]
     pub fn add_labeled(
         &mut self,
         id: TerminalId,
@@ -116,8 +120,27 @@ impl Roster {
         }
     }
 
+    /// JRST-826: a Terminal the Host has and the strip lacks (another client
+    /// made it, or this one asked the Host to). No shell here, and nothing is
+    /// reported as a change: the Host stores it. Returns its placeholder id.
+    pub fn adopt(&mut self, key: String, tab: TabId, team: String, project: Option<String>, name: String) -> TerminalId {
+        let id = TerminalId(self.next_placeholder);
+        self.next_placeholder -= 1;
+        self.records.push(Record { key, id, tab, team, project, name, cwd: None, shell: false });
+        id
+    }
+
+    /// JRST-826: the team and project a record started on, once known.
+    pub fn set_start(&mut self, key: &str, team: &str, project: Option<&str>) {
+        if let Some(r) = self.records.iter_mut().find(|r| r.key == key) {
+            r.team = team.to_string();
+            r.project = project.map(String::from);
+        }
+    }
+
     /// The record with this id if it has no shell yet (restored and never
     /// shown): the one a pane starting it needs.
+#[cfg(test)]
     pub fn unstarted(&self, id: TerminalId) -> Option<&Record> {
         self.get(id).filter(|r| !r.shell)
     }
@@ -141,6 +164,7 @@ impl Roster {
     }
 
     /// Delete every record of a Tab for good.
+#[cfg(test)]
     pub fn forget_tab(&mut self, tab: TabId) {
         for id in self.ids_of_tab(tab) {
             self.remove(id);
@@ -243,7 +267,49 @@ impl Roster {
         }
     }
 
+    /// JRST-827: put `id` at `index` among its Tab's records (clamped).
+    /// Returns whether the order changed. Reports nothing: with the Host up
+    /// the Host stores the order.
+#[cfg(test)]
+    pub fn move_to_index(&mut self, id: TerminalId, index: usize) -> bool {
+        let Some(tab) = self.get(id).map(|r| r.tab) else { return false };
+        let mut keys: Vec<String> = self.of_tab(tab).map(|r| r.key.clone()).collect();
+        let from = keys.iter().position(|k| self.key_of(id).as_deref() == Some(k)).unwrap_or(0);
+        let key = keys.remove(from);
+        keys.insert(index.min(keys.len()), key);
+        self.set_tab_order(tab, &keys)
+    }
+
+    /// JRST-827: lay out the records of `tab` in the order of `keys` (records
+    /// not listed keep their relative order, after the listed ones), in the
+    /// slots that Tab's records already occupy. Returns whether it changed.
+    pub fn set_tab_order(&mut self, tab: TabId, keys: &[String]) -> bool {
+        let slots: Vec<usize> =
+            self.records.iter().enumerate().filter(|(_, r)| r.tab == tab).map(|(i, _)| i).collect();
+        let mut taken: Vec<Record> = slots.iter().map(|&i| self.records[i].clone()).collect();
+        let rank = |r: &Record| keys.iter().position(|k| *k == r.key).unwrap_or(usize::MAX);
+        taken.sort_by_key(rank);
+        let changed = slots.iter().zip(&taken).any(|(&i, r)| self.records[i].key != r.key);
+        for (&i, r) in slots.iter().zip(taken) {
+            self.records[i] = r;
+        }
+        changed
+    }
+
+    /// JRST-827: the Host moved this Terminal to `tab`. Reports nothing (the
+    /// Host stores it). Returns whether it moved.
+    pub fn retab_from_host(&mut self, key: &str, tab: TabId) -> bool {
+        match self.records.iter_mut().find(|r| r.key == key && r.tab != tab) {
+            Some(r) => {
+                r.tab = tab;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// A restarted shell has a new id but keeps its name, place and directory.
+#[cfg(test)]
     pub fn replace_id(&mut self, old: TerminalId, new: TerminalId) {
         if let Some(r) = self.records.iter_mut().find(|r| r.id == old) {
             r.id = new;
@@ -440,6 +506,52 @@ mod tests {
         assert_eq!(r.get(id(1)).unwrap().cwd, Some("/work".into()));
         assert_eq!(r.get(id(2)).unwrap().cwd, Some("/work".into()), "whichever Tab it is in");
         assert_eq!(r.get(id(3)).unwrap().cwd, None, "another place is untouched");
+    }
+
+    #[test]
+    fn reordering_within_a_tab_clamps_and_leaves_other_tabs_alone() {
+        let mut r = Roster::default();
+        let a = Scope::team("a");
+        r.add(id(1), &a, None);
+        r.add(id(2), &Scope::new(Scope::tab_n(2), "a", None), None);
+        r.add(id(3), &a, None);
+        r.add(id(4), &a, None);
+        let tab = a.tab;
+        let keys = |r: &Roster| r.of_tab(tab).map(|x| x.id.0).collect::<Vec<_>>();
+        assert!(r.move_to_index(id(4), 0));
+        assert_eq!(keys(&r), vec![4, 1, 3]);
+        assert!(r.move_to_index(id(4), 99));
+        assert_eq!(keys(&r), vec![1, 3, 4]);
+        assert!(!r.move_to_index(id(4), 99), "already last");
+        assert!(!r.move_to_index(id(9), 0), "unknown");
+        assert_eq!(r.of_tab(Scope::tab_n(2)).count(), 1);
+    }
+
+    #[test]
+    fn host_order_puts_unlisted_records_last_and_reports_nothing() {
+        let mut r = Roster::default();
+        let a = Scope::team("a");
+        for n in 1..=3 {
+            r.add(id(n), &a, None);
+        }
+        r.take_changes();
+        let k = |n| r.key_of(id(n)).unwrap();
+        let order = vec![k(3), k(1)];
+        assert!(r.set_tab_order(a.tab, &order));
+        assert_eq!(r.of_tab(a.tab).map(|x| x.id.0).collect::<Vec<_>>(), vec![3, 1, 2]);
+        assert!(!r.set_tab_order(a.tab, &order));
+        assert!(r.take_changes().is_empty());
+    }
+
+    #[test]
+    fn a_host_move_changes_the_tab_without_a_change() {
+        let mut r = Roster::default();
+        r.add(id(1), &Scope::team("a"), None);
+        r.take_changes();
+        let key = r.key_of(id(1)).unwrap();
+        assert!(r.retab_from_host(&key, Scope::tab_n(2)));
+        assert!(!r.retab_from_host(&key, Scope::tab_n(2)));
+        assert!(r.take_changes().is_empty());
     }
 
     #[test]

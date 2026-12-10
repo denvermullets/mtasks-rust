@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use crate::dashboard_eval::Header;
+use jait_core::dashboard_eval::Header;
 
 /// Everything remembered about one dashboard's header. `Header` is stored
 /// whole so fields added to it later are kept without changes here.
@@ -37,7 +37,7 @@ impl Sessions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dashboard_eval::{Filter, Sort};
+    use jait_core::dashboard_eval::{Filter, Sort};
 
     fn custom() -> Session {
         Session {

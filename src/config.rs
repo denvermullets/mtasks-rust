@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::db::models::{Label, Lane, Member, Project};
+use jait_core::models::{Label, Lane, Member, Project};
 use crate::display::{DisplayOptions, Filters};
 use crate::updater::manifest::ReleaseNotes;
 use crate::updater::machine::{Event, FailureKind, LastFailure, UpdaterState};
@@ -126,6 +126,10 @@ pub struct Config {
     /// `window_arrangement::Dock`). Device-wide and local-only.
     #[serde(default = "default_terminal_dock")]
     pub terminal_dock: String,
+    /// Whether Terminals may keep running in the background (the Host as a
+    /// Login Item, ADR 0008). `None` until the one-time question is answered.
+    #[serde(default)]
+    pub terminal_background: Option<bool>,
     /// Width of the left- or right-docked Terminal panel; `None` is the default.
     #[serde(default)]
     pub terminal_panel_width: Option<f32>,
@@ -346,6 +350,7 @@ impl Default for Config {
             issue_properties_open: true,
             project_cards_stacked: false,
             terminal_dock: default_terminal_dock(),
+            terminal_background: None,
             terminal_panel_width: None,
             window_opacity: default_window_opacity(),
             window_blur: default_window_blur(),
@@ -430,6 +435,59 @@ impl Config {
         *self.filters_for_mut(scope) = working;
         true
     }
+}
+
+/// Root folder for all Files storage (file cache and upload outbox). The
+/// desktop resolves it here and injects it into the files and sync code.
+pub fn files_root() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(APP_DIR)
+        .join("files")
+}
+
+/// The directory holding the database. Test builds never reach the real one:
+/// they use `MTASKS_TEST_DATA_DIR` when set (live checks), else a temp directory
+/// for this test process.
+#[cfg(test)]
+fn data_dir() -> std::path::PathBuf {
+    std::env::var_os("MTASKS_TEST_DATA_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("mtasks-test-{}", std::process::id())))
+}
+
+#[cfg(not(test))]
+fn data_dir() -> std::path::PathBuf {
+    dirs::data_local_dir().unwrap_or_else(|| std::path::PathBuf::from(".")).join(APP_DIR)
+}
+
+/// The desktop's database file. This is the one place the path is resolved;
+/// the db layer is handed it (`Storage::open`).
+pub(crate) fn db_path() -> std::path::PathBuf {
+    let dir = data_dir();
+    std::fs::create_dir_all(&dir).expect("Failed to create data directory");
+    dir.join("jait.db")
+}
+
+/// Where the desktop's data lives, handed to the data layer (`jait-data`): the
+/// database, the Files root, and the desktop's own migration list.
+pub fn storage() -> jait_data::Storage {
+    jait_data::Storage::new(db_path(), files_root(), crate::db::migrations::DESKTOP)
+}
+
+/// Open the desktop database at its resolved path.
+pub fn open_db() -> rusqlite::Result<rusqlite::Connection> {
+    storage().open()
+}
+
+/// The upload outbox under `files_root()`.
+pub fn outbox_root() -> PathBuf {
+    crate::files::outbox_dir(&files_root())
+}
+
+/// The default file cache under `files_root()`.
+pub fn file_cache() -> crate::files::cache::FileCache {
+    crate::files::cache::FileCache::new(files_root())
 }
 
 pub fn config_path() -> PathBuf {
@@ -928,5 +986,11 @@ mod tests {
         let old: Config = toml::from_str("api_base_url = \"http://x\"\n").unwrap();
         assert!(old.my_issues_display.is_none() && old.my_issues_filters.is_none());
         assert_eq!(old.display_for(&BoardScope::MyIssues), &old.display);
+    }
+
+    #[test]
+    fn test_builds_never_use_the_real_data_directory() {
+        let real = dirs::data_local_dir().unwrap().join(APP_DIR);
+        assert!(!db_path().starts_with(real));
     }
 }

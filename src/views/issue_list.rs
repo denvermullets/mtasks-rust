@@ -18,7 +18,7 @@ use iced::{Alignment, Border, Element, Length, Theme};
 
 use crate::app::Message;
 use crate::scroll::{track, ScrollKey};
-use crate::db::models::Issue;
+use jait_core::models::Issue;
 use crate::fonts;
 use crate::display::{CardProperty, Column as BoardColumn, DisplayOptions};
 use crate::scroll;

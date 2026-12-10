@@ -3,7 +3,7 @@ use crate::views::{checkbox, text};
 use iced::{Alignment, Border, Element, Length, Theme};
 
 use crate::app::Message;
-use crate::db::models::{Issue, Label, Lane, Member, Priority, Project};
+use jait_core::models::{Issue, Label, Lane, Member, Priority, Project};
 use crate::theme::{self as t, radius, space, type_scale};
 use crate::views::dropdown::dropdown;
 use crate::form_focus::{self, MenuId, Stop};
@@ -48,7 +48,7 @@ pub struct IssueFormState {
     /// a server 422 routed back after a failed background push). `None` = valid.
     pub error: Option<String>,
     /// Open `@`/`#` autocomplete list under the description.
-    pub suggest: Option<crate::mentions::SuggestState>,
+    pub suggest: Option<jait_core::mentions::SuggestState>,
     /// The property chip whose dropdown is open.
     pub open_menu: Option<FormMenu>,
     /// The keyboard's chip and menu cursor (Tab, arrows).
@@ -177,7 +177,7 @@ impl IssueFormState {
 }
 
 /// The web form's estimate choices, in points.
-const ESTIMATES: [f64; 6] = [1.0, 2.0, 3.0, 5.0, 8.0, 13.0];
+use jait_data::db::issue_edit::ESTIMATES;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EstimateOption(pub Option<f64>);

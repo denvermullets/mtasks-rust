@@ -1,0 +1,22 @@
+[package]
+name = "jait-host-client"
+# Not a release version: the app's root [package] version is the product version.
+version = "0.0.0"
+edition = "2021"
+description = "JAIT Terminal Host client logic shared by the desktop and the phone (no Iced, no GUI)"
+publish = false
+
+[dependencies]
+# Pins live in the root [workspace.dependencies].
+jait-proto = { path = "../jait-proto" }
+chrono = { workspace = true }
+# Encoder only, same pin as the desktop app.
+qrcode = { workspace = true }
+serde_json = "1"
+tokio = { workspace = true }
+tokio-tungstenite = "0.26"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+
+[dev-dependencies]
+futures-channel = { version = "0.3", features = ["sink"] }
+futures-util = { version = "0.3", default-features = true }

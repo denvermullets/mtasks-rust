@@ -1,0 +1,40 @@
+[package]
+name = "jait-ffi"
+# Core releases are `core-v*` git tags (ADR 0017); this matches the tag.
+version = "0.1.0"
+edition = "2021"
+description = "JAIT tracker core for mobile apps: the UniFFI surface over jait-data"
+publish = false
+
+[lib]
+# cdylib for Android (libjait_ffi.so); lib for Rust tests and the bindgen bin.
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+jait-core = { path = "../jait-core" }
+jait-data = { path = "../jait-data" }
+# Pinned exactly: UniFFI is 0.x and the Android repo's binding generator must match (ADR 0013).
+uniffi = { version = "=0.33.0", features = ["tokio"] }
+tokio = { workspace = true }
+chrono = { workspace = true }
+thiserror = "1"
+rusqlite = { workspace = true }
+serde_json = "1"
+uuid = { workspace = true }
+
+# Android only: the JNI entry point that hands rustls-platform-verifier a Context.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+rustls-platform-verifier = "0.6.2"
+
+[features]
+# Builds the `uniffi-bindgen` binary (run it with `--features bindgen`).
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[dev-dependencies]
+jait-data = { path = "../jait-data", features = ["fake-rails"] }

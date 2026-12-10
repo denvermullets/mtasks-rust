@@ -7,7 +7,7 @@ use iced::{Border, Color, Element, Length, Theme};
 use crate::app::{Message, TeamWebSection, View};
 use crate::db::dashboards::Dashboard;
 use crate::db::home_page::HomePage;
-use crate::db::models::Team;
+use jait_core::models::Team;
 use crate::db::sidebar_layout::StoredSidebar;
 use crate::db::saved_views::SavedView;
 use crate::fonts;
@@ -965,7 +965,7 @@ mod tests {
     }
     use crate::db::dashboards::Dashboard;
     use crate::db::home_page::HomePage;
-    use crate::db::models::Team;
+    use jait_core::models::Team;
     use crate::db::saved_views::SavedView;
 
     fn home(kind: &str, id: i64) -> HomePage {

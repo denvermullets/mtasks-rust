@@ -265,7 +265,7 @@ fn a_dropped_terminal_leaves_its_parked_group() {
 }
 
 #[test]
-fn pty_grids_hold_during_the_drag_and_update_once_on_the_drop() {
+fn pane_sizes_are_held_during_the_drag_and_change_once_on_the_drop() {
     // k1 | k2 with unequal shares, so a swap changes both grids.
     let mut t = TerminalState::new();
     t.restore_records(["k1", "k2", "k3", "k4"].map(record).to_vec());
@@ -285,9 +285,10 @@ fn pty_grids_hold_during_the_drag_and_update_once_on_the_drop() {
     send(&mut t, M::ChipMove(at.0, at.1));
     t.sync(Some(&scope()));
     assert_eq!((t.grid_of(a), t.grid_of(b)), before, "nothing resizes mid-drag");
+    assert!(t.host_wants(|_| true).holding, "the Host is told to hold sizes");
     send(&mut t, M::ChipEnd);
     assert_eq!((t.grid_of(a), t.grid_of(b)), (before.1, before.0), "each took the other's Pane size");
-    assert!(!t.is_dragging());
+    assert!(!t.is_dragging() && !t.host_wants(|_| true).holding);
 }
 
 #[test]
@@ -493,7 +494,7 @@ fn an_edge_drop_that_changes_nothing_does_nothing() {
 }
 
 #[test]
-fn an_edge_drop_is_stored_and_resizes_each_terminal_once_on_the_drop() {
+fn an_edge_drop_is_stored_and_changes_each_pane_size_once_on_the_drop() {
     let mut t = docked(Dock::Bottom, "single", [Some("k1"), None, None, None]);
     let a = id(&t, "k1");
     let whole = t.grid_of(a);
@@ -557,4 +558,24 @@ fn a_release_with_nowhere_to_drop_fades_the_ghost_and_a_drop_does_not() {
     let at = centre(pane_rects(&mut t, "k3")[1]);
     drag_chip_to(&mut t, "k3", at);
     assert!(t.fading_ghost(Instant::now()).is_none(), "a drop that worked leaves no ghost");
+}
+
+#[test]
+fn unknown_panes_are_held_until_the_host_answers() {
+    let mut t = TerminalState::new();
+    t.restore_records(["k1"].map(record).to_vec());
+    let stored = StoredPanel {
+        visible: true,
+        height: Some(300.0),
+        tree: Some(shape_json("columns", [Some("k1"), Some("k2"), None, None])),
+        ..StoredPanel::default()
+    };
+    // Host down or slow: k2 is not known yet, and the layout is kept as stored.
+    t.restore_panel_when(&stored, false);
+    assert_eq!(t.stored_panel(), stored);
+    // The roster arrived: k2 is still unknown, so it goes and k1 stays.
+    assert!(t.release_held_panel());
+    assert_ne!(t.stored_panel(), stored);
+    assert_eq!(t.pane_keys().iter().flatten().collect::<Vec<_>>(), vec!["k1"]);
+    assert!(!t.release_held_panel());
 }

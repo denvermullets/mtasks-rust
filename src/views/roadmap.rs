@@ -8,8 +8,7 @@ use iced::{Alignment, Border, Color, Element, Length, Point, Rectangle, Renderer
 
 use crate::app::Message;
 use crate::scroll::{track, ScrollKey};
-use crate::db::models::{Issue, Project, ProjectStatus, RoadmapCommitment, Team};
-use crate::views::progress_chart;
+use jait_core::models::{Issue, Project, ProjectStatus, RoadmapCommitment, Team};
 use crate::theme::{self as t, radius, space};
 use crate::views::dropdown::dropdown;
 use crate::views::header;
@@ -140,9 +139,9 @@ pub fn view<'a>(
 ) -> Element<'a, Message> {
     let identifier = team.map(|t| t.identifier.as_str()).unwrap_or("");
     // Worked out locally, not read from the synced (often stale) flag.
-    let today = progress_chart::today();
+    let today = jait_core::progress_chart::today();
     let behind_ids: HashSet<&str> = roadmap_scope(projects, team)
-        .filter(|p| progress_chart::behind_schedule(p, issues, today))
+        .filter(|p| jait_core::progress_chart::behind_schedule(p, issues, today))
         .map(|p| p.id.as_str())
         .collect();
     let is_behind = |p: &Project| behind_ids.contains(p.id.as_str());

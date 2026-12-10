@@ -1,0 +1,47 @@
+[package]
+name = "jait-term-ffi"
+# Core releases are `core-v*` git tags (ADR 0017); this matches the tag.
+version = "0.1.0"
+edition = "2021"
+description = "JAIT Terminal companion core for mobile apps: the UniFFI surface over jait-host-client and jait-term"
+publish = false
+
+[lib]
+# cdylib for Android (libjait_term_ffi.so); lib for Rust tests and the bindgen bin.
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+jait-host-client = { path = "../jait-host-client" }
+jait-term = { path = "../jait-term" }
+jait-proto = { path = "../jait-proto" }
+# Pinned exactly, same as jait-ffi: the Android repo's binding generator must match (ADR 0013).
+uniffi = { version = "=0.33.0" }
+thiserror = "1"
+serde = { workspace = true }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "net", "sync", "macros"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+
+# TLS for the dial to a Host (wss through Tailscale Serve), chosen by target the
+# same way jait-data does: system TLS on the desktop (tests), rustls with the
+# platform verifier on Android.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "native-tls"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+rustls-platform-verifier = "0.6.2"
+
+[dev-dependencies]
+jait-host = { path = "../jait-host" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
+
+[features]
+# Builds the `uniffi-bindgen` binary (run it with `--features bindgen`).
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]

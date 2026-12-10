@@ -5,7 +5,7 @@ use iced::{Alignment, Border, Element, Length, Theme};
 use crate::app::Message;
 use crate::views::fade_link::fade_link;
 use crate::scroll::{track, ScrollKey};
-use crate::db::models::{Comment, Issue, Label, Lane, Member, Priority, Project, ProjectStatus, Team};
+use jait_core::models::{Comment, Issue, Label, Lane, Member, Priority, Project, ProjectStatus, Team};
 use crate::views::labels as labels_view;
 use crate::theme::{self as t, radius, space, type_scale};
 use crate::views::issue_detail::{new_comment_composer, push_thread, CommentAttachments, ThreadCtx};
@@ -37,7 +37,7 @@ pub struct ProjectDetailState {
     /// Reply composer state and the mention list (as on issue detail).
     pub reply_to: Option<String>,
     pub reply_composer: crate::undo_editor::UndoableContent,
-    pub suggest: Option<crate::mentions::SuggestState>,
+    pub suggest: Option<jait_core::mentions::SuggestState>,
     /// Files staged on the new-comment composer.
     pub composer_files: crate::views::issue_detail::ComposerFiles,
     /// The buffered fields as last loaded or committed. Only fields that differ
@@ -696,7 +696,7 @@ fn burndown<'a>(project: &'a Project, issues: &'a [Issue]) -> Element<'a, Messag
         project.progress_percentage,
         project.velocity_score,
     );
-    let data = progress_chart::compute(project, issues, progress_chart::today());
+    let data = jait_core::progress_chart::compute(project, issues, jait_core::progress_chart::today());
     let behind = data.behind;
     let body: Element<'a, Message> = if data.snapshots.is_empty() {
         text("No data yet").size(type_scale::XS).color(t::text_muted()).into()

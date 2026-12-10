@@ -7,9 +7,9 @@ use crate::scroll::{track, ScrollKey};
 use crate::db::attachments::Attachment;
 use crate::files::images::ImageStore;
 use crate::db::activity::{self, ActivityItem, ItemOrigin, TimelineItem};
-use crate::db::models::{Comment, Issue, Lane, Member, Project, Team};
+use jait_core::models::{Comment, Issue, Lane, Member, Project, Team};
 use crate::db::queries::{DependencyGroups, DependencyLink};
-use crate::mentions::{EditorTarget, Reference, SuggestState};
+use jait_core::mentions::{EditorTarget, Reference, SuggestState};
 use crate::theme::{self as t, radius, space, type_scale};
 use crate::views::body::BodyCtx;
 use crate::views::dropdown::dropdown;
@@ -473,7 +473,7 @@ fn properties<'a>(
         match &issue.project_id {
             Some(id) => crate::views::row_hover::row_hover(
                 select,
-                crate::body_hover::Anchor::Project(id.clone()),
+                crate::card_content::Anchor::Project(id.clone()),
                 Message::RowHover,
             )
             .dismiss_on_press()
@@ -1102,7 +1102,7 @@ fn suggestion_list<'a>(
 /// The list itself: arrow keys move the highlight, Enter/Tab or a click
 /// replaces the partial `@query`/`#query` with the full token. Rendered inline
 /// under the editor (not a floating popover).
-pub fn suggestion_rows<'a>(s: &'a crate::mentions::SuggestState) -> Element<'a, Message> {
+pub fn suggestion_rows<'a>(s: &'a jait_core::mentions::SuggestState) -> Element<'a, Message> {
     let mut col = column![].spacing(space::S0_5).push(
         text("↑↓ to move · Enter/Tab or click to insert · Esc to dismiss")
             .size(type_scale::XS)
@@ -1354,7 +1354,7 @@ fn issue_row_anchor<'a>(
 ) -> Element<'a, Message> {
     crate::views::row_hover::row_hover(
         row,
-        crate::body_hover::Anchor::Issue(issue_id.to_string()),
+        crate::card_content::Anchor::Issue(issue_id.to_string()),
         Message::RowHover,
     )
     .into()
@@ -1574,7 +1574,7 @@ pub fn draft_images<'a>(rows: &'a [Attachment], owner_id: &str, draft: &str) -> 
         .filter(|a| a.outbox_path.is_some())
         .filter_map(|a| {
             let uuid = a.placeholder_uuid.as_deref()?;
-            let at = draft.find(&format!("{}{uuid})", crate::mentions::PENDING_SCHEME))?;
+            let at = draft.find(&format!("{}{uuid})", jait_core::mentions::PENDING_SCHEME))?;
             Some((at, a))
         })
         .collect();
@@ -2135,7 +2135,7 @@ mod sub_issue_tests {
 mod composer_thumb_tests {
     use super::*;
     use crate::db::attachments::{OwnerKind, UploadKind, UploadState};
-    use crate::mentions::PENDING_SCHEME;
+    use jait_core::mentions::PENDING_SCHEME;
 
     const U1: &str = "11111111-1111-4111-8111-111111111111";
     const U2: &str = "22222222-2222-4222-8222-222222222222";

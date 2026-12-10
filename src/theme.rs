@@ -4,7 +4,7 @@ use iced::theme::Palette;
 use iced::widget::{button, checkbox};
 use iced::{Color, Theme};
 
-use crate::db::models::{Priority, ProjectStatus};
+use jait_core::models::{Priority, ProjectStatus};
 
 /// Convert u8 hex to f32 for Color::from_rgb (which is const)
 const fn c(r: u8, g: u8, b: u8) -> Color {

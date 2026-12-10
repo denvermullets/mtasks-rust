@@ -130,15 +130,31 @@ _Avoid_: Disabled, inactive, stopped
 ### Terminals
 
 **Terminal**:
-An interactive shell session that runs only on this device, and whose contents never reach the server. It belongs to the tab it was started in and stays with that tab wherever the tab goes, until it is moved to another tab or closed (ADR 0004).
+An interactive shell session that runs on a Host. Its contents never reach the server: only that it exists and its state (Needs you, Working, Idle) may. It belongs to the tab it was started in and stays with that tab wherever the tab goes, until it is moved to another tab or closed (ADR 0004).
 _Avoid_: Console, shell, agent session
+
+**Host**:
+The Mac whose Terminals run on it. Once the user allows it, its Terminals keep running in the background while the desktop app is closed; otherwise they stop when the app quits. Other devices reach its Terminals only by connecting to it directly, never through the server. The server knows only whether the Host is there, asleep or offline, and the state of each of its Terminals, so a device that can't reach the Host still sees that much.
+_Avoid_: Server (that's the JAIT Rails app), daemon, machine
+
+**Paired device**:
+A device, such as a phone, that the Host's owner approved to reach that Host's Terminals directly. It stays paired until it is removed on the Mac or unpaired on the device itself; pairing it again replaces the old pairing. The desktop app on the same Mac is never a Paired device: it doesn't need to pair.
+_Avoid_: Client (that includes the desktop app), linked device, trusted device
+
+**Pairing**:
+Approving a device on the Mac so it becomes a Paired device. It is started only from the desktop app, and only devices signed in to the owner's own tailnet account can pair. It never signs the device in to the server: a device must already be signed in there before it can pair (ADR 0014).
+_Avoid_: Linking, login, sign-in (signing in to the server is separate)
+
+**Input holder**:
+The one device whose typing goes to a Terminal and whose size it's drawn at. Typing, pasting or clicking into a Terminal makes that device its Input holder. When the Input holder stops showing it, the next device to look at it takes over without typing. Other devices showing it see who holds it, such as "On iPhone".
+_Avoid_: Owner, controller, active device
 
 **Open**:
 The state of a Terminal whose shell is still alive, even if it's sitting at a prompt. A tab counts its open Terminals.
 _Avoid_: Running, active
 
 **Busy**:
-The state of an open Terminal with a program other than the shell in the foreground. Closing a busy Terminal or quitting the app asks first.
+The state of an open Terminal with a program other than the shell in the foreground. Closing a busy Terminal asks first. Quitting the app asks only when its Terminals would stop with it, which is when the user hasn't allowed Terminals to run in the background; otherwise they keep running on the Host.
 _Avoid_: Running, active
 
 **Working**:
@@ -150,7 +166,7 @@ The state of an Open Terminal that is neither Needs you nor Working: sitting at 
 _Avoid_: Stopped, inactive, Busy
 
 **Stopped**:
-The state of a Terminal that isn't Open: its shell has exited, or it was restored on launch and hasn't started yet. It stays in its tab and keeps its name and working directory. A restored Terminal starts when a pane first shows it, and Restart starts a new shell in an exited one.
+The state of a Terminal that isn't Open: its shell has exited, or it was restored on launch and hasn't started yet. It stays in its tab and keeps its name and working directory. A Terminal restored after the Host restarts starts when a client first attaches to it by showing it in a pane; one that ended by itself (its shell exited, or the Host crashed) waits for Restart, which starts a new shell in it.
 _Avoid_: Closed (closing removes the Terminal), Dead (a Rust-side failure of the Terminal itself), Not started (only one way to be stopped)
 
 **Terminal panel**:
@@ -166,7 +182,7 @@ One slot of the Terminal panel, showing one Terminal or one Claude view of a Cla
 _Avoid_: Split (that's the act of dividing), window, tile
 
 **Needs you**:
-The state of an Open Terminal whose program is waiting on the person: it is blocked on a prompt, failed, finished with a result to read, or asked for a notification. It lasts until the person looks at the Terminal or the program says it moved on. A bare bell doesn't count.
+The state of an Open Terminal whose program is waiting on the person: it is blocked on a prompt, failed, finished with a result to read, or asked for a notification. It lasts until the person looks at the Terminal on any device or the program says it moved on. A bare bell doesn't count.
 _Avoid_: Alert, attention, unread
 
 **Terminals section**:

@@ -23,7 +23,7 @@ use crate::views::text;
 use iced::{Element, Length};
 
 use crate::app::Message;
-use crate::db::models::{Label, Lane, Member, Priority, Project};
+use jait_core::models::{Label, Lane, Member, Priority, Project};
 use crate::db::recurring_issues::{
     NewRecurringIssue, RecurringEdit, RecurringIssue, ScheduleEdit, FIRST_LANE,
 };
@@ -419,7 +419,7 @@ impl RecurringFormState {
             Frequency::Weekly => (Some(self.weekday), None),
             Frequency::Monthly => (None, Some(self.day_of_month.trim().parse::<i64>().ok()?)),
         };
-        Some(crate::schedule_summary::schedule_summary(
+        Some(jait_core::schedule_summary::schedule_summary(
             self.frequency.as_str(),
             interval,
             weekday,

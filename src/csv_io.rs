@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, NaiveDate, Utc};
 use rusqlite::{params, Connection};
 
-use crate::db::models::{Issue, Label, Lane, Member, Priority, Project, ProjectStatus, Team};
+use jait_core::models::{Issue, Label, Lane, Member, Priority, Project, ProjectStatus, Team};
 use crate::db::{queries, sync_queue};
 
 /// Rails' documented header set, in export order.

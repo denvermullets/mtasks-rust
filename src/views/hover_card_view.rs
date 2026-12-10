@@ -2,7 +2,7 @@
 //! stack, hung just under the span it describes.
 //!
 //! Add a field: draw it in `issue_card` (the data comes from
-//! `body_hover::content_for`). Placement is `card_placement::place`, called from
+//! `card_content::content_for`). Placement is `card_placement::place`, called from
 //! `overlay`; keep `estimated_height` in step with the card's rows.
 
 use iced::widget::{column, container, row};
@@ -10,7 +10,7 @@ use crate::views::text;
 use iced::{alignment, Border, Element, Length, Padding, Rectangle, Size, Theme};
 
 use crate::app::Message;
-use crate::body_hover::{CardContent, IssueCard, MemberCard, ProjectCard};
+use crate::card_content::{CardContent, IssueCard, MemberCard, ProjectCard};
 use crate::card_placement::{self, Vertical};
 use crate::theme as t;
 
@@ -153,7 +153,7 @@ fn member_card<'a>(member: &MemberCard) -> Element<'a, Message> {
 const PROGRESS_HEIGHT: f32 = 6.0;
 
 /// The web's status label: the status, capitalized, or "No status".
-fn status_label(status: Option<crate::db::models::ProjectStatus>) -> String {
+fn status_label(status: Option<jait_core::models::ProjectStatus>) -> String {
     let Some(status) = status else { return "No status".to_string() };
     let raw = status.as_str();
     let mut chars = raw.chars();
@@ -328,8 +328,8 @@ fn initials_badge<'a>(name: &str) -> Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::body_hover::LaneInfo;
-    use crate::db::models::Priority;
+    use crate::card_content::LaneInfo;
+    use jait_core::models::Priority;
     use crate::lane_icon::LaneIcon;
 
     fn card() -> IssueCard {
@@ -352,7 +352,7 @@ mod tests {
 
     #[test]
     fn status_labels_match_the_web() {
-        use crate::db::models::ProjectStatus;
+        use jait_core::models::ProjectStatus;
         assert_eq!(status_label(Some(ProjectStatus::Started)), "Started");
         assert_eq!(status_label(Some(ProjectStatus::Cancelled)), "Cancelled");
         assert_eq!(status_label(None), "No status");

@@ -5,7 +5,7 @@ use crate::views::text;
 use iced::{Border, Element, Length, Theme};
 
 use crate::app::{DepDirection, Message};
-use crate::db::models::{Issue, Team};
+use jait_core::models::{Issue, Team};
 use crate::theme as t;
 
 /// State for the searchable issue-dependency picker modal. `direction` is the
@@ -167,12 +167,12 @@ pub fn hierarchy_excluded<'a>(
     mode: PickerMode,
     open_id: &str,
     issues: &'a [Issue],
-    lanes: &[crate::db::models::Lane],
+    lanes: &[jait_core::models::Lane],
 ) -> HashSet<&'a str> {
     if mode == PickerMode::Dependency {
         return HashSet::new();
     }
-    let hierarchy = crate::hierarchy::Hierarchy::new(issues, lanes);
+    let hierarchy = jait_core::hierarchy::Hierarchy::new(issues, lanes);
     let ok: HashSet<&str> = match issues.iter().find(|i| i.id == open_id) {
         Some(open) if mode == PickerMode::Parent => hierarchy.parent_candidates(open),
         Some(open) => hierarchy.child_candidates(open),

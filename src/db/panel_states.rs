@@ -11,7 +11,7 @@
 
 use rusqlite::{params, Connection, Result};
 
-use crate::tabs::TabId;
+use crate::tab_id::TabId;
 
 /// One panel's state, with no engine ids.
 #[derive(Debug, Clone, PartialEq, Default)]

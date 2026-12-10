@@ -33,7 +33,7 @@ use iced::advanced::widget::Operation;
 use iced::advanced::{Clipboard, Layout, Shell, Widget};
 use iced::{Element, Event, Length, Point, Rectangle, Size, Theme, Vector};
 
-use crate::body_hover::Anchor;
+use crate::card_content::Anchor;
 use crate::views::hover_rich::window_rect;
 
 /// Source of owner ids. Starts high so a row's id can never equal a body

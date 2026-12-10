@@ -8,6 +8,9 @@
 #                  -unnotarized because Gatekeeper rejects this build elsewhere,
 #                  and it gets no update zip, so it can't be published.
 #
+# The bundle also carries the Host (jait-host, ADR 0008) next to JAIT in
+# Contents/MacOS; it is signed with the same identity before the app is.
+#
 # A notarized build leaves, in exports/<yymmdd>/jait-<version>/: the stapled
 # JAIT.app, JAIT-<version>.dmg (first-install path) and JAIT-<version>-arm64.zip
 # (the update zip the publish script uploads) and build-info.json (version,
@@ -123,6 +126,18 @@ fi
 echo "==> building"
 rm -rf "$BUNDLED_APP"
 cargo bundle --release
+# cargo-bundle builds only the app package; the Host is a separate binary.
+cargo build --release -p jait-host
+HOST_BINARY="$ROOT/target/release/jait-host"
+if [[ ! -x "$HOST_BINARY" ]]; then
+    echo "$HOST_BINARY was not built." >&2
+    exit 1
+fi
+HOST_VERSION="$("$HOST_BINARY" --version | awk '{ print $NF }')"
+if [[ "$HOST_VERSION" != "$PACKAGE_VERSION" ]]; then
+    echo "jait-host reports '$HOST_VERSION', Cargo.toml says '$PACKAGE_VERSION'." >&2
+    exit 1
+fi
 
 # The bundle's own version (what the app reports, and what the updater compares)
 # must match Cargo.toml.
@@ -149,9 +164,28 @@ ditto "$BUNDLED_APP" "$APP"
 # Extended attributes make codesign fail with "resource fork ... not allowed".
 xattr -cr "$APP"
 
+# Inside-out: the Host first, then the app, whose seal covers it. The updater's
+# deep `codesign --verify` and notarization both need the Host signed with the
+# hardened runtime and a timestamp.
+echo "==> bundling and signing jait-host as $SIGN_IDENTITY"
+HOST_IN_APP="$APP/Contents/MacOS/jait-host"
+cp "$HOST_BINARY" "$HOST_IN_APP"
+chmod 755 "$HOST_IN_APP"
+xattr -cr "$HOST_IN_APP"
+codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$HOST_IN_APP"
+codesign --verify --strict --verbose=2 "$HOST_IN_APP"
+
+# The Login Item's launchd plist (JRST-835): SMAppService looks it up by file
+# name in Contents/Library/LaunchAgents; BundleProgram points at jait-host. The
+# app signature below seals it.
+AGENT_PLIST="$ROOT/resources/com.jait.desktop.host.plist"
+plutil -lint "$AGENT_PLIST"
+mkdir -p "$APP/Contents/Library/LaunchAgents"
+cp "$AGENT_PLIST" "$APP/Contents/Library/LaunchAgents/"
+
 echo "==> signing app as $SIGN_IDENTITY"
 codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP"
-codesign --verify --strict --verbose=2 "$APP"
+codesign --verify --deep --strict --verbose=2 "$APP"
 
 echo "==> creating DMG"
 STAGE="$TMP/dmg"

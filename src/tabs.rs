@@ -4,40 +4,7 @@
 //! (the Home page's key). See ADR 0001 for how `App` parks the state of the
 //! Tabs that aren't active, and ADR 0004 for why a Tab has its own id.
 
-/// A Tab's identity (ADR 0004). Stable for the life of the Tab: it survives
-/// relaunch, reopening a closed Tab, and the Tab moving to another page.
-/// Parked state, panel state and stored rows are all looked up by it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct TabId(uuid::Uuid);
-
-impl TabId {
-    /// A fresh id, for a Tab that is being opened.
-    pub fn new() -> Self {
-        TabId(uuid::Uuid::new_v4())
-    }
-
-    /// The id as a plain uuid (the Claude watcher names tabs by it).
-    pub fn uuid(&self) -> uuid::Uuid {
-        self.0
-    }
-
-    /// Read a stored id back; `None` if the text isn't one.
-    pub fn parse(text: &str) -> Option<Self> {
-        uuid::Uuid::parse_str(text).ok().map(TabId)
-    }
-}
-
-impl Default for TabId {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl std::fmt::Display for TabId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0.as_hyphenated())
-    }
-}
+pub use crate::tab_id::TabId;
 
 /// An open Tab: its stable id and the page it is on. The page is data and can
 /// change (`TabSet::set_key`); the id never does. Any number of Tabs can be
