@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JAIT: how the desktop app, Host, phone and server talk</title>
+<style>
+  :root {
+    --bg: #0f1117; --panel: #171a23; --panel2: #1d2130; --border: #2a2f3d;
+    --text: #e6e8ee; --muted: #8b93a7;
+    --rails: #4c8dff; --desk: #a78bfa; --host: #34d399; --phone: #f5a524;
+    --qr: #e879f9; --pty: #9aa3b5; --planned: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif; }
+  header { max-width: 1180px; margin: 0 auto; padding: 28px 24px 8px; }
+  h1 { font-size: 24px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  header p { margin: 0; color: var(--muted); max-width: 820px; }
+  main { max-width: 1180px; margin: 0 auto; padding: 16px 24px 40px;
+    display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; }
+  @media (max-width: 960px) { main { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; }
+  .stage { padding: 8px; }
+  svg { width: 100%; height: auto; display: block; }
+
+  .scenarios { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px 14px 0; }
+  .scenarios button { background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 999px; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+  .scenarios button:hover { border-color: #3d4458; }
+  .scenarios button.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .scenarios button .tag { font-size: 10px; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--planned); margin-left: 6px; }
+  .scenarios button.on .tag { color: #b91c1c; }
+
+  .controls { display: flex; align-items: center; gap: 8px; padding: 10px 14px 4px; color: var(--muted); font-size: 13px; }
+  .controls button { background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 5px 10px; font: inherit; font-size: 13px; cursor: pointer; min-width: 36px; }
+  .controls button:hover { border-color: #3d4458; }
+  .controls .grow { flex: 1; }
+  .controls select { background: var(--panel2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 4px 6px; font: inherit; font-size: 13px; }
+
+  aside { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  aside h2 { font-size: 16px; margin: 0; }
+  aside .sub { color: var(--muted); font-size: 13px; margin: 0; }
+  ol.steps { margin: 0; padding: 0; list-style: none; counter-reset: s; display: flex; flex-direction: column; gap: 6px; }
+  ol.steps li { counter-increment: s; position: relative; padding: 8px 10px 8px 36px; border-radius: 10px;
+    color: var(--muted); font-size: 13.5px; cursor: pointer; border: 1px solid transparent; transition: background .2s, color .2s; }
+  ol.steps li::before { content: counter(s); position: absolute; left: 10px; top: 8px; width: 18px; height: 18px;
+    border-radius: 50%; background: var(--panel2); color: var(--muted); font-size: 11px; display: grid; place-items: center; }
+  ol.steps li.done { color: #b4bacb; }
+  ol.steps li.now { background: var(--panel2); color: var(--text); border-color: var(--border); }
+  ol.steps li.now::before { background: var(--text); color: var(--bg); }
+  .note { font-size: 12.5px; color: var(--muted); border-top: 1px solid var(--border); padding-top: 10px; }
+  .badge { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--planned); color: var(--planned); margin-left: 6px; vertical-align: 2px; }
+
+  /* diagram */
+  .node rect.box { fill: var(--panel2); stroke: var(--border); stroke-width: 1.5; transition: stroke .25s, filter .25s; }
+  .node.active rect.box { stroke: var(--c); filter: drop-shadow(0 0 10px color-mix(in srgb, var(--c) 55%, transparent)); }
+  .node .title { font-weight: 650; font-size: 15px; fill: var(--text); }
+  .node .kind { font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; fill: var(--c); font-weight: 600; }
+  .node .line { font-size: 11.5px; fill: var(--muted); }
+  .frame { fill: none; stroke: #2f3546; stroke-dasharray: 6 6; stroke-width: 1.2; }
+  .frame-label { font-size: 11px; letter-spacing: .1em; text-transform: uppercase; fill: #6b7489; font-weight: 600; }
+  .link { fill: none; stroke-width: 2.2; opacity: .55; transition: opacity .25s, stroke-width .25s; }
+  .link.hot { opacity: 1; stroke-width: 3; }
+  .flow { fill: none; stroke-width: 2.2; stroke-dasharray: 2 12; opacity: .35; animation: flow 1.6s linear infinite; }
+  @keyframes flow { to { stroke-dashoffset: -28; } }
+  .link-label { font-size: 10.5px; fill: #7f889c; }
+  .packet circle { stroke: var(--bg); stroke-width: 2; }
+  .packet rect { fill: var(--bg); stroke-width: 1.2; }
+  .packet text { font-size: 11px; font-weight: 600; fill: var(--text); }
+  @media (prefers-reduced-motion: reduce) { .flow { animation: none; } }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; padding: 4px 16px 14px; font-size: 12px; color: var(--muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 22px; height: 0; border-top: 3px solid; display: inline-block; }
+
+  section.owners { max-width: 1180px; margin: 0 auto; padding: 0 24px 48px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  @media (max-width: 960px) { section.owners { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 560px) { section.owners { grid-template-columns: 1fr; } }
+  section.owners .card { padding: 14px 16px; border-top: 3px solid var(--c); }
+  section.owners h3 { margin: 0 0 6px; font-size: 14px; }
+  section.owners ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 13px; }
+  section.owners li { margin: 3px 0; }
+  footer { max-width: 1180px; margin: 0 auto; padding: 0 24px 40px; color: #6b7489; font-size: 12.5px; }
+  code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--panel2); padding: 1px 5px; border-radius: 5px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>How JAIT's pieces talk to each other</h1>
+  <p>The desktop app, its terminal Host, the Android companion and the JAIT Rails server. Pick a flow to watch the messages move. Tracker data goes through Rails. Terminal traffic stays between your own devices and never reaches the server.</p>
+</header>
+
+<main>
+  <div class="card">
+    <div class="scenarios" id="scenarios" role="tablist" aria-label="Flows"></div>
+    <div class="controls">
+      <button id="prev" title="Previous step" aria-label="Previous step">◀</button>
+      <button id="play" title="Play / pause" aria-label="Play or pause">❚❚</button>
+      <button id="next" title="Next step" aria-label="Next step">▶</button>
+      <button id="restart" title="Restart this flow" aria-label="Restart">↺</button>
+      <span class="grow"></span>
+      <label>Speed
+        <select id="speed">
+          <option value="0.6">0.6×</option>
+          <option value="1" selected>1×</option>
+          <option value="1.6">1.6×</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="loop" checked> Loop flows</label>
+    </div>
+    <div class="stage">
+      <svg id="diagram" viewBox="0 0 1000 640" role="img" aria-label="Architecture diagram: JAIT Rails server at the top; on your Mac, the desktop app with its local SQLite and the jait-host with its shells; the Android phone on the right, connected to the Host over a Tailscale tailnet and to Rails over HTTPS.">
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#4a5163"/>
+          </marker>
+        </defs>
+
+        <!-- frames -->
+        <rect class="frame" x="20" y="200" width="610" height="420" rx="18"/>
+        <text class="frame-label" x="40" y="224">Your Mac</text>
+
+        <!-- links (drawn first, under the nodes) -->
+        <g id="links"></g>
+
+        <!-- nodes -->
+        <g id="nodes"></g>
+
+        <!-- packets -->
+        <g id="packets"></g>
+      </svg>
+    </div>
+    <div class="legend">
+      <span><i style="border-color:var(--rails)"></i>HTTPS JSON API (+ Live socket)</span>
+      <span><i style="border-color:var(--host)"></i>WebSocket over a Unix socket</span>
+      <span><i style="border-color:var(--phone)"></i>WebSocket over the tailnet (TLS)</span>
+      <span><i style="border-color:var(--pty)"></i>PTY</span>
+      <span><i style="border-color:var(--qr);border-top-style:dotted"></i>QR code scan</span>
+      <span><i style="border-color:var(--planned);border-top-style:dashed"></i>Planned, not built yet</span>
+    </div>
+  </div>
+
+  <aside class="card" aria-live="polite">
+    <div>
+      <h2 id="s-title"></h2>
+      <p class="sub" id="s-sub"></p>
+    </div>
+    <ol class="steps" id="steps"></ol>
+    <div class="note" id="s-note"></div>
+  </aside>
+</main>
+
+<section class="owners">
+  <div class="card" style="--c:var(--rails)">
+    <h3>JAIT Rails server</h3>
+    <ul>
+      <li>System of record for teams, issues, projects, comments</li>
+      <li>JSON API at <code>/api/v1</code>, Bearer token auth</li>
+      <li>Live (ActionCable) channel that sends ids only</li>
+      <li>Never sees terminal contents, names or folders</li>
+    </ul>
+  </div>
+  <div class="card" style="--c:var(--desk)">
+    <h3>Desktop app</h3>
+    <ul>
+      <li>Rust + Iced UI; reads and writes only local SQLite</li>
+      <li>Sync queue, Data sync, Notification poll</li>
+      <li>Draws terminals from a mirror emulator per Pane</li>
+      <li>Runs no shells itself</li>
+    </ul>
+  </div>
+  <div class="card" style="--c:var(--host)">
+    <h3>jait-host</h3>
+    <ul>
+      <li>Separate login-item process; owns every PTY</li>
+      <li>libghostty-vt emulator per Terminal, 1 MiB replay ring</li>
+      <li>Terminal states, Needs you, Tabs, Paired devices (own SQLite)</li>
+      <li>Upgrades itself when no Terminal is open</li>
+    </ul>
+  </div>
+  <div class="card" style="--c:var(--phone)">
+    <h3>Android app</h3>
+    <ul>
+      <li>Jetpack Compose over the shared Rust core (UniFFI)</li>
+      <li>Syncs tracker data with Rails directly, offline-first</li>
+      <li>Terminal companion: its own emulator per Terminal</li>
+      <li>Pairs with the Host over Tailscale, no push service</li>
+    </ul>
+  </div>
+</section>
+
+<footer>
+  Sources: <code>docs/adr/0007</code>–<code>0015</code>, <code>0022</code>–<code>0024</code>, <code>crates/jait-proto</code>, <code>crates/jait-host</code>, <code>crates/jait-data/src/sync</code>. This page is self-contained: open it straight from disk.
+</footer>
+
+<script>
+(() => {
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+  // ---------- nodes ----------
+  const NODES = {
+    rails: { x: 390, y: 20,  w: 240, h: 112, c: '--rails', kind: 'Server', title: 'JAIT Rails app',
+             lines: ['JSON API /api/v1 · system of record', 'Live channel (ActionCable)'] },
+    desk:  { x: 50,  y: 250, w: 240, h: 140, c: '--desk', kind: 'Desktop app', title: 'JAIT.app (Rust/Iced)',
+             lines: ['UI, Tabs, Panes', 'Sync engine + scheduler', 'Mirror emulator per Pane'] },
+    db:    { x: 70,  y: 450, w: 200, h: 120, c: '--desk', kind: 'Local data', title: 'SQLite + sync queue',
+             lines: ['jait.db: full copy of your teams', 'Queued edits wait here', 'when offline'] },
+    host:  { x: 360, y: 250, w: 240, h: 140, c: '--host', kind: 'Terminal host', title: 'jait-host',
+             lines: ['Login item, owns every PTY', 'Emulator + seq + replay ring', 'States, Tabs, paired devices'] },
+    pty:   { x: 380, y: 450, w: 200, h: 120, c: '--pty', kind: 'Processes', title: 'Shells & programs',
+             lines: ['zsh, vim, dev servers,', 'Claude Code…', 'one PTY per Terminal'] },
+    phone: { x: 690, y: 250, w: 260, h: 320, c: '--phone', kind: 'Android', title: 'JAIT for Android',
+             lines: ['Compose UI over the Rust core', '', 'Tracker (jait-ffi):', 'own SQLite + sync queue', '', 'Terminal companion', '(jait-term-ffi):', 'own emulator per Terminal', '', 'Keystore holds the', 'token + device secret'] },
+  };
+
+  // ---------- links: id -> [from, to, path, color var, label, label pos, style] ----------
+  const LINKS = {
+    deskRails:  { a: 'desk',  b: 'rails', d: 'M170,250 C170,150 280,76 390,76', c: '--rails', label: 'HTTPS · Bearer token', lx: 196, ly: 150 },
+    phoneRails: { a: 'phone', b: 'rails', d: 'M820,250 C820,150 740,76 630,76', c: '--rails', label: 'HTTPS + Live socket', lx: 760, ly: 150 },
+    deskHost:   { a: 'desk',  b: 'host',  d: 'M290,320 L360,320', c: '--host', label: 'host.sock', lx: 296, ly: 310 },
+    hostPty:    { a: 'host',  b: 'pty',   d: 'M480,390 L480,450', c: '--pty', label: 'PTY', lx: 490, ly: 425 },
+    deskDb:     { a: 'desk',  b: 'db',    d: 'M170,390 L170,450', c: '--desk', label: 'read / write', lx: 180, ly: 425 },
+    hostPhone:  { a: 'host',  b: 'phone', d: 'M600,340 C640,340 650,380 690,380', c: '--phone', label: 'tailnet', lx: 615, ly: 395 },
+    qr:         { a: 'desk',  b: 'phone', d: 'M250,250 C260,160 700,160 780,250', c: '--qr', label: 'QR scan', lx: 300, ly: 184, style: 'dotted' },
+    hostRails:  { a: 'host',  b: 'rails', d: 'M520,250 C520,200 510,170 510,132', c: '--planned', label: 'planned', lx: 528, ly: 236, style: 'dashed' },
+  };
+
+  const $ = s => document.querySelector(s);
+  const el = (tag, attrs = {}, parent) => {
+    const e = document.createElementNS(SVGNS, tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    if (parent) parent.appendChild(e);
+    return e;
+  };
+
+  // draw links
+  const linkG = $('#links');
+  for (const [id, L] of Object.entries(LINKS)) {
+    const color = `var(${L.c})`;
+    const base = el('path', { d: L.d, class: 'link', stroke: color, id: 'link-' + id }, linkG);
+    if (L.style === 'dotted') base.setAttribute('stroke-dasharray', '2 6');
+    if (L.style === 'dashed') base.setAttribute('stroke-dasharray', '8 6');
+    if (!L.style) el('path', { d: L.d, class: 'flow', stroke: color }, linkG);
+    const t = el('text', { x: L.lx, y: L.ly, class: 'link-label' }, linkG);
+    t.textContent = L.label;
+    L.path = base;
+    L.len = base.getTotalLength();
+  }
+
+  // draw nodes
+  const nodeG = $('#nodes');
+  for (const [id, N] of Object.entries(NODES)) {
+    const g = el('g', { class: 'node', id: 'node-' + id, style: `--c: var(${N.c})` }, nodeG);
+    el('rect', { class: 'box', x: N.x, y: N.y, width: N.w, height: N.h, rx: id === 'phone' ? 26 : 12 }, g);
+    const k = el('text', { class: 'kind', x: N.x + 16, y: N.y + 24 }, g); k.textContent = N.kind;
+    const t = el('text', { class: 'title', x: N.x + 16, y: N.y + 45 }, g); t.textContent = N.title;
+    N.lines.forEach((ln, i) => {
+      const l = el('text', { class: 'line', x: N.x + 16, y: N.y + 66 + i * 17 }, g); l.textContent = ln;
+    });
+  }
+
+  // ---------- scenarios ----------
+  // A step: { text, moves: [[linkId, 'fwd'|'back', label]], focus: [nodeIds] }
+  const SCENARIOS = [
+    {
+      key: 'sync', name: 'Edit, then sync',
+      title: 'An edit, offline-first',
+      sub: 'Every screen reads local SQLite. The server catches up in the background.',
+      note: 'Data sync runs every 60 s while the window is focused, 5 min when unfocused and 10 min after 10 min idle. A lighter Notification poll keeps the Inbox current (15 s focused). Failures back off up to 10 min. The phone runs the same Rust sync engine against Rails.',
+      steps: [
+        { text: 'You change an issue. The UI writes it to local SQLite and adds it to the sync queue straight away, with no network wait.', moves: [['deskDb', 'fwd', 'write + enqueue']] },
+        { text: 'Offline, or the server is down? The edit just waits in the queue and shows as pending. Nothing is lost.', moves: [], focus: ['db'] },
+        { text: 'The scheduler starts a sync cycle. First, GET /me says which teams to pull.', moves: [['deskRails', 'fwd', 'GET /me']] },
+        { text: 'Queued edits are pushed to the JSON API.', moves: [['deskDb', 'back', 'queued edits'], ['deskRails', 'fwd', 'push']] },
+        { text: 'Then a pull of only what changed since the last cursor (X-Server-Time), plus the deletions feed. Labels, lanes and members use ETags.', moves: [['deskRails', 'back', 'changes + deletions']] },
+        { text: 'Changes land in SQLite. Your unsynced edits are never overwritten, and pending clears once the server confirms them.', moves: [['deskDb', 'fwd', 'apply']] },
+      ],
+    },
+    {
+      key: 'type', name: 'Type in a terminal',
+      title: 'A keystroke on the desktop',
+      sub: 'The Host owns the shell; every client draws from its own emulator.',
+      note: 'The Host never sends rendered cells, only raw PTY output and resizes, numbered per Terminal. Every client (desktop and phone) parses the same stream, so the picture matches everywhere and scrollback, selection and links stay local.',
+      steps: [
+        { text: 'You press a key. The desktop sends a Key call (JSON) over its WebSocket on the owner-only Unix socket.', moves: [['deskHost', 'fwd', 'Key']] },
+        { text: 'The Host encodes the key for the program\'s current modes and writes it to the PTY.', moves: [['hostPty', 'fwd', 'bytes']] },
+        { text: 'The shell echoes. The Host\'s own libghostty emulator parses the output, gives it the next seq number and keeps it in a 1 MiB replay ring.', moves: [['hostPty', 'back', 'output']] },
+        { text: 'The raw output fans out as binary frames to every attached client, the desktop and a paired phone alike.', moves: [['deskHost', 'back', 'Output #seq'], ['hostPhone', 'fwd', 'Output #seq']] },
+        { text: 'Each client\'s mirror emulator applies the bytes and redraws only the rows that changed.', moves: [], focus: ['desk', 'phone'] },
+      ],
+    },
+    {
+      key: 'phone', name: 'Type on the phone',
+      title: 'The phone takes over input',
+      sub: 'Whoever typed last holds input. There is no take-over button.',
+      note: 'Attach is not focus. Every attached client reports its size, so the Host can resize the moment the Input holder changes. A client that is not the holder draws at the holder\'s size without reflowing.',
+      steps: [
+        { text: 'The phone\'s compose line sends a paste and Enter. Typing makes the phone the Input holder.', moves: [['hostPhone', 'back', 'Paste + Enter']] },
+        { text: 'The Host resizes the PTY to the phone\'s reported size, then writes the input.', moves: [['hostPty', 'fwd', 'resize + bytes']] },
+        { text: 'The resize travels in the same numbered stream as the output, so every emulator reflows at the same point. The desktop letterboxes and shows an "On device" badge.', moves: [['deskHost', 'back', 'Resize + roster'], ['hostPhone', 'fwd', 'Resize']] },
+        { text: 'The program\'s output fans out to both clients as usual.', moves: [['hostPty', 'back', 'output']] },
+        { text: '', moves: [['deskHost', 'back', 'Output'], ['hostPhone', 'fwd', 'Output']], merge: true },
+        { text: 'Type on the Mac again and the desktop takes input back, and the size, in the same way.', moves: [['deskHost', 'fwd', 'Key']] },
+      ],
+    },
+    {
+      key: 'attach', name: 'Attach & resume',
+      title: 'Attaching and resuming a Terminal',
+      sub: 'A snapshot first, then the live stream from the next seq.',
+      note: 'The desktop attaches only the active Tab\'s Panes and resumes on a Tab switch. Frames are at most 64 KB. If a client can\'t read the Host\'s snapshot format it gets a VT re-emit and a prompt to update, rather than being locked out.',
+      steps: [
+        { text: 'A client connects and sends hello: protocol version, the snapshot formats it reads and, on resume, the last seq it saw for each Terminal.', moves: [['deskHost', 'fwd', 'hello {last_seq}']] },
+        { text: 'The Host pushes the full roster, then deltas. Clients never poll the Host.', moves: [['deskHost', 'back', 'RosterFull']] },
+        { text: 'For a new attach, the Host sends a libghostty binary snapshot. The client draws as soon as the READY part arrives (a few KB); history pages stream in behind it.', moves: [['deskHost', 'back', 'snapshot · READY']] },
+        { text: 'Then raw output from seq + 1. A resume replays straight from last_seq if the ring still holds it, otherwise it gets a fresh snapshot.', moves: [['deskHost', 'back', 'Output seq+1…']] },
+        { text: 'A slow client (a phone on a weak link) that falls 256 KB behind has its backlog dropped and gets one catch-up snapshot instead of every byte.', moves: [['hostPhone', 'fwd', 'catch-up snapshot']] },
+      ],
+    },
+    {
+      key: 'pair', name: 'Pair a phone',
+      title: 'Pairing a phone with the Host',
+      sub: 'A direct trust between your devices. Rails is not involved.',
+      note: 'Every later connection must present the device secret and come from the same Tailscale node. Signing out on the phone unpairs it from every Host.',
+      steps: [
+        { text: 'On the Mac, "Pair a phone" shows a QR code with the Host\'s tailnet address and a one-time token (5 minutes, one device).', moves: [['qr', 'fwd', 'host + token']] },
+        { text: 'The phone connects over Tailscale. tailscale serve terminates TLS; the Host itself only listens on localhost.', moves: [['hostPhone', 'back', 'hello + token']] },
+        { text: 'The Host checks who is calling with tailscale whois: it must be your own Tailscale account, with no tagged or shared-in nodes.', moves: [], focus: ['host'] },
+        { text: 'The desktop asks you to approve the device. Meanwhile the phone shows "Approve on your Mac".', moves: [['deskHost', 'back', 'Pairing request']] },
+        { text: 'You click Approve.', moves: [['deskHost', 'fwd', 'Approve']] },
+        { text: 'The Host issues a device secret. The phone stores it in the Android Keystore; the Host keeps only its hash, bound to the node\'s StableID.', moves: [['hostPhone', 'fwd', 'Paired + secret']] },
+      ],
+    },
+    {
+      key: 'signin', name: 'Sign in a phone',
+      title: 'Signing in a phone',
+      sub: 'The phone gets its own token and talks to Rails directly.',
+      note: 'There is no push service on Android. A foreground service holds the Live connection; without it, WorkManager checks in about every 15 minutes.',
+      steps: [
+        { text: 'The desktop asks Rails for a one-time sign-in code (valid 5 minutes).', moves: [['deskRails', 'fwd', 'request code']] },
+        { text: '', moves: [['deskRails', 'back', 'code']], merge: true },
+        { text: 'It shows a QR: jait://signin with the server URL and the code. The phone scans it.', moves: [['qr', 'fwd', 'jait://signin']] },
+        { text: 'The phone exchanges the code for one full user token, kept in the Keystore.', moves: [['phoneRails', 'fwd', 'exchange code'], ] },
+        { text: '', moves: [['phoneRails', 'back', 'user token']], merge: true },
+        { text: 'From then on the phone runs the same Rust sync engine (jait-data via UniFFI) against Rails, with its own SQLite and sync queue.', moves: [['phoneRails', 'fwd', 'push / pull']] },
+        { text: 'A Live (ActionCable) connection carries ids only: notification created or read, Needs you set or cleared. The phone then fetches what changed.', moves: [['phoneRails', 'back', 'Live: ids']] },
+      ],
+    },
+    {
+      key: 'away', name: 'Needs you, away', planned: true,
+      title: 'A Terminal needs you while you\'re away',
+      sub: 'Designed in ADR 0012; the Host does not report to Rails yet.',
+      note: 'Planned design: the Host reports a full snapshot of ids and states only, coalesced over 5 s with a 10-minute heartbeat, using a narrow host-scoped token. Rails marks a Host offline after 25 minutes of silence. Terminal contents never leave your devices.',
+      steps: [
+        { text: 'A program in a Terminal stops and waits for you (a prompt, a question from Claude Code).', moves: [['hostPty', 'back', 'waiting']] },
+        { text: 'Planned: the Host reports the state change to Rails with its narrow host token: ids and states only.', moves: [['hostRails', 'fwd', 'PUT /hosts/:id/state']] },
+        { text: 'Rails tells the phone over its Live connection, and the phone shows a notification.', moves: [['phoneRails', 'back', 'Live: Needs you']] },
+        { text: 'You tap it. The phone attaches over the tailnet, and focusing the Terminal clears Needs you.', moves: [['hostPhone', 'back', 'attach + Focus']] },
+        { text: '', moves: [['hostPhone', 'fwd', 'snapshot + stream']], merge: true },
+      ],
+    },
+  ];
+
+  // Merge "merge" steps into the step before them as a second phase, so the
+  // list stays short but packets still move one after the other.
+  for (const s of SCENARIOS) {
+    const out = [];
+    for (const st of s.steps) {
+      if (st.merge && out.length) out[out.length - 1].phases.push(st.moves);
+      else out.push({ text: st.text, focus: st.focus || [], phases: [st.moves] });
+    }
+    s.steps = out;
+  }
+
+  // ---------- player ----------
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const MOVE_MS = 1150, HOLD_MS = 900, IDLE_STEP_MS = 1900;
+  let sc = 0, step = 0, playing = true, token = 0;
+  const speed = () => parseFloat($('#speed').value);
+
+  const scBar = $('#scenarios');
+  SCENARIOS.forEach((s, i) => {
+    const b = document.createElement('button');
+    b.setAttribute('role', 'tab');
+    b.innerHTML = s.name + (s.planned ? '<span class="tag">planned</span>' : '');
+    b.onclick = () => { select(i); };
+    scBar.appendChild(b);
+  });
+
+  function renderPanel() {
+    const s = SCENARIOS[sc];
+    [...scBar.children].forEach((b, i) => { b.classList.toggle('on', i === sc); b.setAttribute('aria-selected', i === sc); });
+    $('#s-title').innerHTML = s.title + (s.planned ? '<span class="badge">planned</span>' : '');
+    $('#s-sub').textContent = s.sub;
+    $('#s-note').textContent = s.note;
+    const ol = $('#steps');
+    ol.innerHTML = '';
+    s.steps.forEach((st, i) => {
+      const li = document.createElement('li');
+      li.textContent = st.text;
+      li.onclick = () => { step = i; run(); };
+      ol.appendChild(li);
+    });
+    markSteps();
+  }
+  function markSteps() {
+    [...$('#steps').children].forEach((li, i) => {
+      li.classList.toggle('now', i === step);
+      li.classList.toggle('done', i < step);
+    });
+  }
+
+  function clearHighlights() {
+    document.querySelectorAll('.node.active').forEach(n => n.classList.remove('active'));
+    document.querySelectorAll('.link.hot').forEach(n => n.classList.remove('hot'));
+  }
+  function highlight(nodes, links) {
+    nodes.forEach(n => document.getElementById('node-' + n)?.classList.add('active'));
+    links.forEach(l => document.getElementById('link-' + l)?.classList.add('hot'));
+  }
+
+  function makePacket(link, label) {
+    const L = LINKS[link];
+    const color = css(L.c);
+    const g = el('g', { class: 'packet' }, $('#packets'));
+    el('circle', { r: 7, fill: color }, g);
+    const t = el('text', { x: 12, y: -10 }, g);
+    t.textContent = label;
+    const r = el('rect', { x: 6, y: -24, rx: 6, height: 20, stroke: color }, g);
+    g.insertBefore(r, t);
+    // size the pill to its text
+    const w = t.getComputedTextLength();
+    r.setAttribute('width', w + 12);
+    return g;
+  }
+
+  const ease = t => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+
+  function animateMove([link, dir, label], my) {
+    const L = LINKS[link];
+    const g = makePacket(link, label);
+    const dur = reduce ? 0 : MOVE_MS / speed();
+    return new Promise(resolve => {
+      const t0 = performance.now();
+      const frame = now => {
+        if (my !== token) { g.remove(); return resolve(false); }
+        const p = dur ? Math.min(1, (now - t0) / dur) : 1;
+        const e = ease(p);
+        const at = L.path.getPointAtLength((dir === 'fwd' ? e : 1 - e) * L.len);
+        g.setAttribute('transform', `translate(${at.x},${at.y})`);
+        if (p < 1) requestAnimationFrame(frame);
+        else setTimeout(() => { g.remove(); resolve(true); }, (reduce ? 1200 : 350) / speed());
+      };
+      requestAnimationFrame(frame);
+    });
+  }
+
+  async function playStep(my) {
+    const st = SCENARIOS[sc].steps[step];
+    markSteps();
+    clearHighlights();
+    const allLinks = st.phases.flat().map(m => m[0]);
+    const nodes = new Set(st.focus);
+    allLinks.forEach(l => { nodes.add(LINKS[l].a); nodes.add(LINKS[l].b); });
+    highlight([...nodes], allLinks);
+    if (!st.phases.flat().length) {
+      await wait(IDLE_STEP_MS / speed());
+      return my === token;
+    }
+    for (const moves of st.phases) {
+      const ok = await Promise.all(moves.map(m => animateMove(m, my)));
+      if (!ok.every(Boolean)) return false;
+    }
+    await wait(HOLD_MS / speed());
+    return my === token;
+  }
+
+  // Play from the current step. Each call takes a new token, which cancels any
+  // earlier run still animating.
+  async function run() {
+    const my = ++token;
+    $('#packets').innerHTML = '';
+    renderPanelIfNeeded();
+    if (!playing) { // paused: show the step once, then stop
+      await playStep(my);
+      return;
+    }
+    while (my === token && playing) {
+      const ok = await playStep(my);
+      if (!ok || my !== token) return;
+      if (step < SCENARIOS[sc].steps.length - 1) { step++; continue; }
+      await wait(1200 / speed());
+      if (my !== token) return;
+      if ($('#loop').checked) { sc = (sc + 1) % SCENARIOS.length; step = 0; renderPanel(); }
+      else { step = 0; }
+    }
+  }
+  let rendered = -1;
+  function renderPanelIfNeeded() { if (rendered !== sc) { rendered = sc; renderPanel(); } else markSteps(); }
+
+  function select(i) { sc = i; step = 0; rendered = -1; run(); }
+  function setPlaying(p) {
+    playing = p;
+    $('#play').textContent = p ? '❚❚' : '▶︎';
+    $('#play').title = p ? 'Pause' : 'Play';
+    if (p) run(); else token++;
+  }
+
+  $('#play').onclick = () => setPlaying(!playing);
+  $('#next').onclick = () => { step = Math.min(step + 1, SCENARIOS[sc].steps.length - 1); run(); };
+  $('#prev').onclick = () => { step = Math.max(step - 1, 0); run(); };
+  $('#restart').onclick = () => { step = 0; run(); };
+  $('#speed').onchange = () => {};
+  document.addEventListener('keydown', e => {
+    if (e.target.closest('select, input')) return;
+    if (e.key === ' ') { e.preventDefault(); setPlaying(!playing); }
+    if (e.key === 'ArrowRight') $('#next').click();
+    if (e.key === 'ArrowLeft') $('#prev').click();
+  });
+
+  if (reduce) setPlaying(false);
+  else run();
+  if (reduce) run();
+})();
+</script>
+</body>
+</html>

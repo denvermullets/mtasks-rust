@@ -54,6 +54,8 @@ See [CHANGELOG.md](CHANGELOG.md) for what shipped when.
 - **Auth** is a personal API token entered in Settings. A read-only token works; the app shows a banner and keeps your edits local.
 - **Terminals are local only.** Their contents never reach the server.
 
+For an animated walkthrough of how the desktop app, its terminal Host, the Android app and the server talk to each other (sync, typing, pairing, sign-in), open [docs/architecture.html](docs/architecture.html) in a browser.
+
 ## Status
 
 Version 0.8.0, in active daily use. macOS on Apple Silicon only; the signed and notarized build ships as a DMG. The server side lives in a separate Rails repo; when the desktop needs a new API, that work is ticketed on the Rails team rather than changed from here.
