@@ -152,6 +152,7 @@ impl TermCore {
     /// the entry going (the secret is useless without it) but is reported after.
     fn forget(&self, host: &PairedHost) -> Result<(), TermError> {
         let deleted = self.secrets.delete(host.host_id.clone()).map_err(|e| TermError::SecretStore(e.to_string()));
+        self.screen.set_host_name(&host.host_id, None);
         self.hosts.lock().unwrap().remove(&host.host_id)?;
         deleted
     }

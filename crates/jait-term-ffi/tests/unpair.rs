@@ -302,3 +302,27 @@ async fn an_unreadable_secret_marks_the_host_not_paired() {
     assert!(!blocking(move || c.unpair("h1".into())).await.unwrap());
     assert!(core.hosts().is_empty());
 }
+
+/// K9: pairing records the name the Host gave this phone, before any connect;
+/// unpair and unpair-all forget it.
+#[tokio::test(flavor = "multi_thread")]
+async fn pairing_records_the_name_the_host_gave_and_unpair_forgets_it() {
+    let mut m = mac().await;
+    let (core, _) = core("k9name");
+    m.pair(&core, "h1").await;
+    assert_eq!(core.own_name_for_tests("h1".into()).as_deref(), Some("Pixel"), "known without a connect");
+    let c = core.clone();
+    blocking(move || c.unpair("h1".into())).await.unwrap();
+    assert_eq!(core.own_name_for_tests("h1".into()), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unpair_all_forgets_every_hosts_name() {
+    let mut a = mac().await;
+    let (core, _) = core("k9all");
+    a.pair(&core, "a").await;
+    assert_eq!(core.own_name_for_tests("a".into()).as_deref(), Some("Pixel"));
+    let c = core.clone();
+    blocking(move || c.unpair_all()).await.unwrap();
+    assert_eq!(core.own_name_for_tests("a".into()), None);
+}
