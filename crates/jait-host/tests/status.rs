@@ -7,7 +7,9 @@ use jait_proto::control::{Call, ClientKind, CreateResult, NeedKind, TerminalStat
 use jait_term::engine::Cmd;
 
 /// Every wait polls a condition; this is only how long a broken Host takes to
-/// fail, so it is generous for a loaded machine.
+/// fail, so it is generous for a loaded machine. Programs that must stay up
+/// sleep far past it (`sleep 600`, killed at shutdown), so a failure showing
+/// `ended: Some(Exited)` means the shell died early, not that it ran out.
 const DEADLINE: Duration = Duration::from_secs(90);
 
 async fn open(host: &TestHost, program: Vec<&str>) -> (TestClient, String) {
@@ -38,7 +40,7 @@ async fn until(host: &TestHost, id: &str, what: &str, want: impl Fn(TerminalStat
         if want(e.state, e.busy) {
             return;
         }
-        assert!(Instant::now() < end, "timed out waiting for {what}; roster {e:?}");
+        assert!(Instant::now() < end, "timed out waiting for {what}; roster {e:?}; need {:?}", ctx.status.need(id));
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -97,7 +99,7 @@ async fn a_quiet_program_is_idle() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_notification_from_an_unattached_terminal_needs_you() {
     let host = TestHost::start();
-    let (mut c, id) = open(&host, vec!["/bin/sh", "-c", "printf '\\033]9;hello\\007'; sleep 30"]).await;
+    let (mut c, id) = open(&host, vec!["/bin/sh", "-c", "printf '\\033]9;hello\\007'; sleep 600"]).await;
     c.call(Call::Detach { terminal_id: id.clone() }).await;
     until(&host, &id, "needs you", |s, _| s == TerminalState::NeedsYou).await;
     assert!(host.host().ctx().status.need(&id).is_some());
@@ -131,7 +133,7 @@ async fn nothing_is_sampled_with_no_open_terminal() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_notification_puts_its_need_kind_on_the_roster() {
     let host = TestHost::start();
-    let (mut c, id) = open(&host, vec!["/bin/sh", "-c", "printf '\\033]9;hello\\007'; sleep 30"]).await;
+    let (mut c, id) = open(&host, vec!["/bin/sh", "-c", "printf '\\033]9;hello\\007'; sleep 600"]).await;
     c.call(Call::Detach { terminal_id: id.clone() }).await;
     until(&host, &id, "needs you", |s, _| s == TerminalState::NeedsYou).await;
     assert_eq!(host.host().ctx().roster.get(&id).unwrap().need, Some(NeedKind::Notified));
@@ -141,7 +143,7 @@ async fn a_notification_puts_its_need_kind_on_the_roster() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bell_is_a_need_kind_but_stays_idle() {
     let host = TestHost::start();
-    let (mut c, id) = open(&host, vec!["/bin/sh", "-c", "printf '\\007'; sleep 30"]).await;
+    let (mut c, id) = open(&host, vec!["/bin/sh", "-c", "printf '\\007'; sleep 600"]).await;
     c.call(Call::Detach { terminal_id: id.clone() }).await;
     let ctx = host.host().ctx();
     let end = Instant::now() + DEADLINE;
@@ -157,7 +159,7 @@ async fn a_bell_is_a_need_kind_but_stays_idle() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_program_report_puts_its_title_and_name_on_the_roster() {
     let host = TestHost::start();
-    let script = "printf '\\033]7501;state=working:app=claude-code:title=Rml4IGxvZ2lu\\033\\\\'; sleep 30";
+    let script = "printf '\\033]7501;state=working:app=claude-code:title=Rml4IGxvZ2lu\\033\\\\'; sleep 600";
     let (_c, id) = open(&host, vec!["/bin/sh", "-c", script]).await;
     let ctx = host.host().ctx();
     let end = Instant::now() + DEADLINE;

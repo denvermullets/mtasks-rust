@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::SinkExt;
 use iced::futures::channel::mpsc as iced_mpsc;
 use iced::futures::Stream;
 use jait_host::store::DataDir;
@@ -110,6 +110,7 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::StreamExt;
     use jait_host::testing::TestHost;
     use jait_proto::control::Call;
 

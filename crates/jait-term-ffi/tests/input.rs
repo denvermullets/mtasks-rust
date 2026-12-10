@@ -13,7 +13,7 @@ use jait_host::tailnet::{TailStatus, Tailscale, WhoIsError};
 use jait_host::testing::TestClient;
 use jait_proto::control::{Call, ClientKind, CreateResult, Event, Outcome, TabInfo, TailnetState};
 use jait_proto::hello::Hello;
-use jait_term_ffi::{KeyMods, TermKey, TermError, TerminalRef,
+use jait_term_ffi::{KeyMods, TermKey, TermError,
     GridHolderKind, TermGrid, PairListener, PairProgress, PairTarget, SecretStore, SecretStoreError, TermChange, TermCore, 
     TermListener,
 };
@@ -103,11 +103,8 @@ struct Rig {
     _turn: tokio::sync::MutexGuard<'static, ()>,
     host: Option<Host>,
     desktop: TestClient,
-    host_dir: PathBuf,
     port: u16,
     core: Arc<TermCore>,
-    secrets: Arc<MemorySecrets>,
-    changes: Arc<Changes>,
 }
 
 /// A Host and a phone already paired with it.
@@ -137,7 +134,7 @@ async fn rig(tag: &str) -> Rig {
     assert!(matches!(r.outcome, Outcome::Ok(_)));
     assert!(matches!(pair.await.unwrap().unwrap(), PairProgress::Paired { .. }));
     core.set_backoff_for_tests(Duration::from_millis(40), Duration::from_millis(160), 3);
-    Rig { _turn: turn, desktop, host: Some(host), host_dir, port, core, secrets, changes }
+    Rig { _turn: turn, desktop, host: Some(host), port, core }
 }
 
 impl Rig {
@@ -162,20 +159,6 @@ impl Rig {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         panic!("never saw {what}: {:?}", self.core.grid("mac-1".into(), id.into()).map(|g| (g.cols, g.rows.len())));
-    }
-
-    async fn until(&self, what: &str, f: impl Fn() -> bool) {
-        for _ in 0..500 {
-            if f() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        panic!("timed out: {what}");
-    }
-
-    fn target(id: &str) -> Option<TerminalRef> {
-        Some(TerminalRef { host_id: "mac-1".into(), terminal_id: id.into() })
     }
 }
 

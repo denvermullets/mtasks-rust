@@ -10,7 +10,7 @@ use jait_data::db::issue_edit as edit;
 use jait_data::db::queries;
 
 use crate::board::GroupIcon;
-use crate::{CoreError, EntityChange, EntityKind, JaitCore};
+use crate::{CoreError, JaitCore};
 
 /// What a board is grouped by: the grouping whose values a card can move between.
 /// Labels, Parent issue and "No grouping" are not move targets (ADR 0018).
@@ -150,7 +150,7 @@ impl JaitCore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ChangeListener;
+    use crate::{ChangeListener, EntityChange, EntityKind};
     use jait_data::fake_rails::{FakeRails, Reply};
     use serde_json::json;
     use std::sync::mpsc::{channel, Receiver};

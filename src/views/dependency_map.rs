@@ -461,7 +461,7 @@ fn list_card<'a>(
         .into()
 }
 
-pub use jait_core::hierarchy::{outline_rows, OutlineRow, COLLAPSE_DEPTH};
+pub use jait_core::hierarchy::{outline_rows, OutlineRow};
 
 /// Open blockers inside the tree, keyed by the blocked issue: `blocks` links
 /// whose both ends are tree nodes and whose blocker is not closed.
@@ -758,10 +758,6 @@ mod tests {
             ]),
             truncated: false,
         }
-    }
-
-    fn ids(rows: &[OutlineRow]) -> Vec<&str> {
-        rows.iter().map(|r| r.id.as_str()).collect()
     }
 
     #[test]

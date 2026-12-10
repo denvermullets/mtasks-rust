@@ -105,11 +105,7 @@ struct Rig {
     _turn: tokio::sync::MutexGuard<'static, ()>,
     host: Option<Host>,
     desktop: TestClient,
-    host_dir: PathBuf,
-    port: u16,
     core: Arc<TermCore>,
-    secrets: Arc<MemorySecrets>,
-    changes: Arc<Changes>,
 }
 
 /// A Host and a phone already paired with it.
@@ -139,7 +135,7 @@ async fn rig(tag: &str) -> Rig {
     assert!(matches!(r.outcome, Outcome::Ok(_)));
     assert!(matches!(pair.await.unwrap().unwrap(), PairProgress::Paired { .. }));
     core.set_backoff_for_tests(Duration::from_millis(40), Duration::from_millis(160), 3);
-    Rig { _turn: turn, desktop, host: Some(host), host_dir, port, core, secrets, changes }
+    Rig { _turn: turn, desktop, host: Some(host), core }
 }
 
 impl Rig {

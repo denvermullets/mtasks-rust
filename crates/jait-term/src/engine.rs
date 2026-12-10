@@ -529,9 +529,11 @@ fn reader(fd: OwnedFd, stop_r: OwnedFd, tx: Sender<Cmd>, inflight: Arc<AtomicU64
         ];
         let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
         if n < 0 {
-            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+            let e = std::io::Error::last_os_error();
+            if transient(&e) {
                 continue;
             }
+            eprintln!("jait-term: PTY poll failed, treating the shell as exited: {e}");
             let _ = tx.send(Cmd::Exited);
             return;
         }
@@ -542,9 +544,18 @@ fn reader(fd: OwnedFd, stop_r: OwnedFd, tx: Sender<Cmd>, inflight: Arc<AtomicU64
             continue;
         }
         match file.read(&mut buf) {
-            // A signal can interrupt the read; that is not the shell ending.
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Ok(0) | Err(_) => {
+            // A signal or a busy machine can interrupt the read; that is not the shell ending.
+            Err(e) if transient(&e) => continue,
+            Ok(0) => {
+                let _ = tx.send(Cmd::Exited);
+                return;
+            }
+            Err(e) => {
+                // EIO is how macOS reports the shell's side closing; anything
+                // else ending a Terminal is worth a line when it happens.
+                if e.raw_os_error() != Some(libc::EIO) {
+                    eprintln!("jait-term: PTY read failed, treating the shell as exited: {e}");
+                }
                 let _ = tx.send(Cmd::Exited);
                 return;
             }
@@ -555,6 +566,20 @@ fn reader(fd: OwnedFd, stop_r: OwnedFd, tx: Sender<Cmd>, inflight: Arc<AtomicU64
                 }
             }
         }
+    }
+}
+
+/// A `poll`/`read` failure that says nothing about the shell: a signal
+/// interrupted it (EINTR), or the kernel was briefly out of resources or the
+/// wake-up was spurious (EAGAIN). Retried after a breath, never an exit.
+fn transient(e: &std::io::Error) -> bool {
+    match e.kind() {
+        std::io::ErrorKind::Interrupted => true,
+        std::io::ErrorKind::WouldBlock => {
+            std::thread::sleep(Duration::from_millis(1));
+            true
+        }
+        _ => false,
     }
 }
 
