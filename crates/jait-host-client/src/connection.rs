@@ -52,11 +52,19 @@ pub enum Event {
 pub struct Handle {
     tx: mpsc::UnboundedSender<Request>,
     next_id: Arc<AtomicU64>,
+    /// The name the Host stores for this device, from its `hello` answer (K9).
+    device_name: Option<String>,
 }
 
 impl Handle {
     pub fn new(tx: mpsc::UnboundedSender<Request>) -> Handle {
-        Handle { tx, next_id: Arc::new(AtomicU64::new(1)) }
+        Handle { tx, next_id: Arc::new(AtomicU64::new(1)), device_name: None }
+    }
+
+    /// This device's own name as the Host stores it; `None` for the desktop or
+    /// a Host that does not say.
+    pub fn device_name(&self) -> Option<&str> {
+        self.device_name.as_deref()
     }
 
     /// Queue a call; its `Response` arrives as `Event::Response` with this id.
@@ -139,10 +147,10 @@ where
 {
     let hello = serde_json::to_string(hello).map_err(|e| e.to_string())?;
     ws.send(Ws::text(hello)).await.map_err(|e| format!("hello send failed: {e}"))?;
-    loop {
+    let device_name = loop {
         match ws.next().await {
             Some(Ok(Ws::Text(t))) => match serde_json::from_str::<HelloAnswer>(t.as_str()) {
-                Ok(HelloAnswer::Accepted { .. }) => break,
+                Ok(HelloAnswer::Accepted { device_name, .. }) => break device_name,
                 Ok(HelloAnswer::Refused { host_version, reason, code }) => {
                     return Ok(Served::Refused { host: host_version, reason, code });
                 }
@@ -152,11 +160,12 @@ where
             Some(Ok(_)) => {}
             Some(Err(e)) => return Err(format!("socket error before hello answer: {e}")),
         }
-    }
+    };
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Request>();
     // Held so `rx` stays open even if the app drops every Handle.
-    let handle = Handle::new(tx);
+    let mut handle = Handle::new(tx);
+    handle.device_name = device_name;
     if out.send(Event::Connected(handle.clone())).await.is_err() {
         return Ok(Served::Closed);
     }
@@ -275,6 +284,7 @@ mod tests {
             host_version: ProtocolVersion::CURRENT,
             snapshot_format: SnapshotFormat::VtReemit,
             host_id: None,
+            device_name: Some("Pixel".into()),
         }
     }
 
@@ -292,6 +302,7 @@ mod tests {
             Some(Event::Connected(h)) => h,
             other => panic!("expected Connected, got {other:?}"),
         };
+        assert_eq!(handle.device_name(), Some("Pixel"));
         match rx.next().await {
             Some(Event::Binary(b)) => assert_eq!(b, vec![vec![1u8, 2, 3]]),
             other => panic!("expected Binary, got {other:?}"),

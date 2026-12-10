@@ -19,6 +19,7 @@ use jait_term_ffi::{KeyMods, TermKey, TermError, TerminalRef,
 };
 
 const PHONE: &str = "100.64.0.7";
+const TABLET: &str = "100.64.0.8";
 const MAC: &str = "me@example.com";
 
 #[derive(Default)]
@@ -43,13 +44,14 @@ impl Tailscale for Fake {
         Some(TailStatus { address: "mac.tail1.ts.net".into(), login: Some(MAC.into()) })
     }
     fn whois(&self, ip: IpAddr) -> Result<WhoIs, WhoIsError> {
-        if ip == PHONE.parse::<IpAddr>().unwrap() {
+        let known = [(PHONE, "nPHONE", "Pixel"), (TABLET, "nTABLET", "Tablet")];
+        if let Some((_, stable_id, node_name)) = known.iter().find(|(a, _, _)| ip == a.parse::<IpAddr>().unwrap()) {
             Ok(WhoIs {
                 login: MAC.into(),
-                stable_id: "nPHONE".into(),
+                stable_id: (*stable_id).into(),
                 tagged: false,
                 shared_in: false,
-                node_name: "Pixel".into(),
+                node_name: (*node_name).into(),
             })
         } else {
             Err(WhoIsError::NotFound)
@@ -264,7 +266,6 @@ async fn paste_is_bracketed_only_when_the_program_asked() {
 #[tokio::test(flavor = "multi_thread")]
 async fn typing_makes_the_phone_the_holder_and_the_pty_takes_its_size() {
     let mut r = rig("holder").await;
-    r.core.set_device_name(Some("Pixel".into()));
     let id = r.cat("").await;
     let ctx = r.host.as_ref().unwrap().ctx();
     // The desktop holds input at 100x30 first.
@@ -324,7 +325,6 @@ async fn compose_send_is_one_paste_then_enter() {
 #[tokio::test(flavor = "multi_thread")]
 async fn compose_send_makes_the_phone_the_holder() {
     let mut r = rig("composeholder").await;
-    r.core.set_device_name(Some("Pixel".into()));
     let id = r.cat("").await;
     r.core.report_size("mac-1".into(), id.clone(), 40, 20, 8, 16).unwrap();
     r.compose(&id, "hi").await.unwrap();
@@ -336,4 +336,58 @@ async fn compose_send_makes_the_phone_the_holder() {
 async fn compose_send_errors_are_typed() {
     let r = rig("composeerr").await;
     assert!(matches!(r.compose("x", "hi").await, Err(TermError::NotConnected)));
+}
+
+/// K9: the Host tells the phone its own name on connect, so a phone that never
+/// called `set_device_name` still reads ThisPhone, and another device OtherDevice.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_phone_knows_its_own_name_from_the_host_and_another_device_reads_as_other() {
+    let mut r = rig("k9name").await;
+    let id = r.cat("").await;
+    r.core.report_size("mac-1".into(), id.clone(), 40, 20, 8, 16).unwrap();
+    r.paste(&id, "a").await.unwrap();
+    let g = r.grid_where(&id, "phone holds", |g| g.holder.kind == GridHolderKind::ThisPhone).await;
+    assert_eq!(g.holder.device_name.as_deref(), Some("Pixel"));
+    assert_eq!(g.holder.badge, None);
+
+    // A second paired device (the Host names it "Tablet") types: now it holds input.
+    let tablet = TermCore::new(dir("k9name-tablet").to_string_lossy().into(), Arc::new(MemorySecrets::default())).unwrap();
+    tablet.use_plain_endpoint_for_tests(r.port, TABLET);
+    let token = r.host.as_ref().unwrap().ctx().pairing.begin().token;
+    let target = PairTarget { address: "mac.tail1.ts.net".into(), host_id: Some("mac-1".into()), token, name: "Mac".into() };
+    let t = tablet.clone();
+    let pair = tokio::task::spawn_blocking(move || t.pair(target, Arc::new(Quiet)));
+    let pairing_id = loop {
+        if let Event::Pairing { pairing_id, .. } = r.desktop.next_event().await {
+            break pairing_id;
+        }
+    };
+    assert!(matches!(r.desktop.call(Call::ApprovePairing { pairing_id }).await.outcome, Outcome::Ok(_)));
+    assert!(matches!(pair.await.unwrap().unwrap(), PairProgress::Paired { .. }));
+    tablet.connect().unwrap();
+    let (t, tid) = (tablet.clone(), id.clone());
+    let sent = loop {
+        let (t, tid) = (t.clone(), tid.clone());
+        match tokio::task::spawn_blocking(move || t.paste("mac-1".into(), tid, "b".into())).await.unwrap() {
+            Err(TermError::NotConnected) => tokio::time::sleep(Duration::from_millis(20)).await,
+            other => break other,
+        }
+    };
+    sent.unwrap();
+    let g = r.grid_where(&id, "tablet holds", |g| g.holder.kind == GridHolderKind::OtherDevice).await;
+    assert_eq!(g.holder.device_name.as_deref(), Some("Tablet"));
+    assert_eq!(g.holder.badge.as_deref(), Some("On Tablet"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn set_device_name_still_overrides_the_name_the_host_gave() {
+    let mut r = rig("k9override").await;
+    let id = r.cat("").await;
+    r.paste(&id, "a").await.unwrap();
+    r.grid_where(&id, "phone holds", |g| g.holder.kind == GridHolderKind::ThisPhone).await;
+    r.core.set_device_name(Some("Elsewhere".into()));
+    let g = r.grid_where(&id, "override", |g| g.holder.kind == GridHolderKind::OtherDevice).await;
+    assert_eq!(g.holder.badge.as_deref(), Some("On Pixel"));
+    r.core.set_device_name(None);
+    r.grid_where(&id, "host name again", |g| g.holder.kind == GridHolderKind::ThisPhone).await;
 }

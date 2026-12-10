@@ -200,7 +200,7 @@ impl TermCore {
     /// not re-arm `TermChange::Screen`.
     pub fn grid_scrolled(&self, host_id: String, terminal_id: String, scroll_offset: u32) -> Option<ScrolledGrid> {
         let a = self.screen.actor(&host_id, &terminal_id)?;
-        let own = self.screen.device_name.lock().unwrap().clone();
+        let own = self.screen.own_name(&host_id);
         let holder = holder_of(self.roster.input_holder(&host_id, &terminal_id), own.as_deref());
         a.owner.with(move |m| m.scrolled(holder, scroll_offset as usize)).flatten()
     }

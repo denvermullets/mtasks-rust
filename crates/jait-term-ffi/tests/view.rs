@@ -216,7 +216,8 @@ async fn with_nobody_holding_input_focus_and_a_size_resize_the_pty_to_the_phone(
     r.core.connect().unwrap();
     r.core.attach("mac-1".into(), id.clone()).unwrap();
     let g = r.grid_where(&id, "40x20", |g| g.cols == 40 && g.rows.len() == 20).await;
-    assert_eq!(g.holder.kind, GridHolderKind::OtherDevice);
+    // K9: the Host names this phone on connect, so it reads ThisPhone without set_device_name.
+    assert_eq!(g.holder.kind, GridHolderKind::ThisPhone);
     let ctx = r.host.as_ref().unwrap().ctx();
     assert_eq!(ctx.roster.get(&id).unwrap().input_holder.unwrap().kind, ClientKind::Device);
 

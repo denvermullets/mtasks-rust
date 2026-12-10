@@ -97,6 +97,10 @@ pub enum HelloAnswer {
         /// The Host's Rails `host_id`, when it has registered with Rails (minor 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host_id: Option<String>,
+        /// This device's own display name as the Host stores it (K9). Sent only to a
+        /// Paired device; older Hosts omit it and older clients ignore it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_name: Option<String>,
     },
     Refused {
         host_version: ProtocolVersion,
@@ -124,6 +128,10 @@ pub enum HelloAnswer {
         /// The Host's Rails `host_id`, when it has registered with Rails (minor 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host_id: Option<String>,
+        /// This device's own display name as the Host stores it (K9). Sent only to a
+        /// Paired device; older Hosts omit it and older clients ignore it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_name: Option<String>,
     },
     #[serde(other)]
     Unknown,
@@ -209,7 +217,7 @@ pub fn answer(hello: &Hello) -> HelloAnswer {
     let host_version = ProtocolVersion::CURRENT;
     match negotiate(host_version, SNAPSHOT_FORMATS, hello.version, &hello.snapshot_formats) {
         Negotiated::Serve { snapshot_format } => {
-            HelloAnswer::Accepted { host_version, snapshot_format, host_id: None }
+            HelloAnswer::Accepted { host_version, snapshot_format, host_id: None, device_name: None }
         }
         Negotiated::Refuse { reason } => {
             HelloAnswer::Refused { host_version, reason, code: RefuseCode::UnsupportedVersion }
@@ -252,11 +260,13 @@ mod tests {
                 host_version: v(2, 1),
                 snapshot_format: SnapshotFormat::Versioned(3),
                 host_id: Some("h-1".into()),
+                device_name: Some("Pixel".into()),
             },
             HelloAnswer::Accepted {
                 host_version: v(2, 1),
                 snapshot_format: SnapshotFormat::VtReemit,
                 host_id: None,
+                device_name: None,
             },
             HelloAnswer::Refused {
                 host_version: v(2, 1),
@@ -269,6 +279,7 @@ mod tests {
                 snapshot_format: SnapshotFormat::VtReemit,
                 device_secret: "sec".into(),
                 host_id: Some("h-1".into()),
+                device_name: Some("Pixel".into()),
             },
         ] {
             let text = serde_json::to_string(&a).unwrap();
@@ -289,8 +300,15 @@ mod tests {
             host_version: v(1, 1),
             snapshot_format: SnapshotFormat::VtReemit,
             host_id: None,
+            device_name: None,
         };
         assert!(!serde_json::to_string(&a).unwrap().contains("host_id"));
+        assert!(!serde_json::to_string(&a).unwrap().contains("device_name"));
+        // K9: an older Host's answer has no device_name.
+        assert!(matches!(
+            serde_json::from_str::<HelloAnswer>(old).unwrap(),
+            HelloAnswer::Accepted { device_name: None, .. }
+        ));
     }
 
     #[test]
