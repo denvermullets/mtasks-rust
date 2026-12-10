@@ -21,6 +21,7 @@ mod roster;
 mod screen;
 mod secrets;
 mod unpair;
+mod version;
 pub mod terminal_thread;
 
 pub use close::CloseOutcome;
@@ -29,6 +30,7 @@ pub use error::TermError;
 pub use hosts::PairedHost;
 pub use live::{ConnectionState, HostConnection};
 pub use roster::{HolderKind, HostRosterView, TabGroup, TermHolder, TermNeed, TermState, TerminalRow};
+pub use version::UpdateSide;
 pub use screen::{
     AttachStatus, GridCell, GridCursor, GridCursorShape, GridHolder, GridHolderKind, GridRow, TermGrid, ATTR_BOLD,
     ATTR_FAINT, ATTR_ITALIC, ATTR_STRIKE, ATTR_UNDERLINE,
@@ -147,7 +149,8 @@ impl TermCore {
                 } else {
                     self.live.get().and_then(|l| l.state_of(&h.host_id)).unwrap_or((ConnectionState::Idle, None))
                 };
-                HostConnection { host_id: h.host_id, state, last_connected: h.last_connected, detail }
+                let update_jait = self.screen.notices.update_jait(&h.host_id);
+                HostConnection { host_id: h.host_id, state, last_connected: h.last_connected, detail, update_jait }
             })
             .collect()
     }
