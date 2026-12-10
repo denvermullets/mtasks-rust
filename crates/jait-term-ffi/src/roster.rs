@@ -15,7 +15,7 @@ use jait_host_client::connection::{Event, Handle};
 use jait_host_client::holder;
 use jait_host_client::roster::{Applied, HostRoster};
 use jait_proto::control::{
-    Call, ClientKind, Event as HostEvent, NeedKind, Outcome, RequestId, RosterEntry, RosterResult, TabInfo,
+    Call, ClientKind, EndedReason, Event as HostEvent, NeedKind, Outcome, RequestId, RosterEntry, RosterResult, TabInfo,
     TabsResult, TerminalState,
 };
 
@@ -29,6 +29,18 @@ pub enum TermState {
     Working,
     Idle,
     Stopped,
+}
+
+/// Why a Stopped Terminal is stopped (C14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum StoppedHow {
+    /// Its program ended by itself; the last screen is kept until it is started again.
+    Exited,
+    /// The Host crashed while it was Open.
+    HostCrashed,
+    /// Restored as Stopped (never started since the Host started, or stopped by the person):
+    /// attaching starts it.
+    Restored,
 }
 
 /// What a Terminal waits on the person for.
@@ -77,6 +89,8 @@ pub struct TerminalRow {
     pub branch: Option<String>,
     pub input_holder: Option<TermHolder>,
     pub need: Option<TermNeed>,
+    /// Set only while `state` is Stopped.
+    pub stopped: Option<StoppedHow>,
     /// 0-based place among its Tab's Terminals (rows arrive sorted by it).
     pub position: u32,
 }
@@ -135,6 +149,11 @@ fn row(e: &RosterEntry) -> TerminalRow {
             NeedKind::Notified => TermNeed::Notified,
             NeedKind::Bell => TermNeed::Bell,
             NeedKind::Unknown => TermNeed::Other,
+        }),
+        stopped: (e.state == TerminalState::Stopped).then(|| match e.ended {
+            Some(EndedReason::Exited) => StoppedHow::Exited,
+            Some(EndedReason::HostCrashed) => StoppedHow::HostCrashed,
+            _ => StoppedHow::Restored,
         }),
         position: e.position,
     }
