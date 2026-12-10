@@ -1177,7 +1177,7 @@ fn git_bar<'a>(slot: usize, g: GitBarView) -> Element<'a, Message> {
     let anchor = button(counts)
         .padding([1, 6])
         .on_press_maybe(
-            (!s.is_clean() && g.files.is_some()).then_some(Message::Terminal(TerminalMessage::ToggleGitFiles(slot))),
+            (!s.is_clean()).then_some(Message::Terminal(TerminalMessage::ToggleGitFiles(slot))),
         )
         .style(icon_button_style(open));
     let files = g.files.as_deref().filter(|_| open && !s.is_clean()).map(git_files);

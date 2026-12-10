@@ -226,6 +226,9 @@ pub enum TerminalMessage {
     ToggleGitFiles(usize),
     /// A click outside the open file list.
     CloseGitFiles,
+    /// The file list behind slot `slot`'s git bar, read by this app from the
+    /// bar's work tree `root` (the Host sends counts only, JRST-832).
+    GitFilesRead { slot: usize, root: String, files: Option<Arc<super::git::GitStatus>> },
     /// The git bar's issue chip: the app opens issue `number` of the team.
     OpenIssueRef { team_id: String, number: i32 },
     /// The git bar's team chip: the app takes the active Tab to this team's board.
@@ -400,6 +403,8 @@ pub struct TerminalState {
     actions_menu: bool,
     /// The slot whose git bar has its file list open.
     git_files: Option<usize>,
+    /// The file list last read for the open git bar: (slot, work tree root, files).
+    git_list: Option<(usize, String, Arc<super::git::GitStatus>)>,
     /// What the Terminals section remembers per Terminal between rebuilds
     /// (time in bucket, Working linger). Memory only, never synced.
     list_state: crate::terminal_list::TerminalListState,
@@ -473,6 +478,7 @@ impl TerminalState {
             move_menu: false,
             actions_menu: false,
             git_files: None,
+            git_list: None,
             list_state: Default::default(),
             list: Default::default(),
             claude_focus: HashMap::new(),
@@ -1112,7 +1118,20 @@ impl TerminalState {
             }
             TerminalMessage::Copied(_) => {}
             TerminalMessage::ToggleGitFiles(slot) => {
-                self.git_files = if self.git_files == Some(slot) { None } else { Some(slot) };
+                if self.git_files == Some(slot) {
+                    self.git_files = None;
+                } else {
+                    // Open now (a list read earlier shows at once) and read
+                    // it fresh: git runs off the UI thread, on click only.
+                    self.git_files = Some(slot);
+                    return self.read_git_files(slot);
+                }
+            }
+            TerminalMessage::GitFilesRead { slot, root, files } => {
+                let current = self.host_bar(slot).is_some_and(|b| b.root == root);
+                if self.git_files == Some(slot) && current {
+                    self.git_list = files.map(|f| (slot, root, f));
+                }
             }
             TerminalMessage::CloseGitFiles => self.git_files = None,
             // The app opens the issue before handing the message here.
@@ -2331,10 +2350,31 @@ impl TerminalState {
         panel::grid_for(w, (h - bar).max(0.0), cell.0, cell.1)
     }
 
-    /// What the bar under this slot draws, and the file list behind its counts
-    /// (the Host sends counts only, JRST-832: no file list).
+    /// What the bar under this slot draws, and the file list behind its counts.
+    /// The Host sends counts only (JRST-832); the list is read here, on the same
+    /// Mac, when the counts are clicked (`read_git_files`).
     fn git_summary(&self, slot: usize) -> (Option<terminal_panel::GitSummary>, Option<Arc<super::git::GitStatus>>) {
-        (self.host_bar(slot).map(|bar| terminal_panel::GitSummary::from_host(bar)), None)
+        let bar = self.host_bar(slot);
+        let files = self
+            .git_list
+            .as_ref()
+            .filter(|(s, root, _)| *s == slot && bar.is_some_and(|b| &b.root == root))
+            .map(|(_, _, f)| f.clone());
+        (bar.map(|bar| terminal_panel::GitSummary::from_host(bar)), files)
+    }
+
+    /// Read the file list of slot `slot`'s work tree in the background.
+    fn read_git_files(&self, slot: usize) -> Task<Message> {
+        let Some(root) = self.host_bar(slot).map(|b| b.root.clone()) else {
+            return Task::none();
+        };
+        let dir = std::path::PathBuf::from(&root);
+        Task::perform(
+            async move { tokio::task::spawn_blocking(move || super::git::read(&dir)).await.ok().flatten() },
+            move |files| {
+                Message::Terminal(TerminalMessage::GitFilesRead { slot, root: root.clone(), files: files.map(Arc::new) })
+            },
+        )
     }
 
     /// The Host's git bar for the Terminal in this slot, when it is a Host Terminal.
@@ -2344,8 +2384,14 @@ impl TerminalState {
     }
 
     /// JRST-832: the Host's git bars changed (an event, or the link dropped).
-    pub fn set_host_bars(&mut self, bars: HashMap<String, Arc<jait_proto::control::GitBar>>) {
+    /// An open file list whose bar changed is read again.
+    pub fn set_host_bars(&mut self, bars: HashMap<String, Arc<jait_proto::control::GitBar>>) -> Task<Message> {
+        let before = self.git_files.and_then(|slot| self.host_bar(slot).cloned());
         self.host_git = bars;
+        match self.git_files {
+            Some(slot) if self.host_bar(slot).map(|b| &**b) != before.as_deref() => self.read_git_files(slot),
+            _ => Task::none(),
+        }
     }
 
     /// The folder the bar under this slot's Terminal names: the work tree

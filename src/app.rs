@@ -9322,6 +9322,7 @@ impl App {
                     self.host_devices.link_lost();
                 }
                 let was_up = self.host.is_up();
+                let mut git_refresh = Task::none();
                 let mut changed = self.host.on_event(event);
                 // A connection that dropped after being up is a crash (JRST-846):
                 // reconnect once, unless it was the third in five minutes. Not
@@ -9338,7 +9339,7 @@ impl App {
                         .then(|| crate::terminal_list::host_facts(self.host.roster().entries()));
                     self.terminals.set_host_facts(facts);
                     // The Host's git bars come with the same events (JRST-832).
-                    self.terminals.set_host_bars(self.host.git().all().clone());
+                    git_refresh = self.terminals.set_host_bars(self.host.git().all().clone());
                     let held = if self.host.is_up() {
                         crate::host_client::holder::badges(self.host.roster().entries())
                     } else {
@@ -9390,9 +9391,9 @@ impl App {
                     None => Task::none(),
                 };
                 if changed || reconnect || pids_changed {
-                    return Task::batch([replay, self.claude_sync()]);
+                    return Task::batch([replay, git_refresh, self.claude_sync()]);
                 }
-                return replay;
+                return Task::batch([replay, git_refresh]);
             }
             Message::HostRestartToUpdate => self.host_restart_to_update(false),
             Message::HostRestartToUpdateConfirmed => self.host_restart_to_update(true),
