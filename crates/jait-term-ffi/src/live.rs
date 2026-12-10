@@ -422,6 +422,7 @@ async fn attempt(
                         shared.handles.lock().unwrap().insert(host_id.clone(), handle.clone());
                         if let Some(core) = core.upgrade() {
                             let _ = core.hosts.lock().unwrap().touch_connected(&host_id, now_secs());
+                            core.screen.set_host_name(&host_id, handle.device_name().map(str::to_string));
                         }
                         shared.set_state(&host_id, ConnectionState::Connected, None);
                         shared.emitter.emit(vec![TermChange::Hosts]);

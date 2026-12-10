@@ -17,6 +17,7 @@ async fn hello_is_accepted() {
             host_version: ProtocolVersion::CURRENT,
             snapshot_format: SnapshotFormat::Versioned(1),
             host_id: None,
+            device_name: None,
         }
     );
     host.shutdown().await;

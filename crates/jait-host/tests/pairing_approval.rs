@@ -110,7 +110,8 @@ async fn approve_issues_the_secret_once_and_the_device_can_reconnect() {
 
     let r = desktop.call(Call::ApprovePairing { pairing_id: pairing_id.clone() }).await;
     assert!(matches!(r.outcome, Outcome::Ok(_)), "{r:?}");
-    let HelloAnswer::Paired { device_secret, .. } = answer(&mut ws).await else { panic!("paired") };
+    let HelloAnswer::Paired { device_secret, device_name, .. } = answer(&mut ws).await else { panic!("paired") };
+    assert_eq!(device_name.as_deref(), Some("Denver's iPhone"));
     assert_eq!(device_secret.len(), 64);
 
     // Only the hash is stored, under the node's StableID, with its name.

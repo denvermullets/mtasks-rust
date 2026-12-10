@@ -550,15 +550,17 @@ struct Inner {
 pub(crate) struct ScreenStore {
     inner: Mutex<Inner>,
     emitter: Emitter,
-    /// How the Host names this phone in the Input holder (see `set_device_name`).
+    /// An override for how the Host names this phone in the Input holder (see `set_device_name`).
     pub(crate) device_name: Mutex<Option<String>>,
+    /// What each Host says it calls this phone (its `hello` answer, K9), by Host id.
+    host_names: Mutex<HashMap<String, String>>,
     /// C13: which Hosts sent a VT re-emit (the "update JAIT" flag).
     pub(crate) notices: Arc<crate::version::Notices>,
 }
 
 impl ScreenStore {
     pub(crate) fn new(emitter: Emitter) -> Self {
-        Self { inner: Default::default(), notices: Arc::new(crate::version::Notices::new(emitter.clone())), emitter, device_name: Default::default() }
+        Self { inner: Default::default(), notices: Arc::new(crate::version::Notices::new(emitter.clone())), emitter, device_name: Default::default(), host_names: Default::default() }
     }
 
     fn attach(&self, host_id: &str, terminal_id: &str) -> Result<(), TermError> {
@@ -720,6 +722,21 @@ impl ScreenStore {
         }
     }
 
+    /// Remember the name `host_id` gave this phone on its latest connection.
+    pub(crate) fn set_host_name(&self, host_id: &str, name: Option<String>) {
+        let mut m = self.host_names.lock().unwrap();
+        match name {
+            Some(n) => m.insert(host_id.to_string(), n),
+            None => m.remove(host_id),
+        };
+    }
+
+    /// The name that marks this phone in `host_id`'s Input holder: the
+    /// `set_device_name` override, else what that Host called it.
+    pub(crate) fn own_name(&self, host_id: &str) -> Option<String> {
+        self.device_name.lock().unwrap().clone().or_else(|| self.host_names.lock().unwrap().get(host_id).cloned())
+    }
+
     pub(crate) fn actor(&self, host_id: &str, terminal_id: &str) -> Option<Arc<Actor>> {
         self.inner.lock().unwrap().actors.get(&(host_id.to_string(), terminal_id.to_string())).cloned()
     }
@@ -778,14 +795,15 @@ impl TermCore {
     /// `TermChange::Screen`.
     pub fn grid(&self, host_id: String, terminal_id: String) -> Option<TermGrid> {
         let a = self.screen.actor(&host_id, &terminal_id)?;
-        let own = self.screen.device_name.lock().unwrap().clone();
+        let own = self.screen.own_name(&host_id);
         let holder = holder_of(self.roster.input_holder(&host_id, &terminal_id), own.as_deref());
         a.owner.with(move |m| m.grid(holder)).flatten()
     }
 
-    /// The name the Host shows for this phone (its tailnet node name, as in
-    /// "On Pixel" on the desktop). With it, a grid whose holder is this phone
-    /// says `ThisPhone` instead of `OtherDevice`.
+    /// Override the name that marks this phone in a Terminal's Input holder.
+    /// Not needed: each Host tells the phone its own name on connect (K9), and
+    /// a grid whose holder is this phone says `ThisPhone`. `None` goes back to
+    /// the Host's name.
     pub fn set_device_name(&self, name: Option<String>) {
         *self.screen.device_name.lock().unwrap() = name;
     }

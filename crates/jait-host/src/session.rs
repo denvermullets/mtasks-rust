@@ -182,6 +182,7 @@ pub async fn serve<S>(
             snapshot_format: *snapshot_format,
             device_secret,
             host_id: None,
+            device_name: None,
         };
     }
     // Tell the client which Rails Host this is, when it has registered (ADR 0022).
@@ -189,6 +190,15 @@ pub async fn serve<S>(
         &mut answer
     {
         *id = crate::store::rails::get(&crate::locked(&ctx.db)).ok().flatten().map(|r| r.host_id);
+    }
+    // A Paired device is told the name the Host stores for it (K9), read fresh
+    // from its record on every connection so a rename shows on reconnect.
+    if let Some(device_id) = admitted.as_ref().and_then(|a| a.device_id.as_deref()) {
+        if let HelloAnswer::Accepted { device_name: n, .. } | HelloAnswer::Paired { device_name: n, .. } =
+            &mut answer
+        {
+            *n = crate::store::devices::get(&crate::locked(&ctx.db), device_id).ok().flatten().map(|d| d.name);
+        }
     }
     let text = serde_json::to_string(&answer).expect("hello answer serialises");
     if ws.send(Message::text(text)).await.is_err() {
