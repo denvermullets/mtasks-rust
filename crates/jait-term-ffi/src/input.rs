@@ -106,6 +106,18 @@ impl TermCore {
 
 #[uniffi::export]
 impl TermCore {
+    /// Send a line typed in the Compose line: `text` as one paste (bracketed
+    /// when the program asked, multi-line stays one paste), then one Enter.
+    /// Empty text sends just Enter. If the paste fails, Enter is not sent.
+    /// Same holder, blocking and error rules as `sendKey`.
+    pub fn compose_send(&self, host_id: String, terminal_id: String, text: String) -> Result<(), TermError> {
+        if !text.is_empty() {
+            self.paste_text(&host_id, &terminal_id, &text)?;
+        }
+        let enter = key_event(TermKey::Enter, KeyMods::default(), None)?;
+        self.ask_done(&host_id, Call::Key { terminal_id, key: enter })
+    }
+
     /// Press a key in a Terminal. `text` is what the key typed, already shifted
     /// (for printable keys; null for named keys). The Host encodes it with the
     /// Terminal's current modes (application cursor and so on). Makes this

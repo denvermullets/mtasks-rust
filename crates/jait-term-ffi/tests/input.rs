@@ -209,6 +209,13 @@ impl Rig {
     }
 }
 
+impl Rig {
+    async fn compose(&self, id: &str, text: &str) -> Result<(), TermError> {
+        let (c, id, text) = (self.core.clone(), id.to_string(), text.to_string());
+        tokio::task::spawn_blocking(move || c.compose_send("mac-1".into(), id, text)).await.unwrap()
+    }
+}
+
 fn ch(c: &str) -> TermKey {
     TermKey::Char { ch: c.into() }
 }
@@ -289,4 +296,44 @@ async fn errors_are_typed() {
     let id = r.cat("").await;
     assert!(matches!(r.key(&id, TermKey::F { n: 13 }, NONE, None).await, Err(TermError::InvalidKey)));
     assert!(matches!(r.paste("nope", "hi").await, Err(TermError::HostRefused(_))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn compose_send_is_one_paste_then_enter() {
+    let mut r = rig("compose").await;
+    // Plain program: the text, then ^M, no bracket markers.
+    let plain = r.cat("").await;
+    r.compose(&plain, "ls -la").await.unwrap();
+    r.screen_has(&plain, "ls -la^M").await;
+    assert!(!r.core.screen_text("mac-1".into(), plain.clone()).contains("^[[200~"));
+    // Empty text is just Enter.
+    r.compose(&plain, "").await.unwrap();
+    r.screen_has(&plain, "ls -la^M^M").await;
+    r.core.detach("mac-1".into(), plain);
+
+    // Bracketed paste on: multi-line text is one bracketed paste, then one Enter after it.
+    let id = r.cat("printf '\\033[?2004h';").await;
+    r.compose(&id, "one\ntwo").await.unwrap();
+    r.screen_has(&id, "^[[200~one").await;
+    r.screen_has(&id, "two^[[201~^M").await;
+    let text = r.core.screen_text("mac-1".into(), id.clone());
+    assert_eq!(text.matches("^[[200~").count(), 1, "{text:?}");
+    assert_eq!(text.matches("^M").count(), 1, "{text:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn compose_send_makes_the_phone_the_holder() {
+    let mut r = rig("composeholder").await;
+    r.core.set_device_name(Some("Pixel".into()));
+    let id = r.cat("").await;
+    r.core.report_size("mac-1".into(), id.clone(), 40, 20, 8, 16).unwrap();
+    r.compose(&id, "hi").await.unwrap();
+    let g = r.grid_where(&id, "40x20", |g| g.cols == 40 && g.rows.len() == 20).await;
+    assert_eq!(g.holder.kind, GridHolderKind::ThisPhone);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn compose_send_errors_are_typed() {
+    let r = rig("composeerr").await;
+    assert!(matches!(r.compose("x", "hi").await, Err(TermError::NotConnected)));
 }
