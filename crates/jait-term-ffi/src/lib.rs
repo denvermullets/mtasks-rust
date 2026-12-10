@@ -21,6 +21,7 @@ mod roster;
 mod screen;
 mod secrets;
 mod unpair;
+mod view;
 pub mod terminal_thread;
 
 pub use close::CloseOutcome;
@@ -34,6 +35,7 @@ pub use screen::{
     ATTR_FAINT, ATTR_ITALIC, ATTR_STRIKE, ATTR_UNDERLINE,
 };
 pub use pairing::{parse_pair_code, PairListener, PairProgress, PairTarget, RefuseKind};
+pub use view::TerminalRef;
 pub use unpair::{HostCheck, UnpairAllReport};
 pub use secrets::{SecretStore, SecretStoreError};
 
@@ -60,6 +62,7 @@ pub struct TermCore {
     closer: Arc<close::Waiters>,
     creates: Arc<create::Creates>,
     screen: Arc<screen::ScreenStore>,
+    view: Arc<view::ViewStore>,
     me: std::sync::Weak<TermCore>,
 }
 
@@ -82,6 +85,7 @@ impl TermCore {
             roster: Arc::new(roster::RosterStore::new(emitter.clone())),
             screen: Arc::new(screen::ScreenStore::new(emitter.clone())),
             emitter,
+            view: Default::default(),
             closer: Default::default(),
             creates: Default::default(),
             hosts: Mutex::new(book),
@@ -199,8 +203,10 @@ impl TermCore {
         l.add_consumer(Arc::new(move |host_id, ev| creates.on_live(host_id, ev)));
         let screen = self.screen.clone();
         l.add_consumer(Arc::new(move |host_id, ev| screen.on_live(host_id, ev)));
+        let view = self.view.clone();
+        l.add_consumer(Arc::new(move |host_id, ev| view.on_live(host_id, ev)));
         let store = self.roster.clone();
-        // C8 adds the per-Terminal seqs here.
+        // C12 adds the per-Terminal seqs here.
         l.set_resume_provider(Arc::new(move |host_id| (Default::default(), store.revision(host_id))));
         Ok(self.live.get_or_init(|| l))
     }
@@ -221,6 +227,7 @@ impl TermCore {
         }
         self.roster.forget(host_id);
         self.screen.forget(host_id);
+        self.view.forget(host_id);
     }
 
     /// The data dir this core was opened at.
