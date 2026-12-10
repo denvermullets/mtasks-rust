@@ -138,7 +138,7 @@ The Mac whose Terminals run on it. Once the user allows it, its Terminals keep r
 _Avoid_: Server (that's the JAIT Rails app), daemon, machine
 
 **Paired device**:
-A device, such as a phone, that the Host's owner approved to reach that Host's Terminals directly. It stays paired until it is removed on the Mac or unpaired on the device itself; pairing it again replaces the old pairing. The desktop app on the same Mac is never a Paired device: it doesn't need to pair.
+A device, such as a phone, that the Host's owner approved to reach that Host's Terminals directly. It stays paired until it is removed on the Mac, it unpairs or signs out of the server, or the Mac changes Tailscale account; pairing it again replaces the old pairing. The desktop app on the same Mac is never a Paired device: it doesn't need to pair.
 _Avoid_: Client (that includes the desktop app), linked device, trusted device
 
 **Pairing**:
