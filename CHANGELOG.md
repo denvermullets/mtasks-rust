@@ -1,5 +1,11 @@
-<!-- last-sha: 71d032abed72455e6a337f8b32b35cbee5beb1dc -->
+<!-- last-sha: 1fc5f66a080247c3ff04f3de13ab0c29db546d93 -->
 # What's new
+
+## 0.25.0 · 2026-12-10
+- **Terminals keep running after you quit.** Terminals now run in a small background helper rather than inside the app, so quitting JAIT, or the app crashing, no longer ends them. Reopen JAIT and they're where you left them, scrollback included. The first time, JAIT asks whether to keep Terminals running in the background and adds a helper under System Settings → Login Items. Choose Not now and Terminals run only while the app is open. You can change this, or Stop all Terminals, in Settings at any time. While any Terminal is running, your Mac won't go to sleep on its own.
+- **Stopping, crashes and updates handled.** With background running off, quitting asks before stopping a busy Terminal. Closing a tab stops its Terminals. A Terminal whose shell exits stays in place, marked as exited, until you Restart it. If the helper crashes, the Terminals it ended say so and offer Restart, and JAIT stops reconnecting after repeated crashes. After an update, Restart Terminals to update moves your Terminals onto the new version whenever you're ready.
+- **Pair a phone with your Mac.** Settings → Pair a phone shows a QR code that links a phone to this Mac over Tailscale so it can see and type into your Terminals. Each new phone waits until you Approve it, and you can remove one from the Paired devices list at any time. Signing in to Tailscale with a different account unpairs every phone. While a phone is typing into a Terminal, the Mac shows an On device badge and fits the screen to the phone's size until you type again. Sign in a phone shows a separate QR code that signs a phone in to your JAIT account.
+- **Tidier confirm dialogs.** Confirm and delete dialogs no longer stretch across wide windows.
 
 ## 0.24.0 · 2026-12-06
 - **A Claude panel beside your terminals.** Each tab can open a full-height Claude panel to the right of its terminals that shows a Claude Code session as it runs: each turn and its steps, with Subagents you can drill into and back out of. By default it follows whichever terminal you're focused on, including after `/clear` or `--resume`; click its chip to pin it to one session instead, which stays put even after that session ends. Open it with Cmd+Shift+L, its button on the terminal panel, View → Claude Panel or Cmd+K (which also lists live sessions to pin). Drag its left edge to resize it, and the tab remembers whether it's open and how wide.
