@@ -531,6 +531,24 @@ impl App {
         self.open_singleton_tab(TabKey::Shortcuts, View::Shortcuts)
     }
 
+    /// Focus the Inbox Tab, opening one if none is, leaving the Tab you were
+    /// on where it was (JRST-880). An Inbox Tab sitting on an issue opened
+    /// from it goes back to the list. With no Tabs yet, the Inbox shows in
+    /// place.
+    pub(super) fn open_inbox_tab(&mut self) -> Task<Message> {
+        let task = self.open_singleton_tab(TabKey::Inbox, View::Inbox);
+        if self.view != View::Inbox {
+            self.commit_issue_detail();
+            self.commit_project_detail();
+            self.detail_from_my_issues = false;
+            self.detail_from_inbox = false;
+            self.detail_from_dashboard = None;
+            self.issue_detail = None;
+            self.switch_view(View::Inbox);
+        }
+        task
+    }
+
     fn open_singleton_tab(&mut self, key: TabKey, view: View) -> Task<Message> {
         self.ensure_tab_set();
         let Some(set) = self.tab_set.as_mut() else {

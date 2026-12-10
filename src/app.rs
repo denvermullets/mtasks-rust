@@ -6922,6 +6922,8 @@ impl App {
                 self.focused_issue = 0;
             }
 
+            Message::NavigateToView(View::Inbox) => return self.open_inbox_tab(),
+
             Message::NavigateToView(view) => {
                 // A team page asked for from a cross-team page goes to a team:
                 // the Tab follows (ADR 0004), it doesn't leave for another.
