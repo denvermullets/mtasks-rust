@@ -83,6 +83,28 @@
   section.owners h3 { margin: 0 0 6px; font-size: 14px; }
   section.owners ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 13px; }
   section.owners li { margin: 3px 0; }
+  section.deep { max-width: 1180px; margin: 0 auto; padding: 0 24px 40px; }
+  section.deep > h2 { font-size: 20px; margin: 8px 0 4px; letter-spacing: -0.01em; }
+  section.deep > p.lead { margin: 0 0 16px; color: var(--muted); max-width: 820px; }
+  .deep-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 960px) { .deep-grid { grid-template-columns: 1fr; } }
+  .deep-grid .card, .deep .wide { padding: 16px 18px; border-left: 3px solid var(--c, var(--border)); }
+  .deep .wide { margin-top: 14px; }
+  .deep h3 { margin: 0 0 4px; font-size: 15px; }
+  .deep h3 + p.what { margin: 0 0 10px; color: var(--muted); font-size: 13px; }
+  .deep ul { margin: 0; padding-left: 18px; font-size: 13.5px; color: #c3c8d4; }
+  .deep li { margin: 4px 0; }
+  .deep li b { color: var(--text); font-weight: 600; }
+  .deep table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .deep th { text-align: left; color: var(--muted); font-weight: 600; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  .deep td { padding: 7px 8px; border-bottom: 1px solid #222736; vertical-align: top; color: #c3c8d4; }
+  .deep tr:last-child td { border-bottom: none; }
+  .deep td:first-child { white-space: nowrap; color: var(--text); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--c); margin-right: 6px; vertical-align: 1px; }
+  ol.choices { margin: 0; padding-left: 20px; font-size: 13.5px; color: #c3c8d4; columns: 2; column-gap: 28px; }
+  @media (max-width: 960px) { ol.choices { columns: 1; } }
+  ol.choices li { margin: 0 0 10px; break-inside: avoid; }
+  ol.choices li b { color: var(--text); display: block; font-weight: 600; }
   footer { max-width: 1180px; margin: 0 auto; padding: 0 24px 40px; color: #6b7489; font-size: 12.5px; }
   code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--panel2); padding: 1px 5px; border-radius: 5px; }
 </style>
@@ -90,7 +112,7 @@
 <body>
 <header>
   <h1>How JAIT's pieces talk to each other</h1>
-  <p>The desktop app, its terminal Host, the Android companion and the JAIT Rails server. Pick a flow to watch the messages move. Tracker data goes through Rails. Terminal traffic stays between your own devices and never reaches the server.</p>
+  <p>The desktop app, its terminal Host, the Android companion and the JAIT Rails server. Pick a flow to watch the messages move. Tracker data goes through Rails. Terminal traffic stays between your own devices and never reaches the server. Below the diagram, <a href="#deep" style="color:var(--text)">Under the hood</a> covers how each piece works.</p>
 </header>
 
 <main>
@@ -192,8 +214,138 @@
   </div>
 </section>
 
+<section class="deep" id="deep">
+  <h2>Under the hood</h2>
+  <p class="lead">There are two separate systems here. The <b>tracker</b> is offline-first data that syncs with Rails. The <b>Terminal</b> side is a small local server on your Mac, the Host, that every screen attaches to. They meet only in the desktop app, and through a label the Host stores without reading it.</p>
+
+  <div class="deep-grid">
+    <div class="card" style="--c:var(--host)">
+      <h3>The Host is a local server</h3>
+      <p class="what">The bridge between your shells and every screen that shows them.</p>
+      <ul>
+        <li><b>One process owns everything about a Terminal except how it's drawn:</b> the PTY, an emulator, the Terminal records (name, Tab, folder, order), every Terminal state, key encoding, the decision to notify, git bar data and the Paired devices list. The desktop window and the phone are both clients.</li>
+        <li><b>It ships inside JAIT.app</b> as its own signed binary, <code>jait-host</code>. After you say yes once, it is registered as a per-user LaunchAgent (<code>SMAppService</code>), so it starts at login and launchd restarts it only after a crash. Say "Not now" and the app runs it only while the app is open.</li>
+        <li><b>Quitting the app only detaches.</b> Shells, dev servers and Claude Code keep running, and a phone can still reach them.</li>
+        <li><b>Its own SQLite file</b>, never <code>jait.db</code>. An app Update doesn't upgrade a running Host, so two processes on different versions must never migrate one schema.</li>
+        <li><b>Screens live only in memory.</b> After a crash or reboot, Terminals come back Stopped with their name and folder, and a shell starts when a client first shows one.</li>
+        <li><b>It upgrades itself without polling.</b> A kqueue watch notices the new binary in the bundle, and the Host <code>exec</code>s it once no Terminal is Open.</li>
+        <li><b>An idle Host costs close to nothing.</b> It runs no shells and doesn't keep the Mac awake, and it runs git only for Terminals some client is showing.</li>
+      </ul>
+    </div>
+
+    <div class="card" style="--c:var(--host)">
+      <h3>Two ways in, one protocol</h3>
+      <p class="what">The Host listens in two places. Both speak the same WebSocket protocol.</p>
+      <ul>
+        <li><b>The local door: <code>host.sock</code>.</b> A Unix socket in the Host's data directory with mode 0600, guarded by an exclusive <code>host.lock</code>. It accepts only peers with the Host's own uid and closes any other peer at once. The desktop app connects here and never pairs.</li>
+        <li><b>The tailnet door: <code>127.0.0.1:&lt;port&gt;</code>.</b> The Host itself listens only on loopback. <code>tailscale serve</code> publishes that port on your tailnet and terminates TLS. The Host identifies each caller with <code>tailscale whois</code> on the forwarded address, never with headers a local process could forge, and then checks the device secret against that node's StableID.</li>
+        <li><b>Some calls exist only on the local door:</b> the Tab list, foreground pids, starting and approving a Pairing, removing devices, Stop all Terminals and the theme. A phone can't pair itself or rearrange your Tabs.</li>
+        <li><b>No relay and no Funnel.</b> Nothing is exposed beyond your own tailnet, and Rails is never asked who may connect.</li>
+      </ul>
+    </div>
+
+    <div class="card" style="--c:var(--host)">
+      <h3>One socket, two kinds of frame</h3>
+      <p class="what">The protocol lives in <code>jait-proto</code>, which the Host and every client share.</p>
+      <ul>
+        <li><b>Each client opens one WebSocket,</b> not one per Terminal. A phone authenticates once, and a "Terminal closed" event can't overtake that Terminal's last bytes.</li>
+        <li><b>Text frames are JSON.</b> Calls carry request ids (<code>attach</code>, <code>resume</code>, <code>key</code>, <code>paste</code>, <code>mouse</code>, <code>report_size</code>, <code>focus</code>, <code>create</code>…). Events are pushed: the full roster on connect, then deltas with a revision number, plus <code>notify</code>, Tab list and Pairing events. Clients never poll the Host.</li>
+        <li><b>Binary frames carry the Terminal stream.</b> Each one is tagged with a Terminal id and a seq. Its body is Output, Resize, a snapshot part (with READY and end flags) or a VT re-emit. A frame is at most 64 KB.</li>
+        <li><b>Seq counts per Terminal, not per connection.</b> One replay ring serves every client, and <code>last_seq</code> means the same thing on any device.</li>
+        <li><b>The <code>hello</code> handshake</b> carries the protocol major.minor, the snapshot formats the client reads, the client kind, the device secret (phones only) and, on a resume, each Terminal's last seq plus the roster revision. The Host serves its own major version and the one before it. Minor versions only add things, and unknown messages are ignored.</li>
+      </ul>
+    </div>
+
+    <div class="card" style="--c:var(--host)">
+      <h3>How the Host knows a Terminal needs you</h3>
+      <p class="what">The state is decided once, in the Host, so every device gets the same answer, even with no client open.</p>
+      <ul>
+        <li><b>Inputs:</b> the foreground process group's program (the group leader's process name, cached per pgid), a CPU sample for Busy Terminals, and attention sequences the emulator spots in the output. Those are OSC 7501 program status (what Claude Code sends when it waits on a permission prompt or finishes), OSC 9 and 777 desktop notifications, and the bell.</li>
+        <li><b>Rules:</b> <b>Needs you</b> is any Need except a bare bell. <b>Working</b> is the program's own report while its process group is still in the foreground, or else Busy with CPU in the last window. Everything else is <b>Idle</b>, and a Terminal with no process is <b>Stopped</b>.</li>
+        <li><b>Looking clears it.</b> Focusing a Terminal on any device clears Needs you. The Host fires a banner only when no client is watching that Terminal, and each client delivers the banner itself.</li>
+        <li><b>The rules are pure functions.</b> <code>now</code> is passed in, so they're tested without clocks or processes (<code>jait-term</code>'s <code>status</code> and <code>attention</code>).</li>
+        <li>The Claude panel and usage stay in the desktop app. The app asks the Host for each Terminal's foreground pid.</li>
+      </ul>
+    </div>
+
+    <div class="card" style="--c:var(--phone)">
+      <h3>Drawing: every client runs its own emulator</h3>
+      <p class="what">The Host sends bytes, never pixels or cells.</p>
+      <ul>
+        <li><b>The Host keeps a libghostty-vt emulator per Terminal</b> (pinned to Ghostty's git main), plus a 1 MiB replay ring of recent output.</li>
+        <li><b>Attach:</b> a libghostty binary snapshot comes first, 80–180 KB with 10k lines of history. The client draws once the READY part has arrived (a few KB), and older history streams in behind it. Then raw output follows from seq + 1.</li>
+        <li><b>Each client feeds the same bytes into its own libghostty-vt,</b> so scrollback, selection, links and search are local, with no round trips. The Mac parses output twice, once in the Host and once in the app. That costs little, and the app keeps one drawing path.</li>
+        <li><b>Keys are encoded in the Host</b> from the emulator's current modes, so a client never needs to track modes, and a mode change can't race a key press.</li>
+        <li><b>Resizes travel in the numbered stream,</b> so every emulator reflows at the same point. The Input holder's size wins. Other clients letterbox at that size without reflowing.</li>
+        <li><b>Floods and weak links:</b> past 256 KB of unsent backlog for a client and Terminal, the Host drops that backlog and sends one catch-up snapshot. A client that can't read the Host's snapshot version gets a VT re-emit and a prompt to update, so it isn't locked out.</li>
+      </ul>
+    </div>
+
+    <div class="card" style="--c:var(--rails)">
+      <h3>Tracker data: local first, Rails second</h3>
+      <p class="what">The same Rust sync engine runs on the Mac and on the phone.</p>
+      <ul>
+        <li><b>Every screen reads local SQLite.</b> An edit writes the row and its sync-queue entry in one step, with no network wait. Offline edits wait in the queue and show as pending.</li>
+        <li><b>A sync cycle:</b> <code>GET /me</code> (which teams to pull) → push the queue → pull what changed since the last cursor (<code>X-Server-Time</code>), plus the deletions feed → apply. The apply never overwrites an unsynced edit. Labels, lanes and members use ETags.</li>
+        <li><b>Cadence:</b> every 60 s while focused, every 5 min unfocused, every 10 min after 10 min idle. The Notification poll runs every 15 s while focused. Failures back off up to 10 min.</li>
+        <li><b>The Live channel (ActionCable) carries ids only.</b> The client fetches the details itself, over the same authenticated API.</li>
+        <li><b>One migration sequence, split by range:</b> shared 57–999, desktop-only 1000+, Android-only 2000+. A test fails if two lists share a number.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="card wide" style="--c:var(--desk)">
+    <h3>The shared Rust core</h3>
+    <p class="what">One Cargo workspace. The UI layers are thin: Iced on the Mac, Jetpack Compose on Android through UniFFI.</p>
+    <table>
+      <thead><tr><th>Crate</th><th>What it holds</th><th>Used by</th></tr></thead>
+      <tbody>
+        <tr><td><code>jait-core</code></td><td>Models and pure logic. No Iced, no database, no network.</td><td>Desktop, phone</td></tr>
+        <tr><td><code>jait-data</code></td><td>SQLite store, Rails API client, sync engine, migration runner. The app passes in where its data lives.</td><td>Desktop, phone</td></tr>
+        <tr><td><code>jait-ffi</code></td><td>The tracker's UniFFI surface: one <code>JaitCore</code> object with screen-shaped queries, commands and one change callback.</td><td>Phone</td></tr>
+        <tr><td><code>jait-term</code></td><td>PTY engine, the libghostty-vt Emulator, program and CPU sampling, the Needs you / Working / Idle rules, the git probe, the VT re-emit.</td><td>Host, desktop, phone (emulator)</td></tr>
+        <tr><td><code>jait-proto</code></td><td>The wire protocol: binary envelope, control calls, events, <code>hello</code>.</td><td>Host and every client</td></tr>
+        <tr><td><code>jait-host</code></td><td>The Host: listeners, auth, Pairing, roster, replay ring, backlog cap, its own store, self-upgrade, the Rails reporter decision.</td><td>The <code>jait-host</code> binary</td></tr>
+        <tr><td><code>jait-host-client</code></td><td>UI-free client logic: connection (pluggable transport), attach, resume, roster, Tabs, Input holder, Pairing.</td><td>Desktop, phone</td></tr>
+        <tr><td><code>jait-term-ffi</code></td><td>The Terminal companion's UniFFI surface: one <code>TermCore</code> object beside <code>JaitCore</code>, released separately.</td><td>Phone</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="card wide" style="--c:var(--qr)">
+    <h3>Who holds what</h3>
+    <p class="what">Each party holds only the credentials and data its job needs.</p>
+    <table>
+      <thead><tr><th>Party</th><th>Holds</th><th>Never holds</th></tr></thead>
+      <tbody>
+        <tr><td><span class="dot" style="--c:var(--rails)"></span>Rails</td><td>Teams, issues, projects, comments, notifications. Planned: each Host's last-known state (ids and states only).</td><td>Terminal output, Terminal names, folders, Tabs, the Mac's name</td></tr>
+        <tr><td><span class="dot" style="--c:var(--desk)"></span>Desktop app</td><td>Your user token, <code>jait.db</code>, Pane layouts, the Claude panel</td><td>Any shell. It trusts the Host by uid and never pairs.</td></tr>
+        <tr><td><span class="dot" style="--c:var(--host)"></span>jait-host</td><td>Terminal records with an opaque start label (team + project), the Tab list, a hash of each device secret bound to a StableID. Planned: a narrow host-scoped Rails token that can only report state.</td><td>Your user token, or anything it could use to mint one</td></tr>
+        <tr><td><span class="dot" style="--c:var(--phone)"></span>Phone</td><td>Its own user token, its own SQLite copy, one device secret per paired Mac, all in the Android Keystore</td><td>Anything the Host didn't stream to it. Signing out unpairs every Host.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="card wide" style="--c:var(--text)">
+    <h3>Design choices that set this apart</h3>
+    <p class="what">The decisions that make this more than a terminal multiplexer with a phone app.</p>
+    <ol class="choices">
+      <li><b>Terminals live inside the tracker.</b> Each Terminal belongs to a Tab that is a team or project page, and carries that team and project as its start label. A phone starts Terminals in those same Tabs, in the Tab's folder.</li>
+      <li><b>One answer to "what is this Terminal doing".</b> State and notify decisions are made once, in the Host. Clients don't each work it out, so the Mac, the phone and (later) Rails can't disagree.</li>
+      <li><b>The server is never in the terminal path.</b> Rails syncs the tracker. Terminals, Pairing and auth work with Rails down, and Rails never learns a Terminal's name.</li>
+      <li><b>Bytes, not pixels.</b> Every device runs a real emulator over the same stream, so a phone gets true scrollback, selection and links, and a weak link costs one catch-up snapshot, not a frozen screen.</li>
+      <li><b>One socket per client, seq per Terminal.</b> One replay ring serves everyone, and resuming on a flaky mobile link is "send me what came after N".</li>
+      <li><b>Typing takes the input.</b> There's no take-over button. The device that last typed holds input and sets the size, and looking never steals it.</li>
+      <li><b>Pairing is identity plus approval.</b> The phone must be on the same Tailscale account, with no tagged or shared-in nodes, and you click Approve on the Mac. The secret is bound to the node's StableID, so a copied secret is useless elsewhere.</li>
+      <li><b>Offline-first on both platforms, from one engine.</b> The Mac and the phone run the same Rust sync code against the same API, so the two can't drift apart.</li>
+      <li><b>Native UI over a shared core.</b> Iced on macOS, Compose on Android, the same Rust underneath. No Electron and no web view.</li>
+      <li><b>Polite in the background.</b> The Login Item is asked for, not assumed. An idle Host does nothing, upgrades wait until no Terminal is Open, and git runs only for Terminals someone is showing.</li>
+    </ol>
+  </div>
+</section>
+
 <footer>
-  Sources: <code>docs/adr/0007</code>–<code>0015</code>, <code>0022</code>–<code>0024</code>, <code>crates/jait-proto</code>, <code>crates/jait-host</code>, <code>crates/jait-data/src/sync</code>. This page is self-contained: open it straight from disk.
+  Sources: <code>docs/adr/0002</code>, <code>0007</code>–<code>0017</code>, <code>0022</code>–<code>0024</code>, <code>crates/jait-proto</code>, <code>crates/jait-host</code> (<code>socket.rs</code>, <code>tailnet.rs</code>, <code>upgrade.rs</code>, <code>reporter.rs</code>), <code>crates/jait-term</code> (<code>status.rs</code>, <code>attention.rs</code>), <code>crates/jait-data/src/sync</code>. This page is self-contained: open it straight from disk.
 </footer>
 
 <script>
@@ -347,6 +499,34 @@
         { text: '', moves: [['phoneRails', 'back', 'user token']], merge: true },
         { text: 'From then on the phone runs the same Rust sync engine (jait-data via UniFFI) against Rails, with its own SQLite and sync queue.', moves: [['phoneRails', 'fwd', 'push / pull']] },
         { text: 'A Live (ActionCable) connection carries ids only: notification created or read, Needs you set or cleared. The phone then fetches what changed.', moves: [['phoneRails', 'back', 'Live: ids']] },
+      ],
+    },
+    {
+      key: 'needs', name: 'Needs you, at the desk',
+      title: 'A Terminal needs you',
+      sub: 'The Host decides the state once; every client shows the same answer.',
+      note: 'Needs you is any Need except a bare bell. Working is the program\'s own report while its process group is still in the foreground, or else Busy with CPU in the last window. Everything else is Idle. The rules are pure functions over explicit inputs, with no clock reads.',
+      steps: [
+        { text: 'Claude Code stops at a permission prompt and writes an OSC 7501 program-status sequence (state=blocked) into its output.', moves: [['hostPty', 'back', 'OSC 7501 blocked']] },
+        { text: 'The Host\'s emulator turns the sequence into a signal. The attention fold records a Blocked need, and the Terminal moves to Needs you. OSC 9/777 notifications count too; a bare bell does not.', moves: [], focus: ['host'] },
+        { text: 'The Host pushes a roster delta to every client. Nobody is focused on that Terminal, so it adds a notify event too.', moves: [['deskHost', 'back', 'roster Δ + notify'], ['hostPhone', 'fwd', 'roster Δ']] },
+        { text: 'The desktop posts the banner and badges the Terminal. The Host decides that a banner is due; each client delivers it.', moves: [], focus: ['desk'] },
+        { text: 'You click through. The desktop sends Focus, which clears Needs you for every device.', moves: [['deskHost', 'fwd', 'Focus']] },
+        { text: '', moves: [['deskHost', 'back', 'roster Δ'], ['hostPhone', 'fwd', 'roster Δ']], merge: true },
+      ],
+    },
+    {
+      key: 'upgrade', name: 'Host upgrade',
+      title: 'The Host upgrades itself',
+      sub: 'An app Update never ends your shells.',
+      note: 'Screens and scrollback live only in Host memory, so the Host waits rather than end an Open Terminal. You can also choose to restart Open Terminals to upgrade sooner. Three crashes within five minutes stop the app reconnecting until you click Retry.',
+      steps: [
+        { text: 'An app Update replaces jait-host inside JAIT.app. The running Host keeps going. The relaunched app reconnects, and it works because the Host serves its own protocol major version and the one before it.', moves: [['deskHost', 'fwd', 'hello']] },
+        { text: 'A kqueue watch on the binary wakes the Host, with no polling. It sees a newer build, but Terminals are still Open, so it waits.', moves: [], focus: ['host'] },
+        { text: 'Once the last Terminal closes, the Host execs the new binary in place.', moves: [['hostPty', 'back', 'last Terminal exits']] },
+        { text: 'Clients reconnect and say hello again. Each gets a fresh roster: Terminals show Stopped with their name and folder.', moves: [['deskHost', 'fwd', 'hello'], ['hostPhone', 'back', 'hello + secret']] },
+        { text: '', moves: [['deskHost', 'back', 'RosterFull'], ['hostPhone', 'fwd', 'RosterFull']], merge: true },
+        { text: 'Showing a Stopped Terminal starts its shell again in the saved folder.', moves: [['deskHost', 'fwd', 'Attach'], ['hostPty', 'fwd', 'spawn shell']] },
       ],
     },
     {
