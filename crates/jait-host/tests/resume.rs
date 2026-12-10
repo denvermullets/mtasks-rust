@@ -29,6 +29,27 @@ fn script(host: &TestHost, body: &str) {
     host.host().ctx().live.set_program(Some(("/bin/sh".into(), vec!["-c".into(), body.into()])));
 }
 
+/// A shell script that runs `before`, then holds until the test creates the returned
+/// `go` file, then runs `after`. The test releases it once the client is attached or
+/// has left, so what arrives "while away" or "live" never depends on the clock.
+fn gated(host: &TestHost, before: &str, after: &str) -> std::path::PathBuf {
+    let go = host.data_dir().join("go");
+    let body = format!("{before}; while [ ! -e '{}' ]; do sleep 0.02; done; {after}", go.display());
+    script(host, &body);
+    go
+}
+
+/// Wait (generous deadline, only matters when broken) until the Host's screen shows `want`.
+async fn host_eventually_shows(host: &TestHost, id: &str, want: &str) {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !host_shows(host, id, want) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the Host's screen shows {want:?}"));
+}
+
 fn new_emu(snapshot: &[u8]) -> Emulator {
     Emulator::from_snapshot(snapshot, 1000, &default_theme(), |_| {}, |_| {}).unwrap()
 }
@@ -101,12 +122,13 @@ async fn attach_and_leave(host: &TestHost, id: &str, want: &str) -> (Emulator, u
 async fn hello_resume_within_the_ring_replays_exactly_the_missing_frames() {
     let host = TestHost::start();
     seed(&host);
-    script(&host, "sleep 0.3; echo one; sleep 1.5; echo two; echo three; sleep 30");
+    let go = gated(&host, "echo one", "echo two; echo three; sleep 30");
     let mut setup = TestClient::connect_as(&host, ClientKind::Desktop).await;
     let id = make(&mut setup).await;
     let (mut emu, last) = attach_and_leave(&host, &id, "one").await;
-    // Output while the client is away.
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    // Output while the client is away: release the shell and wait for it to land.
+    std::fs::write(&go, "").unwrap();
+    host_eventually_shows(&host, &id, "three").await;
     let newest = host.host().ctx().live.with_running(&id, |r| r.stream.lock().unwrap().seq).unwrap();
     assert!(newest > last, "output arrived while away");
 
@@ -133,33 +155,21 @@ async fn resume_call_past_the_ring_gets_a_snapshot_then_live_stream() {
     seed(&host);
     host.host().ctx().live.set_ring_bytes(32 * 1024);
     // ~120 KB of output (more than the 32 KB ring set below) between "one" and "end".
-    script(
-        &host,
-        "sleep 0.3; echo one; sleep 1.5; head -c 120000 /dev/zero | tr '\\000' x; echo; echo end; sleep 30",
-    );
+    let go = gated(&host, "echo one", "head -c 120000 /dev/zero | tr '\\000' x; echo; echo end; sleep 30");
     let mut setup = TestClient::connect_as(&host, ClientKind::Desktop).await;
     let id = make(&mut setup).await;
     let (_, last) = attach_and_leave(&host, &id, "one").await;
-    for _ in 0..100 {
-        let done = host
-            .host()
-            .ctx()
-            .live
-            .with_running(&id, |r| r.stream.lock().unwrap().ring.since(last).is_none())
-            .unwrap();
-        if done {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    std::fs::write(&go, "").unwrap();
     // Let the output finish ("end" on the Host's screen) so the snapshot is not
     // queued behind seconds of parsing.
-    for _ in 0..200 {
-        if host_shows(&host, &id, "end") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    host_eventually_shows(&host, &id, "end").await;
+    let past = host
+        .host()
+        .ctx()
+        .live
+        .with_running(&id, |r| r.stream.lock().unwrap().ring.since(last).is_none())
+        .unwrap();
+    assert!(past, "the ring no longer holds last + 1");
 
     let mut b = TestClient::connect_as(&host, ClientKind::Desktop).await;
     let r = b.call(Call::Resume { terminal_id: id.clone(), last_seq: last }).await;
@@ -174,7 +184,7 @@ async fn resume_call_past_the_ring_gets_a_snapshot_then_live_stream() {
 async fn resume_call_when_already_current_replays_nothing_and_then_follows_live() {
     let host = TestHost::start();
     seed(&host);
-    script(&host, "sleep 0.3; echo one; sleep 1.5; echo two; sleep 30");
+    let go = gated(&host, "echo one", "echo two; sleep 30");
     let mut setup = TestClient::connect_as(&host, ClientKind::Desktop).await;
     let id = make(&mut setup).await;
     let (mut emu, last) = attach_and_leave(&host, &id, "one").await;
@@ -183,6 +193,8 @@ async fn resume_call_when_already_current_replays_nothing_and_then_follows_live(
     let r = r.result_as::<ResumeResult>().unwrap();
     assert!(r.replayed);
     assert_eq!(r.seq, last);
+    // Only now let the shell print "two".
+    std::fs::write(&go, "").unwrap();
     // The live frame for "two" arrives as last + 1 (the stream resumes there).
     let f = Frame::decode(&b.next_binary().await).unwrap();
     assert_eq!(f.seq, last + 1);
