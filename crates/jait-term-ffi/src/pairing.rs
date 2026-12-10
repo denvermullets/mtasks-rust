@@ -181,7 +181,7 @@ impl TermCore {
             listener.on_progress(PairProgress::Pending { host_name: target.name.clone() })
         }));
         let outcome = match ended {
-            Ended::Paired { device_secret, host_id } => {
+            Ended::Paired { device_secret, host_id, device_name } => {
                 // The Host's own id wins; then the QR's; an unregistered Host is keyed by its address.
                 let host_id = host_id.or_else(|| target.host_id.clone()).unwrap_or_else(|| target.address.clone());
                 let host = PairedHost {
@@ -193,6 +193,8 @@ impl TermCore {
                     not_paired: false,
                 };
                 self.store_pairing(&host, device_secret)?;
+                // K9: the Host told us our name; hold it from now, not from the first connect.
+                self.screen.set_host_name(&host.host_id, device_name);
                 PairProgress::Paired { host }
             }
             Ended::Refused { code: RefuseCode::TokenExpired | RefuseCode::UnknownToken | RefuseCode::TokenUsed, .. } => {
@@ -236,6 +238,12 @@ impl TermCore {
         if let Ok(live) = self.live() {
             live.set_tuning(crate::live::Tuning { initial, max, cant_reach_after });
         }
+    }
+
+    /// Tests only: the name `host_id` gave this phone, as the holder badge would use it.
+    #[doc(hidden)]
+    pub fn own_name_for_tests(&self, host_id: String) -> Option<String> {
+        self.screen.own_name(&host_id)
     }
 
     /// Tests only: shorten the 10 s connect limit.

@@ -2,7 +2,7 @@
 //! key with modifiers (the Host encodes it with the emulator's modes, ADR 0007)
 //! and `paste` sends text (the Host brackets it when the program asked). Either
 //! makes this phone the Input holder, and the PTY follows the size it reported
-//! (ADRs 0007, 0011). Both block for the Host's answer via `close::Waiters`.
+//! (ADRs 0007, 0011). Both block for the Host's answer via `replies::Replies`.
 
 use std::time::Duration;
 
@@ -92,7 +92,7 @@ impl TermCore {
     /// every input call (C11's compose-send builds on `paste_text`).
     fn ask_done(&self, host_id: &str, call: Call) -> Result<(), TermError> {
         let live = self.live()?;
-        done(self.closer.ask(host_id, || live.call(host_id, call).ok(), ANSWER_WITHIN)?)
+        done(self.replies.ask(host_id, || live.call(host_id, call).ok(), ANSWER_WITHIN)?)
     }
 
     /// Paste `text` into a Terminal and wait for the Host to take it. The one

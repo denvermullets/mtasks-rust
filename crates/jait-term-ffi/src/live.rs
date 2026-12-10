@@ -7,7 +7,6 @@
 //!
 //! Later tickets (roster, attach, keys) use the crate-private surface:
 //! [`Live::add_consumer`] to receive every Host event, [`Live::call`] to send.
-//! See `notes/jait-term-ffi.md`, section C5.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};

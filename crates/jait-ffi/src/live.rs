@@ -17,7 +17,7 @@
 //! network, so the new connection follows the new default network.
 //!
 //! Inbox events and the poll on each (re)subscribe live in `live_notices`
-//! (JRAN-152). Not here yet: Needs you (JRAN-158).
+//! (JRAN-152); Needs you (JRAN-158, JRAN-162) in `needs_you`.
 
 use std::sync::{Arc, Mutex};
 

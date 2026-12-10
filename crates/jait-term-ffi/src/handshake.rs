@@ -33,7 +33,7 @@ pub(crate) enum Endpoint {
 /// How the handshake ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Ended {
-    Paired { device_secret: String, host_id: Option<String> },
+    Paired { device_secret: String, host_id: Option<String>, device_name: Option<String> },
     Refused { code: RefuseCode, reason: String },
     /// Could not connect, timed out, or the connection broke before an answer.
     CantReach(String),
@@ -103,7 +103,9 @@ pub(crate) async fn run(
     loop {
         match answer {
             HelloAnswer::Pending { .. } => on_pending(),
-            HelloAnswer::Paired { device_secret, host_id, .. } => return Ended::Paired { device_secret, host_id },
+            HelloAnswer::Paired { device_secret, host_id, device_name, .. } => {
+                return Ended::Paired { device_secret, host_id, device_name }
+            }
             HelloAnswer::Refused { code, reason, .. } => return Ended::Refused { code, reason },
             HelloAnswer::Accepted { .. } | HelloAnswer::Unknown => {
                 return Ended::Refused { code: RefuseCode::Unknown, reason: "unexpected answer from the Host".into() }

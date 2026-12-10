@@ -3,7 +3,7 @@
 //!
 //! It wraps `jait-host-client` (pairing, roster, connection), `jait-term` (the
 //! Emulator) and `jait-proto`. Every call from C2 on is one more method on
-//! [`TermCore`]; see `notes/jait-term-ffi.md` for the layout and how to add one.
+//! [`TermCore`].
 //!
 //! Today: open at a data dir with a Kotlin-supplied [`SecretStore`], list the
 //! paired Hosts (empty on a fresh dir), and the [`TermListener`] change callback.
@@ -11,6 +11,7 @@
 mod changes;
 mod close;
 mod create;
+mod replies;
 mod error;
 mod handshake;
 mod hosts;
@@ -65,9 +66,8 @@ pub struct TermCore {
     /// The Host connections, started on first use.
     live: std::sync::OnceLock<live::Live>,
     roster: Arc<roster::RosterStore>,
-    rename_replies: Arc<rename::RenameReplies>,
-    closer: Arc<close::Waiters>,
-    creates: Arc<create::Creates>,
+    /// Waiters for every call that blocks on a Host answer (keyed by Host and request id).
+    replies: Arc<replies::Replies>,
     screen: Arc<screen::ScreenStore>,
     view: Arc<view::ViewStore>,
     me: std::sync::Weak<TermCore>,
@@ -93,13 +93,11 @@ impl TermCore {
             screen: Arc::new(screen::ScreenStore::new(emitter.clone())),
             emitter,
             view: Default::default(),
-            closer: Default::default(),
-            creates: Default::default(),
+            replies: Default::default(),
             hosts: Mutex::new(book),
             pairing: Mutex::new(None),
             pair_settings: Mutex::new(Default::default()),
             live: std::sync::OnceLock::new(),
-            rename_replies: Default::default(),
             me: me.clone(),
         }))
     }
@@ -203,12 +201,8 @@ impl TermCore {
         let l = live::Live::new(self.emitter.clone()).map_err(|e| TermError::Setup(e.to_string()))?;
         let store = self.roster.clone();
         l.add_consumer(Arc::new(move |host_id, ev| store.on_live(host_id, ev)));
-        let replies = self.rename_replies.clone();
+        let replies = self.replies.clone();
         l.add_consumer(Arc::new(move |host_id, ev| replies.on_live(host_id, ev)));
-        let closer = self.closer.clone();
-        l.add_consumer(Arc::new(move |host_id, ev| closer.on_live(host_id, ev)));
-        let creates = self.creates.clone();
-        l.add_consumer(Arc::new(move |host_id, ev| creates.on_live(host_id, ev)));
         let screen = self.screen.clone();
         l.add_consumer(Arc::new(move |host_id, ev| screen.on_live(host_id, ev)));
         let view = self.view.clone();
