@@ -33,7 +33,7 @@ pub use close::CloseOutcome;
 pub use changes::{TermChange, TermListener};
 pub use error::TermError;
 pub use hosts::PairedHost;
-pub use input::{KeyMods, TermKey};
+pub use input::{KeyMods, KeyPress, TermKey};
 pub use live::{ConnectionState, HostConnection};
 pub use roster::{StoppedHow, HolderKind, HostRosterView, TabGroup, TermHolder, TermNeed, TermState, TerminalRow};
 pub use version::UpdateSide;

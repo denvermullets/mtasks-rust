@@ -77,3 +77,4 @@ A dev build and a release build use separate servers and separate data folders, 
 - [docs/adr/](docs/adr/): architecture decisions and why they were made
 - [docs/rails-api.md](docs/rails-api.md): the server API the app syncs against
 - [docs/desktop-run-notes.md](docs/desktop-run-notes.md): dev setup, builds and releases
+- [DEPLOYING.md](DEPLOYING.md): shipping a desktop release or a `core-v*` tag for the phone

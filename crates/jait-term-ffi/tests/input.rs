@@ -13,7 +13,7 @@ use jait_host::tailnet::{TailStatus, Tailscale, WhoIsError};
 use jait_host::testing::TestClient;
 use jait_proto::control::{Call, ClientKind, CreateResult, Event, Outcome, TabInfo, TailnetState};
 use jait_proto::hello::Hello;
-use jait_term_ffi::{KeyMods, TermKey, TermError,
+use jait_term_ffi::{KeyMods, KeyPress, TermKey, TermError,
     GridHolderKind, TermGrid, PairListener, PairProgress, PairTarget, SecretStore, SecretStoreError, TermChange, TermCore, 
     TermListener,
 };
@@ -195,6 +195,11 @@ impl Rig {
 }
 
 impl Rig {
+    async fn keys(&self, id: &str, keys: Vec<KeyPress>) -> Result<(), TermError> {
+        let (c, id) = (self.core.clone(), id.to_string());
+        tokio::task::spawn_blocking(move || c.send_keys("mac-1".into(), id, keys)).await.unwrap()
+    }
+
     async fn compose(&self, id: &str, text: &str) -> Result<(), TermError> {
         let (c, id, text) = (self.core.clone(), id.to_string(), text.to_string());
         tokio::task::spawn_blocking(move || c.compose_send("mac-1".into(), id, text)).await.unwrap()
@@ -221,6 +226,46 @@ async fn keys_reach_the_pty_encoded() {
     r.key(&id, TermKey::Enter, NONE, None).await.unwrap();
     // cat -v: ^C, ESC x, ESC [ Z, ESC, ESC [ 5 ~, ESC [ A, ^M.
     r.screen_has(&id, "q^C^[x^[[Z^[^[[5~^[[A^M").await;
+}
+
+fn press(c: char) -> KeyPress {
+    KeyPress { key: ch(&c.to_string()), mods: NONE, text: Some(c.to_string()) }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_of_keys_arrives_in_order() {
+    let mut r = rig("batch").await;
+    let id = r.cat("").await;
+    let typed = "the quick brown fox jumps over the lazy dog";
+    let mut keys: Vec<_> = typed.chars().map(|c| if c == ' ' {
+        KeyPress { key: TermKey::Space, mods: NONE, text: Some(" ".into()) }
+    } else {
+        press(c)
+    }).collect();
+    keys.push(KeyPress { key: ch("c"), mods: KeyMods { ctrl: true, ..NONE }, text: None });
+    r.keys(&id, keys).await.unwrap();
+    r.screen_has(&id, &format!("{typed}^C")).await;
+    // Empty is a no-op.
+    r.keys(&id, vec![]).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_with_an_invalid_key_sends_nothing() {
+    let mut r = rig("batchbad").await;
+    let id = r.cat("").await;
+    let bad = KeyPress { key: TermKey::F { n: 13 }, mods: NONE, text: None };
+    assert!(matches!(r.keys(&id, vec![press('z'), bad]).await, Err(TermError::InvalidKey)));
+    r.keys(&id, vec![press('y')]).await.unwrap();
+    r.screen_has(&id, "y").await;
+    assert!(!r.core.screen_text("mac-1".into(), id.clone()).contains('z'));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn batch_errors_are_typed() {
+    let mut r = rig("batcherr").await;
+    assert!(matches!(r.keys("x", vec![press('a')]).await, Err(TermError::NotConnected)));
+    let _id = r.cat("").await;
+    assert!(matches!(r.keys("nope", vec![press('a'), press('b')]).await, Err(TermError::HostRefused(_))));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::mpsc;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jait_host_client::connection::Event;
 use jait_proto::control::{RequestId, Response};
@@ -59,6 +59,57 @@ impl Replies {
             }
             mpsc::RecvTimeoutError::Disconnected => TermError::NotConnected,
         })
+    }
+
+    /// Send several calls back to back, then wait for all their answers,
+    /// returned in call order. One round trip for the lot instead of one each:
+    /// the connection is one ordered socket and every call has its own id, so
+    /// the Host takes them in order. `send` queues one call and returns its id
+    /// (`None` when not connected: the calls already queued still go, their
+    /// waiters are dropped, and the result is `NotConnected`). `timeout` covers
+    /// the whole batch; on `HostTimeout` the remaining waiters are removed.
+    pub(crate) fn ask_all<C>(
+        &self,
+        host_id: &str,
+        calls: Vec<C>,
+        mut send: impl FnMut(C) -> Option<RequestId>,
+        timeout: Duration,
+    ) -> Result<Vec<Response>, TermError> {
+        let mut pending = Vec::with_capacity(calls.len());
+        {
+            // Hold the lock across every send + insert so a fast answer cannot slip past.
+            let mut w = self.waiting.lock().unwrap();
+            for call in calls {
+                let Some(id) = send(call) else {
+                    for (key, _) in &pending {
+                        w.remove(key);
+                    }
+                    return Err(TermError::NotConnected);
+                };
+                let (tx, rx) = mpsc::channel();
+                let key = (host_id.to_string(), id);
+                w.insert(key.clone(), tx);
+                pending.push((key, rx));
+            }
+        }
+        let deadline = Instant::now() + timeout;
+        let mut answers = Vec::with_capacity(pending.len());
+        for (i, (_, rx)) in pending.iter().enumerate() {
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(r) => answers.push(r),
+                Err(e) => {
+                    let mut w = self.waiting.lock().unwrap();
+                    for (key, _) in &pending[i..] {
+                        w.remove(key);
+                    }
+                    return Err(match e {
+                        mpsc::RecvTimeoutError::Timeout => TermError::HostTimeout,
+                        mpsc::RecvTimeoutError::Disconnected => TermError::NotConnected,
+                    });
+                }
+            }
+        }
+        Ok(answers)
     }
 
     #[cfg(test)]
@@ -128,6 +179,46 @@ mod tests {
     fn a_timed_out_waiter_is_removed() {
         let r = Replies::default();
         assert!(matches!(r.ask("h", || Some(1), Duration::from_millis(20)), Err(TermError::HostTimeout)));
+        assert_eq!(r.waiters(), 0);
+    }
+
+    #[test]
+    fn ask_all_sends_every_call_before_waiting_and_answers_in_call_order() {
+        let r = Arc::new(Replies::default());
+        let r2 = r.clone();
+        let asker = std::thread::spawn(move || {
+            let mut next = 0;
+            r2.ask_all("h", vec!["a", "b", "c"], |_| { next += 1; Some(next) }, Duration::from_secs(5))
+        });
+        // All three are in flight at once: nothing waited for an answer before sending the next.
+        until_waiting(&r, 3);
+        for id in [3, 1, 2] {
+            r.on_live("h", answer(id));
+        }
+        let ids: Vec<_> = asker.join().unwrap().unwrap().iter().map(|a| a.id).collect();
+        assert_eq!(ids, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn ask_all_not_connected_partway_drops_its_waiters() {
+        let r = Replies::default();
+        let mut n = 0;
+        let out = r.ask_all("h", vec![(), (), ()], |_| { n += 1; (n < 3).then_some(n) }, Duration::from_secs(5));
+        assert!(matches!(out, Err(TermError::NotConnected)));
+        assert_eq!(r.waiters(), 0);
+    }
+
+    #[test]
+    fn ask_all_times_out_as_a_batch_and_removes_what_is_left() {
+        let r = Arc::new(Replies::default());
+        let r2 = r.clone();
+        let asker = std::thread::spawn(move || {
+            let mut next = 0;
+            r2.ask_all("h", vec![(), ()], |_| { next += 1; Some(next) }, Duration::from_millis(200))
+        });
+        until_waiting(&r, 2);
+        r.on_live("h", answer(1));
+        assert!(matches!(asker.join().unwrap(), Err(TermError::HostTimeout)));
         assert_eq!(r.waiters(), 0);
     }
 }

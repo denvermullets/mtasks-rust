@@ -48,6 +48,15 @@ pub struct KeyMods {
     pub ctrl: bool,
 }
 
+/// One key for `sendKeys`: the same three things `sendKey` takes.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KeyPress {
+    pub key: TermKey,
+    pub mods: KeyMods,
+    #[uniffi(default = None)]
+    pub text: Option<String>,
+}
+
 fn key_event(key: TermKey, mods: KeyMods, text: Option<String>) -> Result<KeyEvent, TermError> {
     let key = match key {
         TermKey::Char { ch } => Key::Char(ch.chars().next().ok_or(TermError::InvalidKey)?),
@@ -135,6 +144,28 @@ impl TermCore {
     ) -> Result<(), TermError> {
         let event = key_event(key, mods, text)?;
         self.ask_done(&host_id, Call::Key { terminal_id, key: event })
+    }
+
+    /// Press several keys in order, as `sendKey` would one at a time, but in
+    /// one round trip: every key goes out before any answer is awaited, so
+    /// typing faster than the link's latency does not queue up behind it. The
+    /// Host takes them in order. If any key is invalid nothing is sent
+    /// (`InvalidKey`). Otherwise the first refusal wins (`HostRefused`), and the
+    /// keys after it were still sent. Blocking (up to 10 s for the batch); an
+    /// empty list does nothing.
+    pub fn send_keys(&self, host_id: String, terminal_id: String, keys: Vec<KeyPress>) -> Result<(), TermError> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let events = keys.into_iter().map(|k| key_event(k.key, k.mods, k.text)).collect::<Result<Vec<_>, _>>()?;
+        let live = self.live()?;
+        let answers = self.replies.ask_all(
+            &host_id,
+            events,
+            |key| live.call(&host_id, Call::Key { terminal_id: terminal_id.clone(), key }).ok(),
+            ANSWER_WITHIN,
+        )?;
+        answers.into_iter().try_for_each(done)
     }
 
     /// Paste text into a Terminal (bracketed when the program asked for it).
