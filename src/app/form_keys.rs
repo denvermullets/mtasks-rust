@@ -121,6 +121,23 @@ impl App {
         if let Some(keys) = self.form_keys_mut() {
             keys.cursor = cursor;
         }
+        let scroll = form_page::scroll_menu_to(cursor);
+        // The project menu is a typeahead: its search field takes the keys.
+        if menu == MenuId::Issue(issue_form::FormMenu::Project) {
+            return scroll.chain(iced::widget::operation::focus(issue_form::project_search_id()));
+        }
+        scroll
+    }
+
+    /// The open menu's rows changed under a search: cursor on the first.
+    pub(super) fn form_menu_cursor_to_top(&mut self) -> Task<Message> {
+        let Some(menu) = self.open_form_menu() else {
+            return Task::none();
+        };
+        let cursor = MenuCursor::at(0, Self::menu_visible_rows(menu));
+        if let Some(keys) = self.form_keys_mut() {
+            keys.cursor = cursor;
+        }
         form_page::scroll_menu_to(cursor)
     }
 
@@ -129,6 +146,8 @@ impl App {
             MenuId::Issue(which) => {
                 if let Some(form) = self.issue_form.as_mut() {
                     form.open_menu = Some(which);
+                    form.project_level = issue_form::ProjectLevel::Root;
+                    form.project_query.clear();
                 }
             }
             MenuId::Project(which) => {

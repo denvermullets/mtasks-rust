@@ -15,7 +15,8 @@ use crate::views::text;
 use iced::{Alignment, Border, Color, Element, Length, Padding, Point, Rectangle, Size, Theme};
 
 use crate::app::Message;
-use jait_core::models::{Label, Lane, Priority, Project};
+use jait_core::models::{Label, Lane, Priority};
+use crate::views::project_menu::{self, ProjectLevel};
 use crate::theme::{self as t, radius, type_scale};
 
 /// Rails' `w-80`.
@@ -53,6 +54,9 @@ pub enum Choice {
     Lane(String),
     Priority(i32),
     Project(Option<String>),
+    /// Move the project list to another level (`project_menu`): "Other
+    /// teams ›", a team, "‹ Back". Writes nothing.
+    ProjectLevel(ProjectLevel),
     /// Toggle this label on the issue.
     Label(String),
     /// Create a label with this name and add it to the issue.
@@ -102,12 +106,16 @@ pub struct PickerState {
     /// Opened on the issue page: drawn as the sidebar field's own dropdown
     /// (`sidebar_menu`), not as a floating popover.
     pub in_sidebar: bool,
+    /// Project only: what can be picked, by level (`project_menu`).
+    pub projects: project_menu::Scope,
+    pub project_level: ProjectLevel,
 }
 
 /// Inputs for `PickerState::new`, all scoped to the issue's team.
 pub struct Source<'a> {
     pub lanes: &'a [Lane],
-    pub projects: &'a [Project],
+    /// The issue's open projects, every team's (`project_menu::Scope`).
+    pub projects: &'a project_menu::Scope,
     pub labels: &'a [Label],
     /// How many issues carry each label id.
     pub label_usage: &'a std::collections::HashMap<String, usize>,
@@ -170,21 +178,8 @@ impl PickerState {
                     choice: Choice::Priority(p.to_i32()),
                 })
                 .collect(),
-            Field::Project => {
-                // Rails only offers "No project" when the team has projects.
-                let none = (!src.projects.is_empty()).then(|| PickerOption {
-                    label: "No project".to_string(),
-                    color: None,
-                    choice: Choice::Project(None),
-                });
-                none.into_iter()
-                    .chain(src.projects.iter().map(|p| PickerOption {
-                        label: p.name.clone(),
-                        color: None,
-                        choice: Choice::Project(Some(p.id.clone())),
-                    }))
-                    .collect()
-            }
+            // Built per level and search in `lines()`.
+            Field::Project => Vec::new(),
             Field::Labels => {
                 let uses = |l: &Label| src.label_usage.get(&l.id).copied().unwrap_or(0);
                 let mut sorted: Vec<&Label> = src.labels.iter().collect();
@@ -212,7 +207,44 @@ impl PickerState {
             frequent,
             current,
             in_sidebar: false,
+            projects: if field == Field::Project { src.projects.clone() } else { project_menu::Scope::default() },
+            project_level: ProjectLevel::Root,
         }
+    }
+
+    /// Drill into (or back out of) a project level: a fresh, unfiltered list.
+    pub fn set_project_level(&mut self, level: ProjectLevel) {
+        self.project_level = level;
+        self.set_query(String::new());
+    }
+
+    /// The project rows at the open level, filtered by the search.
+    fn project_lines(&self) -> Vec<Line> {
+        use project_menu::Row;
+        let current = self.current.iter().find_map(|c| match c {
+            Choice::Project(id) => id.as_deref(),
+            _ => None,
+        });
+        self.projects
+            .rows(&self.project_level, &self.query, current)
+            .into_iter()
+            // Rails only offers "No project" when there are projects.
+            .filter(|r| *r != Row::NoProject || !self.projects.projects.is_empty())
+            .map(|r| {
+                let (label, choice) = match r {
+                    Row::NoProject => ("No project".to_string(), Choice::Project(None)),
+                    Row::Project { id, label } => (label, Choice::Project(Some(id))),
+                    Row::Level { to, label } => (label, Choice::ProjectLevel(to)),
+                };
+                Line::Item(PickerOption { label, color: None, choice })
+            })
+            .collect()
+    }
+
+    /// "+ New Project" shows on the first level only (web
+    /// `data-project-levels-root-only`).
+    pub fn shows_new_project(&self) -> bool {
+        self.field == Field::Project && self.project_level == ProjectLevel::Root
     }
 
     pub fn has_search(&self) -> bool {
@@ -231,6 +263,9 @@ impl PickerState {
         let items = |opts: &[PickerOption]| -> Vec<Line> {
             opts.iter().filter(matches).cloned().map(Line::Item).collect()
         };
+        if self.field == Field::Project {
+            return self.project_lines();
+        }
         if self.field != Field::Labels {
             return items(&self.options);
         }
@@ -403,10 +438,12 @@ fn list(state: &PickerState) -> Element<'_, Message> {
                         .color(t::accent())
                         .into(),
                     ref choice => {
-                        let muted = matches!(choice, Choice::Project(None) | Choice::Priority(4));
+                        let muted = matches!(choice, Choice::Project(None) | Choice::Priority(4))
+                            || matches!(choice, Choice::ProjectLevel(_)) && option.label.starts_with('\u{2039}');
                         let on = state.is_current(choice);
-                        // Rails' priority rows carry a trailing check, not a radio.
-                        let radio = state.field != Field::Priority;
+                        // Rails' priority rows carry a trailing check, not a
+                        // radio; level rows ("Other teams ›") neither.
+                        let radio = state.field != Field::Priority && !matches!(choice, Choice::ProjectLevel(_));
                         row![]
                             .spacing(8)
                             .align_y(Alignment::Center)
@@ -489,13 +526,14 @@ fn new_project_row<'a>() -> Element<'a, Message> {
 /// their search box, as Rails' sidebar label picker does.
 pub fn sidebar_menu(state: &PickerState) -> Element<'_, Message> {
     let mut menu = column![].width(Length::Fill);
-    if state.field == Field::Labels {
+    // Labels keep Rails' search box; projects get one too, as a typeahead.
+    if matches!(state.field, Field::Labels | Field::Project) {
         if let Some(placeholder) = state.field.placeholder() {
             menu = menu.push(search_box(state, placeholder)).push(rule());
         }
     }
     menu = menu.push(container(crate::views::scrollbar::scrollable(list(state))).max_height(LIST_MAX_H));
-    if state.field == Field::Project {
+    if state.shows_new_project() {
         menu = menu.push(rule()).push(new_project_row());
     }
     container(menu)
@@ -525,7 +563,7 @@ pub fn view(state: &PickerState, window: Size) -> Element<'_, Message> {
         popover = popover.push(search_box(state, placeholder)).push(rule());
     }
     popover = popover.push(container(crate::views::scrollbar::scrollable(list(state))).max_height(LIST_MAX_H));
-    if state.field == Field::Project {
+    if state.shows_new_project() {
         popover = popover.push(rule()).push(new_project_row());
     }
 
@@ -579,7 +617,7 @@ mod tests {
             "PROJ-1 • x".into(),
             None,
             current.iter().map(|id| Choice::Label(id.to_string())).collect(),
-            Source { lanes: &[], projects: &[], labels, label_usage: &usage },
+            Source { lanes: &[], projects: &project_menu::Scope::default(), labels, label_usage: &usage },
         )
     }
 
@@ -591,7 +629,7 @@ mod tests {
             String::new(),
             None,
             vec![Choice::Priority(2)],
-            Source { lanes: &[], projects: &[], labels: &[], label_usage: &HashMap::new() },
+            Source { lanes: &[], projects: &project_menu::Scope::default(), labels: &[], label_usage: &HashMap::new() },
         )
     }
 
@@ -675,5 +713,49 @@ mod tests {
         let at = position(row, win);
         assert_eq!(at.x, (1200.0 - WIDTH) / 2.0);
         assert_eq!(at.y, 800.0 - EST_HEIGHT - GAP);
+    }
+
+    fn project_picker(current: Option<&str>) -> PickerState {
+        let (ps, ts) = project_menu::tests::fixture();
+        let scope = project_menu::Scope::new(&ps, &ts, "h", current);
+        PickerState::new(
+            "i".into(),
+            "h".into(),
+            Field::Project,
+            String::new(),
+            None,
+            vec![Choice::Project(current.map(str::to_string))],
+            Source { lanes: &[], projects: &scope, labels: &[], label_usage: &HashMap::new() },
+        )
+    }
+
+    fn item_labels(p: &PickerState) -> Vec<String> {
+        p.items().into_iter().map(|o| o.label).collect()
+    }
+
+    #[test]
+    fn projects_open_on_the_home_team_and_drill_into_other_teams() {
+        let mut p = project_picker(None);
+        assert_eq!(item_labels(&p), ["No project", "alpha", "beta", "Other teams \u{203a}"]);
+        assert!(p.shows_new_project());
+        assert_eq!(p.items()[3].choice, Choice::ProjectLevel(ProjectLevel::Teams));
+        p.move_focus(1);
+        p.set_project_level(ProjectLevel::Team("z".into()));
+        assert_eq!(p.focus, None, "a new level starts unhighlighted");
+        assert_eq!(item_labels(&p), ["\u{2039} Back", "ZED \u{b7} zeta"]);
+        assert!(!p.shows_new_project());
+        assert_eq!(p.items()[1].choice, Choice::Project(Some("zeta".into())));
+    }
+
+    #[test]
+    fn project_search_finds_other_teams_projects_but_not_completed_ones() {
+        let mut p = project_picker(None);
+        p.set_query("ze".into());
+        assert_eq!(item_labels(&p), ["ZED \u{b7} zeta"]);
+        p.set_query("done".into());
+        assert!(p.items().is_empty());
+        // The issue's own completed project is still there to see.
+        let p = project_picker(Some("done"));
+        assert!(item_labels(&p).contains(&"done".to_string()));
     }
 }

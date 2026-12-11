@@ -298,6 +298,36 @@ pub fn chip_frame<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, M
 /// in the strong text color, the keyboard's `cursor` row filled like a
 /// hover. Scrolls past ~10 rows.
 pub fn option_menu<'a>(options: Vec<(String, bool, Message)>, cursor: Option<usize>) -> Element<'a, Message> {
+    container(option_list(options, cursor))
+        .max_height(OPTION_MENU_MAX_HEIGHT)
+        .width(Length::Fill)
+        .style(menu_style)
+        .into()
+}
+
+/// An `option_menu` under a search field that filters it as you type (the
+/// owner filters `options`). With nothing left, `empty` shows instead.
+pub fn search_option_menu<'a>(
+    search: impl Into<Element<'a, Message>>,
+    options: Vec<(String, bool, Message)>,
+    cursor: Option<usize>,
+    empty: &'a str,
+) -> Element<'a, Message> {
+    let list: Element<'a, Message> = if options.is_empty() {
+        container(text(empty).size(type_scale::SM).color(t::text_muted()))
+            .padding([space::S4, space::S3])
+            .center_x(Length::Fill)
+            .into()
+    } else {
+        container(option_list(options, cursor)).max_height(OPTION_MENU_MAX_HEIGHT).into()
+    };
+    container(column![container(search).padding(space::S2), rule(), list])
+        .width(Length::Fill)
+        .style(menu_style)
+        .into()
+}
+
+fn option_list<'a>(options: Vec<(String, bool, Message)>, cursor: Option<usize>) -> Element<'a, Message> {
     let rows = options.into_iter().enumerate().map(|(i, (label, current, msg))| {
         let under_cursor = cursor == Some(i);
         button(text(label).size(type_scale::SM))
@@ -313,14 +343,9 @@ pub fn option_menu<'a>(options: Vec<(String, bool, Message)>, cursor: Option<usi
             })
             .into()
     });
-    container(
-        crate::views::scrollbar::scrollable(Column::with_children(rows).width(Length::Fill))
-            .id(menu_scroll_id())
-            .height(Length::Shrink),
-    )
-        .max_height(OPTION_MENU_MAX_HEIGHT)
-        .width(Length::Fill)
-        .style(menu_style)
+    crate::views::scrollbar::scrollable(Column::with_children(rows).width(Length::Fill))
+        .id(menu_scroll_id())
+        .height(Length::Shrink)
         .into()
 }
 

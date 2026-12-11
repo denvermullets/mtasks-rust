@@ -41,6 +41,7 @@ pub mod placeholder;
 pub mod progress_chart;
 pub mod project_detail;
 pub mod property_picker;
+pub mod project_menu;
 pub mod projects;
 pub mod recurring_issue_form;
 pub mod recurring_issues;

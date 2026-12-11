@@ -32,6 +32,14 @@ _Avoid_: Dirty view, unsaved view
 An open place in the main area, with its own Terminals and a current page: a team's page, a project, or a cross-team page such as My Issues, Inbox or a Dashboard. All navigation happens in the active tab, to another team included; a new tab opens only when the user asks for one, and several tabs can be on the same page. At least one tab is always open (ADR 0004).
 _Avoid_: Workspace, window, session
 
+**Layout**:
+A named arrangement of Panes that fills a whole tab, saying what each Pane shows and, for a Terminal, how to start one. Each tab uses one Layout; colors, fonts and keys are the same in every tab. A Layout never names a running Terminal.
+_Avoid_: Workspace, arrangement, preset
+
+**Config folder**:
+The folder of plain files that customize the app on a device: its settings, keys, Layouts and themes. A person or an agent edits them, and they can live in a dotfiles repo and be copied to another Mac. The app never changes them on its own, and they never hold sign-in details or what the app remembers between launches (window size, collapsed sections, board filters).
+_Avoid_: Settings folder, preferences, config (alone)
+
 **Home page**:
 The one team board, Saved view or dashboard the user lands on at first launch, shared with the web app. A relaunch reopens the Tab that was active instead; a Tab whose team or dashboard is gone goes to the Home page.
 _Avoid_: Default view, start page
@@ -178,7 +186,7 @@ The edge the Terminal panel sits on: bottom, left or right. It's an edge of the 
 _Avoid_: Position, side, placement
 
 **Pane**:
-One slot of the Terminal panel, showing one Terminal or one Claude view of a Claude session. Panes split the panel between them and can be rearranged; how they're arranged belongs to the tab.
+One slot of a tab's Layout, showing one thing: a board, issue, inbox, dashboard, Terminal, or a Claude view of a Claude session. Panes split the tab between them and can be rearranged; how they're arranged belongs to the tab.
 _Avoid_: Split (that's the act of dividing), window, tile
 
 **Needs you**:

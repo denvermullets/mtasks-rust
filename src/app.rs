@@ -194,6 +194,10 @@ pub enum Message {
     IssueAssigneeChanged(Option<String>),
     /// Issue form Project pick (local UUID; `None` = no project).
     IssueProjectChanged(Option<String>),
+    /// Issue form Project menu: drill into (or back out of) a level.
+    IssueProjectLevel(crate::views::issue_form::ProjectLevel),
+    /// Issue form Project menu: its search text changed.
+    IssueProjectQuery(String),
     /// "New Project" at the bottom of the issue form's Project list: open the
     /// project form, then come back to the issue form with it picked.
     IssueFormNewProject,
@@ -2810,16 +2814,12 @@ impl App {
             .unwrap_or_default();
         let choices = issue_form::Choices {
             members: self.members.iter().filter(|m| m.team_id == form_team).collect(),
-            projects: {
-                let mut list: Vec<(&Project, String)> = self
-                    .pickable_projects
-                    .iter()
-                    .map(|p| (p, display::project_label(p, form_team, &self.teams)))
-                    .collect();
-                // Home team's first; the query's team/name order is kept.
-                list.sort_by_key(|(p, _)| p.team_id != form_team);
-                list
-            },
+            projects: crate::views::project_menu::Scope::new(
+                &self.pickable_projects,
+                &self.teams,
+                form_team,
+                form.project_id.as_deref(),
+            ),
             // A new project goes to the selected team.
             can_create_project: self.selected_team_id.as_deref() == Some(form_team),
         };
@@ -4094,12 +4094,18 @@ impl App {
         let conn = self.db();
         let team_id = issue.team_id.clone();
         let lanes = queries::lanes_for_team(&conn, &team_id).unwrap_or_default();
-        // The home team's projects, then other synced teams' as `KEY · Name`.
-        let projects = display::labelled_projects(
-            queries::pickable_projects(&conn, &team_id).unwrap_or_default(),
-            &team_id,
-            &self.teams,
-        );
+        // The home team's open projects, then other synced teams' (drilled
+        // into, or found by search) as `KEY · Name`.
+        let projects = if field == Field::Project {
+            crate::views::project_menu::Scope::new(
+                &queries::pickable_projects(&conn, &team_id).unwrap_or_default(),
+                &self.teams,
+                &team_id,
+                issue.project_id.as_deref(),
+            )
+        } else {
+            crate::views::project_menu::Scope::default()
+        };
         let (labels, usage, current) = if field == Field::Labels {
             let labels = queries::labels_for_team(&conn, &team_id).unwrap_or_default();
             let mut usage: HashMap<String, usize> = HashMap::new();
@@ -4168,6 +4174,12 @@ impl App {
                 let _ = queries::forget_issue_ext_refs(&self.db(), &issue_id, true, false);
                 self.update_issue_by_id(&issue_id, |issue| issue.project_id = id);
                 return Task::none();
+            }
+            Choice::ProjectLevel(level) => {
+                if let Modal::PropertyPicker(ref mut state) = self.modal {
+                    state.set_project_level(level);
+                }
+                return iced::widget::operation::focus(property_picker::search_id());
             }
             Choice::Label(id) => id,
             Choice::CreateLabel(name) => {
@@ -7146,6 +7158,8 @@ impl App {
             Message::IssueFormMenuToggled(which) => {
                 if let Some(ref mut form) = self.issue_form {
                     form.open_menu = (form.open_menu != Some(which)).then_some(which);
+                    form.project_level = issue_form::ProjectLevel::Root;
+                    form.project_query.clear();
                     if form.open_menu.is_some() {
                         return self.form_menu_opened(crate::form_focus::MenuId::Issue(which));
                     }
@@ -7214,6 +7228,21 @@ impl App {
                     form.ext_project_label = None;
                     form.open_menu = None;
                 }
+            }
+            Message::IssueProjectLevel(level) => {
+                if let Some(ref mut form) = self.issue_form {
+                    form.project_level = level;
+                    form.project_query.clear();
+                    form.open_menu = Some(issue_form::FormMenu::Project);
+                }
+                return self.form_menu_opened(crate::form_focus::MenuId::Issue(issue_form::FormMenu::Project));
+            }
+            Message::IssueProjectQuery(query) => {
+                if let Some(ref mut form) = self.issue_form {
+                    form.project_query = query;
+                }
+                // The cursor goes to the first match.
+                return self.form_menu_cursor_to_top();
             }
             Message::IssueFormNewProject => {
                 if let Some(ref mut form) = self.issue_form {
@@ -11367,7 +11396,7 @@ impl App {
             Modal::PropertyPicker(state) if state.in_sidebar => None,
             Modal::PropertyPicker(state) => {
                 let window = iced::Size::new(self.window_width, self.window_height);
-                modal_layer(property_picker::view(state, window)).into()
+                modal_layer(property_picker::view(state, window))
             }
             Modal::MoveTeam(issue_id) => {
                 let source = self

@@ -3,7 +3,7 @@ use crate::views::{checkbox, text};
 use iced::{Alignment, Border, Element, Length, Theme};
 
 use crate::app::Message;
-use jait_core::models::{Issue, Label, Lane, Member, Priority, Project};
+use jait_core::models::{Issue, Label, Lane, Member, Priority};
 use crate::theme::{self as t, radius, space, type_scale};
 use crate::views::dropdown::dropdown;
 use crate::form_focus::{self, MenuId, Stop};
@@ -51,6 +51,10 @@ pub struct IssueFormState {
     pub suggest: Option<jait_core::mentions::SuggestState>,
     /// The property chip whose dropdown is open.
     pub open_menu: Option<FormMenu>,
+    /// The project menu's level (home projects, other teams, one team's).
+    pub project_level: ProjectLevel,
+    /// The project menu's search text: filters the level as you type.
+    pub project_query: String,
     /// The keyboard's chip and menu cursor (Tab, arrows).
     pub keys: form_focus::Keys,
 }
@@ -88,6 +92,8 @@ impl IssueFormState {
             error: None,
             suggest: None,
             open_menu: None,
+            project_level: ProjectLevel::Root,
+            project_query: String::new(),
             keys: form_focus::Keys::default(),
         }
     }
@@ -137,6 +143,8 @@ impl IssueFormState {
             error: None,
             suggest: None,
             open_menu: None,
+            project_level: ProjectLevel::Root,
+            project_query: String::new(),
             keys: form_focus::Keys::default(),
         }
     }
@@ -203,30 +211,32 @@ fn estimate_options(current: Option<f64>) -> Vec<EstimateOption> {
     opts
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProjectOption {
-    None,
-    Project { id: String, name: String },
-    /// The web list's "New Project" link at the bottom.
-    New,
-}
+pub use crate::views::project_menu::ProjectLevel;
 
-impl std::fmt::Display for ProjectOption {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ProjectOption::None => write!(f, "No project"),
-            ProjectOption::Project { name, .. } => write!(f, "{name}"),
-            ProjectOption::New => write!(f, "+ New Project"),
-        }
+/// The project menu's rows (`project_menu`), then "+ New Project" on the
+/// first level when the team can make one.
+fn project_rows(form: &IssueFormState, choices: &Choices<'_>) -> Vec<(String, bool, Message)> {
+    use crate::views::project_menu::Row;
+    let current = form.project_id.as_deref();
+    let mut rows: Vec<(String, bool, Message)> = choices
+        .projects
+        .rows(&form.project_level, &form.project_query, current)
+        .into_iter()
+        .map(|row| match row {
+            Row::NoProject => ("No project".to_string(), current.is_none(), Message::IssueProjectChanged(None)),
+            Row::Project { id, label } => {
+                (label, current == Some(id.as_str()), Message::IssueProjectChanged(Some(id)))
+            }
+            Row::Level { to, label } => (label, false, Message::IssueProjectLevel(to)),
+        })
+        .collect();
+    if choices.can_create_project
+        && form.project_level == ProjectLevel::Root
+        && form.project_query.trim().is_empty()
+    {
+        rows.push(("+ New Project".to_string(), false, Message::IssueFormNewProject));
     }
-}
-
-fn project_message(opt: ProjectOption) -> Message {
-    match opt {
-        ProjectOption::None => Message::IssueProjectChanged(None),
-        ProjectOption::Project { id, .. } => Message::IssueProjectChanged(Some(id)),
-        ProjectOption::New => Message::IssueFormNewProject,
-    }
+    rows
 }
 
 /// The rows of `which`'s dropdown, in order: label, whether it is the
@@ -261,29 +271,7 @@ pub fn menu_options(
             )
         }))
         .collect(),
-        FormMenu::Project => {
-            let mut opts: Vec<ProjectOption> = std::iter::once(ProjectOption::None)
-                .chain(
-                    choices
-                        .projects
-                        .iter()
-                        .map(|(p, label)| ProjectOption::Project { id: p.id.clone(), name: label.clone() }),
-                )
-                .collect();
-            if choices.can_create_project {
-                opts.push(ProjectOption::New);
-            }
-            opts.into_iter()
-                .map(|o| {
-                    let current = match (&o, &form.project_id) {
-                        (ProjectOption::None, None) => true,
-                        (ProjectOption::Project { id, .. }, Some(sel)) => id == sel,
-                        _ => false,
-                    };
-                    (o.to_string(), current, project_message(o))
-                })
-                .collect()
-        }
+        FormMenu::Project => project_rows(form, choices),
         FormMenu::Estimate => estimate_options(form.estimate)
             .into_iter()
             .map(|o| (o.to_string(), o.0 == form.estimate, Message::IssueEstimateChanged(o.0)))
@@ -305,10 +293,16 @@ pub fn menu_options(
 /// Project" can make one for this issue's team.
 pub struct Choices<'a> {
     pub members: Vec<&'a Member>,
-    /// Pickable projects with their label (`KEY · Name` for another team's),
-    /// the home team's first.
-    pub projects: Vec<(&'a Project, String)>,
+    pub projects: crate::views::project_menu::Scope,
     pub can_create_project: bool,
+}
+
+/// The project menu's search field.
+const PROJECT_SEARCH_KEY: &str = "issue-form-project-search";
+
+/// The project menu's search field `Id`: it takes focus when the menu opens.
+pub fn project_search_id() -> iced::widget::Id {
+    crate::undo_input::id(PROJECT_SEARCH_KEY)
 }
 
 /// Web order: "No priority" first.
@@ -335,6 +329,8 @@ const ICON_PAPERCLIP: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" fill="n
 const MENU_WIDTH: f32 = 200.0;
 /// The label picker's width.
 const LABEL_MENU_WIDTH: f32 = 320.0;
+/// The project menu's width: room for `KEY · Name` and the search field.
+const PROJECT_MENU_WIDTH: f32 = 280.0;
 
 /// The description's height until it outgrows it.
 const DESCRIPTION_MIN_HEIGHT: f32 = 110.0;
@@ -407,7 +403,11 @@ pub fn page<'a>(
     // focused chip draws a ring; its open menu highlights the cursor row.
     let chip = |which: FormMenu, face: Element<'a, Message>| {
         let is_open = open == Some(which);
-        let width = if which == FormMenu::Labels { LABEL_MENU_WIDTH } else { MENU_WIDTH };
+        let width = match which {
+            FormMenu::Labels => LABEL_MENU_WIDTH,
+            FormMenu::Project => PROJECT_MENU_WIDTH,
+            _ => MENU_WIDTH,
+        };
         let cursor = is_open.then_some(keys.cursor.row);
         let menu = is_open.then(|| match which {
             FormMenu::Labels => form_page::label_menu(
@@ -415,6 +415,22 @@ pub fn page<'a>(
                 |l| form.selected_label_ids.contains(&l.id),
                 |l| Message::IssueLabelToggled(l.id.clone()),
                 cursor,
+            ),
+            // A typeahead: a search field over the level's rows.
+            FormMenu::Project => form_page::search_option_menu(
+                crate::undo_input::text_input(
+                    PROJECT_SEARCH_KEY,
+                    "Search projects...",
+                    &form.project_query,
+                    Message::IssueProjectQuery,
+                )
+                // Up/Down and Enter are left to the menu's keyboard.
+                .list_keys()
+                .size(type_scale::SM)
+                .padding([space::S1, space::S2]),
+                menu_options(form, which, lanes, labels, &choices),
+                cursor,
+                "No projects found.",
             ),
             _ => form_page::option_menu(menu_options(form, which, lanes, labels, &choices), cursor),
         });
@@ -447,11 +463,11 @@ pub fn page<'a>(
         .unwrap_or_else(|| "No assignee".to_string());
     let assignee = chip(FormMenu::Assignee, form_page::chip_face(ICON_USER, assignee_name));
 
-    let project_name = choices
-        .projects
-        .iter()
-        .find(|(p, _)| Some(&p.id) == form.project_id.as_ref())
-        .map(|(_, label)| label.clone())
+    let project_name = form
+        .project_id
+        .as_deref()
+        .and_then(|id| choices.projects.label(id))
+        .map(str::to_string)
         .or_else(|| form.project_id.is_none().then(|| form.ext_project_label.clone()).flatten())
         .unwrap_or_else(|| "No project".to_string());
     let project = chip(FormMenu::Project, form_page::chip_face(ICON_PROJECT, project_name));
@@ -674,7 +690,7 @@ mod tests {
     #[test]
     fn single_choice_menus_mark_the_current_value() {
         let f = IssueFormState::new("l".into());
-        let choices = Choices { members: vec![], projects: vec![], can_create_project: true };
+        let choices = choices(&[], &[], true);
         let current = |which| {
             menu_options(&f, which, &[], &[], &choices).iter().position(|(_, c, _)| *c)
         };
@@ -685,6 +701,33 @@ mod tests {
         // "+ New Project" is offered last when the team can make one.
         let rows = menu_options(&f, FormMenu::Project, &[], &[], &choices);
         assert!(matches!(rows.last(), Some((_, false, Message::IssueFormNewProject))));
+    }
+
+    fn choices(ps: &[jait_core::models::Project], ts: &[jait_core::models::Team], create: bool) -> Choices<'static> {
+        Choices { members: vec![], projects: crate::views::project_menu::Scope::new(ps, ts, "h", None), can_create_project: create }
+    }
+
+    fn labels(rows: &[(String, bool, Message)]) -> Vec<&str> {
+        rows.iter().map(|(l, _, _)| l.as_str()).collect()
+    }
+
+    #[test]
+    fn the_project_menu_drills_into_other_teams_and_offers_new_project_only_on_top() {
+        let (ps, ts) = crate::views::project_menu::tests::fixture();
+        let choices = choices(&ps, &ts, true);
+        let mut f = IssueFormState::new("l".into());
+        let rows = menu_options(&f, FormMenu::Project, &[], &[], &choices);
+        assert_eq!(labels(&rows), ["No project", "alpha", "beta", "Other teams \u{203a}", "+ New Project"]);
+        assert!(rows[0].1, "No project is current");
+        assert!(matches!(&rows[3].2, Message::IssueProjectLevel(ProjectLevel::Teams)));
+        f.project_level = ProjectLevel::Team("z".into());
+        let rows = menu_options(&f, FormMenu::Project, &[], &[], &choices);
+        assert_eq!(labels(&rows), ["\u{2039} Back", "ZED \u{b7} zeta"]);
+        assert!(matches!(&rows[1].2, Message::IssueProjectChanged(Some(id)) if id == "zeta"));
+        // A search shows only matches, without "+ New Project".
+        f.project_level = ProjectLevel::Root;
+        f.project_query = "a".into();
+        assert_eq!(labels(&menu_options(&f, FormMenu::Project, &[], &[], &choices)), ["alpha", "beta", "OPS \u{b7} ops-board", "ZED \u{b7} zeta"]);
     }
 
     #[test]
