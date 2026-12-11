@@ -41,6 +41,10 @@ pub enum TermError {
     /// The Host refused or failed to create the Terminal.
     #[error("could not create the Terminal: {0}")]
     CreateFailed(String),
+    /// No new Tab: the desktop app isn't open, didn't answer, or couldn't
+    /// open one. The message is fit to show as is.
+    #[error("{0}")]
+    OpenTabFailed(String),
     /// The key is not one the Host can type (empty character, F13 and up).
     #[error("that key cannot be sent")]
     InvalidKey,

@@ -334,7 +334,7 @@ mod tests {
             json,
             serde_json::json!({
                 "host_id": "host-1",
-                "protocol": {"major": 1, "minor": 1},
+                "protocol": {"major": 1, "minor": 2},
                 "status": "online",
                 "terminals": [
                     {"id": "t-1", "state": "needs_you"},

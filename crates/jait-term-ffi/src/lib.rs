@@ -11,6 +11,7 @@
 mod changes;
 mod close;
 mod create;
+mod open_tab;
 mod replies;
 mod error;
 mod handshake;

@@ -290,3 +290,63 @@ async fn an_unknown_tab_is_refused_and_no_connection_is_not_connected() {
     r.connected().await;
     assert!(matches!(r.phone_create("nope", "x").await, Err(TermError::NoSuchTab)));
 }
+
+impl Rig {
+    /// Ask for a new Tab from the phone (blocking call, off the runtime).
+    fn phone_open_tab(&self, team: &str, project: Option<i64>) -> tokio::task::JoinHandle<Result<String, TermError>> {
+        let c = self.core.clone();
+        let team = team.to_string();
+        tokio::task::spawn_blocking(move || c.open_tab("mac-1".into(), team, project))
+    }
+
+    /// The desktop's next OpenTab request: (request id, team key, project).
+    async fn desktop_asked(&mut self) -> (String, String, Option<i64>) {
+        loop {
+            if let Event::OpenTab { request_id, team_key, project_remote_id } = self.desktop.next_event().await {
+                return (request_id, team_key, project_remote_id);
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_tab_opened_from_the_phone_takes_a_terminal_in_its_folder() {
+    let mut r = rig("opentab").await;
+    r.connected().await;
+    let asked = r.phone_open_tab("JRAN", Some(12));
+    let (request_id, team, project) = r.desktop_asked().await;
+    assert_eq!((team.as_str(), project), ("JRAN", Some(12)));
+    r.tab_with("t7", "JRAN", Some("/tmp/proj")).await;
+    let done = r.desktop.call(Call::TabOpened { request_id, tab_id: Some("t7".into()), error: None }).await;
+    assert!(matches!(done.outcome, Outcome::Ok(_)), "{done:?}");
+    assert_eq!(asked.await.unwrap().unwrap(), "t7");
+    let id = r.phone_create("t7", "JRAN").await.unwrap();
+    assert_eq!(r.host_cwd(&id).as_deref(), Some("/tmp/proj"));
+    r.until_tabs("row", |v| v.tabs.len() == 1 && v.tabs[0].terminals.len() == 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_tab_needs_the_desktop_app() {
+    let mut r = rig("opentab-nodesk").await;
+    let desktop = std::mem::replace(&mut r.desktop, TestClient::connect(r.host.as_ref().unwrap().socket_path()).await);
+    drop(desktop);
+    r.connected().await;
+    tokio::time::sleep(Duration::from_millis(100)).await; // the Host notices the desktop left
+    match r.phone_open_tab("JRAN", None).await.unwrap() {
+        Err(TermError::OpenTabFailed(m)) => assert!(m.contains("Open JAIT"), "{m}"),
+        other => panic!("expected OpenTabFailed, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_desktops_reason_reaches_the_phone() {
+    let mut r = rig("opentab-refused").await;
+    r.connected().await;
+    let asked = r.phone_open_tab("NOPE", None);
+    let (request_id, _, _) = r.desktop_asked().await;
+    r.desktop.call(Call::TabOpened { request_id, tab_id: None, error: Some("No team NOPE on this Mac".into()) }).await;
+    match asked.await.unwrap() {
+        Err(TermError::OpenTabFailed(m)) => assert_eq!(m, "No team NOPE on this Mac"),
+        other => panic!("expected OpenTabFailed, got {other:?}"),
+    }
+}

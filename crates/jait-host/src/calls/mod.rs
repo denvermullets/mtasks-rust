@@ -30,6 +30,7 @@ mod mouse;
 mod wheel;
 mod paste;
 mod retarget;
+mod open_tab;
 mod set_tabs;
 mod set_theme;
 mod rename;
@@ -67,6 +68,7 @@ pub fn is_local_only(call: &Call) -> bool {
             | Call::RemoveDevice { .. }
             | Call::Tailnet
             | Call::SetTheme { .. }
+            | Call::TabOpened { .. }
     )
 }
 
@@ -113,6 +115,12 @@ pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
         }
         Call::SetTabs { tabs } => set_tabs::handle(ctx, session, req.id, tabs).await,
         Call::ListTabs => set_tabs::list(ctx, req.id).await,
+        Call::OpenTab { team_key, project_remote_id } => {
+            open_tab::handle(ctx, session, req.id, team_key, project_remote_id).await
+        }
+        Call::TabOpened { request_id, tab_id, error } => {
+            open_tab::answered(ctx, req.id, request_id, tab_id, error).await
+        }
         Call::Stop { terminal_id, confirm } => stop::handle(ctx, session, req.id, terminal_id, confirm).await,
         Call::StopAll => stop_all::handle(ctx, session, req.id).await,
         Call::RestartToUpdate { confirm } => restart_to_update::handle(ctx, session, req.id, confirm).await,

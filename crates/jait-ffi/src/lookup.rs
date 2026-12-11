@@ -64,6 +64,19 @@ impl JaitCore {
         self.local_id_for_remote_id("projects", remote_id)
     }
 
+    /// The Rails (web) numeric id of the project stored locally as
+    /// `project_id`; `None` when it is unknown or not synced yet. Shared ids
+    /// are what another device understands (a phone asking the Mac for a Tab
+    /// on this project). Synchronous SQLite read: call it off the main thread.
+    pub fn project_remote_id(&self, project_id: String) -> Result<Option<i64>, CoreError> {
+        use rusqlite::OptionalExtension;
+        let conn = self.storage().open().map_err(|e| CoreError::Storage(e.to_string()))?;
+        conn.query_row("SELECT remote_id FROM projects WHERE id = ?1", [&project_id], |r| r.get::<_, Option<i64>>(0))
+            .optional()
+            .map(Option::flatten)
+            .map_err(|e| CoreError::Storage(e.to_string()))
+    }
+
     /// The summary for the member mentioned as `handle` (case-insensitive, a
     /// leading `@` is fine); `None` when no such member is stored locally.
     pub fn member_summary(&self, handle: String) -> Result<Option<MemberSummary>, CoreError> {
@@ -156,5 +169,9 @@ mod tests {
         assert_eq!(core.issue_id_for_remote_id(999).unwrap(), None);
         assert_eq!(core.issue_id_for_remote_id(77).unwrap(), None);
         assert_eq!(core.project_id_for_remote_id(41).unwrap(), None);
+        // And back: the local project row to its web id.
+        let local = core.project_id_for_remote_id(77).unwrap().unwrap();
+        assert_eq!(core.project_remote_id(local).unwrap(), Some(77));
+        assert_eq!(core.project_remote_id("nope".into()).unwrap(), None);
     }
 }

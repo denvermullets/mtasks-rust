@@ -32,4 +32,4 @@ pub use jait_host_client::connection::{Event, Handle};
 pub use jait_host_client::{approve, attach, devices, holder, pair, report, resume, roster, tabs, terminals};
 pub use connection::stream;
 pub use spawn::{owns_host, stop_owned, wait_until_gone};
-pub use link::{Answer, HostState, Link, Pending};
+pub use link::{Answer, HostState, Link, Pending, TabRequest};

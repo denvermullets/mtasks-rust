@@ -300,9 +300,39 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         new_cwd: Option<String>,
     },
+    /// Ask the desktop app to open a new Tab on a team, on one of its
+    /// projects' page when `project_remote_id` is set. Both are
+    /// shared ids (the team's key, the project's server id) since local ids
+    /// differ per device. The Host relays it as [`Event::OpenTab`] and answers
+    /// [`OpenTabResult`] once the desktop has opened the Tab and stored the
+    /// new Tab list. `Refused` when the desktop app isn't connected or didn't
+    /// answer in time, or when it couldn't open the Tab (unknown team, ...).
+    OpenTab {
+        team_key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_remote_id: Option<i64>,
+    },
+    /// The desktop's answer to [`Event::OpenTab`] (local socket only): the new
+    /// Tab's id, or why it couldn't open one. Send it after the `set_tabs`
+    /// that lists the Tab. Answers `Done {}`; an unknown or expired
+    /// `request_id` is `NotFound`.
+    TabOpened {
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// A call from a newer client. Never sent; decodes to "ignore".
     #[serde(other)]
     Unknown,
+}
+
+/// Result of [`Call::OpenTab`]: the Tab the desktop opened, already in the
+/// Host's Tab list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenTabResult {
+    pub tab_id: String,
 }
 
 /// One Tab as the desktop describes it. `team` / `project` are the Tab's
@@ -638,6 +668,15 @@ pub enum Event {
     /// A pending pairing is over (approved, denied, timed out or the device
     /// left): the desktop closes its Approve dialog for `pairing_id`.
     PairingEnded { pairing_id: String },
+    /// A client asked for a new Tab ([`Call::OpenTab`]); desktop only. The
+    /// desktop opens it, sends `set_tabs`, then answers with
+    /// [`Call::TabOpened`] carrying `request_id`.
+    OpenTab {
+        request_id: String,
+        team_key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_remote_id: Option<i64>,
+    },
     /// An event from a newer Host. Never sent; decodes to "ignore".
     #[serde(other)]
     Unknown,
@@ -1146,6 +1185,31 @@ mod tests {
             ],
         };
         assert_eq!(Response::ok(4, &r).result_as::<ForegroundPidResult>(), Some(r));
+    }
+
+    #[test]
+    fn open_tab_roundtrips() {
+        let call = Call::OpenTab { team_key: "JRAN".into(), project_remote_id: Some(42) };
+        let req = Request::new(9, call.clone());
+        let v: Value = serde_json::from_str(&req.encode()).unwrap();
+        assert_eq!(v["type"], "open_tab");
+        assert_eq!(v["team_key"], "JRAN");
+        assert_eq!(v["project_remote_id"], 42);
+        assert_eq!(Request::decode(&req.encode()).unwrap(), Decoded::Message(req));
+
+        let answer = Call::TabOpened { request_id: "r".into(), tab_id: Some("t".into()), error: None };
+        let req = Request::new(10, answer);
+        assert_eq!(Request::decode(&req.encode()).unwrap(), Decoded::Message(req));
+
+        let ev = Event::OpenTab { request_id: "r".into(), team_key: "JRAN".into(), project_remote_id: None };
+        let text = ServerMessage::Event(ev.clone()).encode();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "open_tab");
+        assert!(v.get("project_remote_id").is_none());
+        assert_eq!(ServerMessage::decode(&text).unwrap(), Decoded::Message(ServerMessage::Event(ev)));
+
+        let r = OpenTabResult { tab_id: "t".into() };
+        assert_eq!(Response::ok(11, &r).result_as::<OpenTabResult>(), Some(r));
     }
 
     #[test]

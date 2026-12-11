@@ -668,9 +668,13 @@ impl App {
         let set = self.tab_set.as_ref()?;
         let key = set.active_key();
         let mut scope = tab_state::panel_scope(set.active_id(), key)?;
-        // A Tab on a project's page starts its Terminals in the project's folder.
-        if let View::ProjectDetail(project) = &self.view {
-            scope.project.get_or_insert_with(|| project.clone());
+        // A Tab on a project's page starts its Terminals in the project's
+        // folder. The page, not the view: an issue opened from the project,
+        // or the project's dependency map, is still on the project's page
+        // (the same rule `send_host_tabs` gives the Host for the phone).
+        let page = tab_state::stored_page(key, &self.view, self.open_view.as_ref(), self.detail_from_page.as_ref());
+        if let crate::tabs::Page::Project(project) = page {
+            scope.project.get_or_insert(project);
         }
         Some(scope)
     }

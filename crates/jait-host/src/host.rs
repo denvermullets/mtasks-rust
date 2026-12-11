@@ -47,6 +47,8 @@ pub struct Ctx {
     pub tailnet: crate::tailnet::Tailnet,
     /// Live device connections, so removing a device can end them (JRST-857).
     pub device_sessions: crate::device_sessions::DeviceSessions,
+    /// Devices' `open_tab` requests waiting on the desktop, and whether one is connected.
+    pub tab_requests: crate::tab_requests::TabRequests,
     /// The deadline for an unauthenticated peer's upgrade + `hello` (tests shorten it).
     hello_timeout: Mutex<std::time::Duration>,
 }
@@ -245,6 +247,7 @@ impl Host {
             update_waiting: Default::default(),
             tailnet: Default::default(),
             device_sessions: Default::default(),
+            tab_requests: Default::default(),
             hello_timeout: Mutex::new(crate::session::HELLO_TIMEOUT),
         });
         crate::live::spawn_reaper(&ctx, exits);

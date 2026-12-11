@@ -2,6 +2,8 @@
 
 > ADR numbers follow the desktop repo (mtasks-rusty), which keeps a copy of this record.
 
+> Amended by ADR 0026: a phone may also ask the desktop app for a new Tab, so a project with no open Tab can get a Terminal.
+
 A Terminal always belongs to a desktop Tab (ADR 0004), and phone Tabs own no Terminals (ADR 0016). ADR 0007 already lets a Paired device start a Terminal in an existing desktop Tab, with Tabs created only on the desktop. This record settles how the phone does that, and what it may do to a Terminal afterwards. Decided in JRAN-136, under the map JRAN-1 (Map: Android app).
 
 Most of the protocol already exists in `jait-host`. The desktop mirrors its Tab list to the Host with `set_tabs` (local only). The Host stores the list, so it outlives the desktop app, pushes changes as `Event::Tabs`, and serves `list_tabs` to any client. A device may call `create` (into a Tab), `rename` and `close`. Each roster entry carries `tab_id`, name, state, busy, `input_holder`, `need`, `position` and `sidebar` (program, branch).

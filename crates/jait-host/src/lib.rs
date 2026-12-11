@@ -32,4 +32,5 @@ pub mod pairing;
 pub mod session;
 pub mod sleep;
 pub mod status;
+pub mod tab_requests;
 pub mod testing;

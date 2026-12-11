@@ -228,6 +228,8 @@ pub async fn serve<S>(
         out,
     };
     // A device connection can be ended from outside (removed, unpaired, voided).
+    // While it lives, a desktop connection can be asked to open Tabs.
+    let _desktop = (session.client == ClientKind::Desktop).then(|| ctx.tab_requests.desktop_connected());
     let mut kill = match &session.device_id {
         Some(device) => Some(ctx.device_sessions.register(session.id, device)),
         None => None,
@@ -293,6 +295,8 @@ pub async fn serve<S>(
                 // Who is asking to pair is for the owner at the Mac only.
                 Ok(Event::Pairing { .. } | Event::PairingEnded { .. })
                     if session.client == ClientKind::Device => {}
+                // Only the desktop app opens Tabs.
+                Ok(Event::OpenTab { .. }) if session.client == ClientKind::Device => {}
                 Ok(event) => {
                     if let Event::RosterDelta { revision, .. } = &event { sent = *revision; }
                     let text = ServerMessage::Event(event).encode();

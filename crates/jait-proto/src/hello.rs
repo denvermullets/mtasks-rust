@@ -14,7 +14,7 @@ use crate::control::{ClientKind, Revision};
 /// Protocol major version this build speaks. Bump on a breaking change.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// Protocol minor version this build speaks. Minors only add things.
-pub const PROTOCOL_MINOR: u32 = 1;
+pub const PROTOCOL_MINOR: u32 = 2;
 
 /// Snapshot formats this build reads, oldest first. Format 1 is libghostty's snapshot stream
 /// (`jait_term::snapshot`, docs/adr/0009). VT re-emit is always available and needs no entry.

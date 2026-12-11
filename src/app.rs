@@ -36,6 +36,7 @@ use crate::views::{
 
 mod form_keys;
 mod claude_wiring;
+mod host_open_tab;
 mod host_terminals;
 mod tab_update;
 mod updater_wiring;
@@ -652,6 +653,11 @@ pub enum Message {
     Claude(crate::claude::watcher::Output),
     /// The Terminal Host connection.
     HostClient(crate::host_client::Event),
+    /// A device asked for a new Tab: open it (`host_open_tab`).
+    HostOpenTab(crate::host_client::TabRequest),
+    /// The asked-for Tab is open and its list sent: answer the Host with its
+    /// id (or why there is none), by request id.
+    HostTabOpened(String, Result<String, String>),
     /// Retry from the Terminal panel's Host-down state.
     HostRetry,
     /// JRST-843: restart the Host from the "need a restart to update" screen.
@@ -9443,6 +9449,7 @@ impl App {
                     self.terminals.host_notify(&b.terminal_id, b.title, b.body);
                 }
                 self.post_terminal_alerts();
+                let opens = self.host_tab_requests();
                 // The watcher hears of a roster change or a new pid; a no-op
                 // when neither moved the list it was last sent.
                 let pids_changed = self.host_foreground_step(&answers);
@@ -9451,10 +9458,12 @@ impl App {
                     None => Task::none(),
                 };
                 if changed || reconnect || pids_changed {
-                    return Task::batch([replay, git_refresh, self.claude_sync()]);
+                    return Task::batch([replay, git_refresh, opens, self.claude_sync()]);
                 }
-                return Task::batch([replay, git_refresh]);
+                return Task::batch([replay, git_refresh, opens]);
             }
+            Message::HostOpenTab(req) => return self.host_open_tab(req),
+            Message::HostTabOpened(request_id, answer) => return self.host_tab_answer(request_id, answer),
             Message::HostRestartToUpdate => self.host_restart_to_update(false),
             Message::HostRestartToUpdateConfirmed => self.host_restart_to_update(true),
             Message::HostRetry => {

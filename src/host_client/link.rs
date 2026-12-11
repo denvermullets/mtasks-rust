@@ -91,6 +91,8 @@ pub struct HostState {
     notifies: Vec<Banner>,
     /// The Host said the Paired device list changed (JRST-856).
     devices_changed: bool,
+    /// A device asked for a new Tab (`open_tab`), waiting for the app.
+    tab_requests: Vec<TabRequest>,
     /// Devices waiting for the user's Approve / Deny (JRST-855).
     approvals: super::approve::Approvals,
     /// The git bars the Host last sent (JRST-832); cleared with the connection.
@@ -105,6 +107,15 @@ pub struct HostState {
 /// How long after [`HostState::expect_stop`] a dropped connection still counts
 /// as the planned one.
 const PLANNED_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A device asked for a new Tab on a team (and project), by shared ids.
+/// Answer with `Call::TabOpened` carrying `request_id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabRequest {
+    pub request_id: String,
+    pub team_key: String,
+    pub project_remote_id: Option<i64>,
+}
 
 /// One `notify` event: post a Mac banner for the Host Terminal `terminal_id`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +140,7 @@ impl HostState {
             failing: false,
             notifies: Vec::new(),
             devices_changed: false,
+            tab_requests: Vec::new(),
             approvals: Default::default(),
             git: Default::default(),
             update_waiting: false,
@@ -281,6 +293,8 @@ impl HostState {
         self.git.clear();
         self.approvals.link_lost();
         self.update_waiting = false;
+        // The Host forgot them with the connection: an answer finds nothing.
+        self.tab_requests.clear();
         self.pending.clear();
         self.answers.clear();
         self.import_tried = false;
@@ -318,6 +332,11 @@ impl HostState {
     /// True once per `DevicesChanged` event (JRST-856).
     pub fn take_devices_changed(&mut self) -> bool {
         std::mem::take(&mut self.devices_changed)
+    }
+
+    /// New-Tab requests the Host relayed since the last call, oldest first.
+    pub fn take_tab_requests(&mut self) -> Vec<TabRequest> {
+        std::mem::take(&mut self.tab_requests)
     }
 
     /// Banners the Host sent since the last call, oldest first.
@@ -401,6 +420,10 @@ impl HostState {
                 false
             }
             Event::Host(Wire::Git { terminal_id, repo }) => self.git.apply(&terminal_id, repo),
+            Event::Host(Wire::OpenTab { request_id, team_key, project_remote_id }) => {
+                self.tab_requests.push(TabRequest { request_id, team_key, project_remote_id });
+                false
+            }
             Event::Host(Wire::DevicesChanged {}) => {
                 self.devices_changed = true;
                 false
