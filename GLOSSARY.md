@@ -135,6 +135,28 @@ _Avoid_: Start date (a project's date), first run
 The state of a Recurring issue that creates no issues until it is resumed. Pausing keeps the schedule; the opposite state is Active.
 _Avoid_: Disabled, inactive, stopped
 
+### Appearance
+
+**Theme**:
+One of the desktop's named sets of colors, shared by the phone under the same name and key (every desktop theme, Nervosa included). Each is either light or dark. The Terminal's colors always come from the current Theme.
+_Avoid_: Color scheme, skin, Terminal theme (there's no separate one)
+
+**Theme mode**:
+The phone's System, Light or Dark setting. It picks which of the two Theme slots is in use; System follows Android's dark mode.
+_Avoid_: Theme (that's the named colors), dark mode (that's Android's)
+
+**Light theme / Dark theme**:
+The phone's two Theme slots: the light Theme to use in light mode and the dark Theme to use in dark mode. Each slot only holds Themes of its own kind. They're chosen on the phone and never synced.
+_Avoid_: Day/night theme, primary theme
+
+**UI font**:
+The typeface for all of the phone's text outside a Terminal, chosen from the desktop's fonts under the same names and keys. It's chosen on the phone and never synced.
+_Avoid_: App font, system font (System is one of the choices: Android's own)
+
+**Terminal font**:
+The monospace typeface a phone Terminal draws in, chosen from the desktop's monospace fonts, together with its size. It's separate from the UI font, chosen on the phone and never synced. Pinching on any Terminal changes the size.
+_Avoid_: Mono font, code font
+
 ### Terminals
 
 **Terminal**:
