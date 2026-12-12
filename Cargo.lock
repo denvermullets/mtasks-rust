@@ -2587,6 +2587,7 @@ dependencies = [
  "chrono",
  "jait-core",
  "jait-data",
+ "jait-theme",
  "jni 0.21.1",
  "rusqlite",
  "rustls-platform-verifier",
