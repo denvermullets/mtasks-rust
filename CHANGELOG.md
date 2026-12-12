@@ -1,5 +1,12 @@
-<!-- last-sha: 1fc5f66a080247c3ff04f3de13ab0c29db546d93 -->
+<!-- last-sha: 3758f932146a382f87cb2cd2544cb894652e2e3a -->
 # What's new
+
+## 0.25.1 · 2026-12-12
+- **Pick a project from any team.** The Project picker on the issue form and issue page now opens a menu with a search field: it lists No project and your team's projects, with Other teams › to drill into another team's. Typing searches every team's projects at once. Completed and cancelled projects are hidden unless the issue is already in one.
+- **The window opens where you left it.** JAIT remembers the window's last size and position and reopens there.
+- **Start a Terminal from your phone in a new Tab.** A paired phone can ask your Mac to open a Tab for a team or project, and its Terminal starts in that Tab's saved folder. Typing from a phone also keeps up better on a slow connection.
+- **Exited Terminals close.** A Terminal whose shell exits on its own (`exit` or Ctrl-D) now closes, Pane and all, instead of waiting for you to Restart it.
+- **Inbox and git bar fixes.** Opening the Inbox now switches to its own Tab instead of replacing the page you were on. Clicking the git bar's counts opens the changed-files list again, the bar says "conflicts" rather than "conflicted", and long paths in the changed-files list scroll sideways instead of hiding the line counts.
 
 ## 0.25.0 · 2026-12-10
 - **Terminals keep running after you quit.** Terminals now run in a small background helper rather than inside the app, so quitting JAIT, or the app crashing, no longer ends them. Reopen JAIT and they're where you left them, scrollback included. The first time, JAIT asks whether to keep Terminals running in the background and adds a helper under System Settings → Login Items. Choose Not now and Terminals run only while the app is open. You can change this, or Stop all Terminals, in Settings at any time. While any Terminal is running, your Mac won't go to sleep on its own.

@@ -31,7 +31,7 @@ qrcode = { version = "0.15", default-features = false }
 
 [package]
 name = "mtasks-rusty"
-version = "0.25.0"
+version = "0.25.1"
 edition = "2021"
 default-run = "JAIT"
 
@@ -112,7 +112,7 @@ objc2-foundation = { version = "0.2", default-features = false, features = ["NSS
 [package.metadata.bundle]
 name = "JAIT"
 identifier = "com.jait.desktop"
-version = "0.25.0"
+version = "0.25.1"
 short_description = "JAIT desktop companion"
 category = "public.app-category.productivity"
 # Generated from assets/appicon-default.svg by scripts/build-icon.sh.
