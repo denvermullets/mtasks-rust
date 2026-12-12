@@ -47,6 +47,7 @@ mod labels;
 mod issue_commands;
 mod session;
 mod suggest;
+mod theme;
 
 pub use drawer::{DrawerDashboard, DrawerProject, DrawerSection, DrawerSectionKind, DrawerTeam, DrawerTree};
 pub use board::{Board, BoardCard, BoardCardLabel, BoardGroup, GroupIcon};
