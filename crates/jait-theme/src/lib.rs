@@ -4,6 +4,9 @@
 
 use jait_core::models::{Priority, ProjectStatus};
 
+mod term;
+pub use term::{term_theme, Rgb, TermPalette};
+
 /// A float RGBA colour, components 0.0 to 1.0 (the same maths the desktop's Iced
 /// `Color` used, so results stay pixel-identical).
 #[derive(Debug, Clone, Copy, PartialEq)]
