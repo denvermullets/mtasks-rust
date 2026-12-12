@@ -5,7 +5,7 @@
 //! entries 16-255 stay standard.
 use super::types::{Rgb, TermTheme};
 use crate::theme::{self, Tokens};
-use iced::Color;
+use jait_theme::Color;
 
 /// Red, green, yellow, blue, magenta, cyan.
 const TW_400: [Rgb; 6] = hues(["f87171", "4ade80", "facc15", "60a5fa", "c084fc", "22d3ee"]);
@@ -128,7 +128,7 @@ mod tests {
 
     #[test]
     fn non_black_colours_have_4_5_contrast_on_every_theme() {
-        let color = |c: Rgb| Color::from_rgb8(c[0], c[1], c[2]);
+        let color = |c: Rgb| iced::Color::from_rgb8(c[0], c[1], c[2]);
         let mut low = vec![];
         for t in theme::THEMES.iter() {
             let p = term_theme(t);
