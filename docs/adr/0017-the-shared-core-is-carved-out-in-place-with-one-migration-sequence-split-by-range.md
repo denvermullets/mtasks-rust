@@ -30,7 +30,7 @@ There is **one runner** in `jait-data` and **one `schema_migrations` table**. Th
 
 ## Terminal line
 
-A new UI-free crate, **`jait-host-client`**, takes the Host client logic from `host_client/` (connection, attach, holder, roster, pair, devices, terminals, tabs, resume, report). The iced subscription glue (`connection.rs`, `link.rs`, `mod.rs`), `quit`, `login_item`, `update` and `foreground`/`background` stay on desktop. `jait-term-ffi` wraps `jait-host-client` + `jait-term` + `jait-proto`. `terminal/` (panes, panels, chips, palette) stays desktop-only. This extraction happens in the Terminal companion phase, not before `core-v0.1.0`.
+A new UI-free crate, **`jait-host-client`**, takes the Host client logic from `host_client/` (connection, attach, holder, roster, pair, devices, terminals, tabs, resume, report). The iced subscription glue (`connection.rs`, `link.rs`, `mod.rs`), `quit`, `login_item`, `update` and `foreground`/`background` stay on desktop. `jait-term-ffi` wraps `jait-host-client` + `jait-term` + `jait-proto`. `terminal/` (panes, panels, chips, palette) stays desktop-only (except the palette maths, `term_theme`, which moves to `jait-theme` under ADR 0027). This extraction happens in the Terminal companion phase, not before `core-v0.1.0`.
 
 ## Considered Options
 
