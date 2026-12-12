@@ -2657,6 +2657,7 @@ dependencies = [
  "jait-host-client",
  "jait-proto",
  "jait-term",
+ "jait-theme",
  "rustls",
  "rustls-platform-verifier",
  "serde",

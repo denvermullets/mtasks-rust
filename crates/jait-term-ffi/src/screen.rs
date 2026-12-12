@@ -145,8 +145,17 @@ fn rgb(c: [u8; 3]) -> u32 {
     (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32
 }
 
-/// The theme every attached Terminal starts with (the grid carries resolved
-/// colours, so a later `set_theme` call can change it).
+/// A Theme key's Terminal palette as the engine's theme (an unknown key is the default Theme).
+fn theme_for_key(key: &str) -> TermTheme {
+    let p = jait_theme::term_theme(&jait_theme::THEMES[jait_theme::index_for_key(key)]);
+    TermTheme { fg: p.fg, bg: p.bg, cursor: p.cursor, selection: p.selection, light: p.light, ansi: p.ansi }
+}
+
+/// The current theme, shared by the store and every Terminal actor.
+type SharedTheme = Arc<Mutex<TermTheme>>;
+
+/// A fixed theme for tests that do not care about colours.
+#[cfg(test)]
 fn default_theme() -> TermTheme {
     let ansi: [[u8; 3]; 16] = [
         [0x1d, 0x1f, 0x21],
@@ -201,6 +210,8 @@ pub(crate) struct Machine {
     terminal_id: String,
     shared: Arc<Shared>,
     emitter: Emitter,
+    /// The current Theme's palette: Emulators built from a snapshot or re-emit start in it.
+    theme: SharedTheme,
     pub(crate) emu: Option<Emulator>,
     frame: Option<TermFrame>,
     asm: Assembler,
@@ -225,12 +236,13 @@ pub(crate) struct Machine {
 }
 
 impl Machine {
-    fn new(host_id: String, terminal_id: String, shared: Arc<Shared>, emitter: Emitter) -> Self {
+    fn new(host_id: String, terminal_id: String, shared: Arc<Shared>, emitter: Emitter, theme: SharedTheme) -> Self {
         Self {
             host_id,
             terminal_id,
             shared,
             emitter,
+            theme,
             emu: None,
             frame: None,
             asm: Assembler::new(),
@@ -243,6 +255,23 @@ impl Machine {
             reemit_size: None,
             reemit: None,
         }
+    }
+
+    fn current_theme(&self) -> TermTheme {
+        self.theme.lock().unwrap().clone()
+    }
+
+    /// Recolor the live Emulator (and a re-emit being replayed) and make Kotlin redraw.
+    fn apply_theme(&mut self) {
+        let t = self.current_theme();
+        if let Some(emu) = &mut self.emu {
+            emu.set_theme(&t);
+        }
+        if let Some((emu, _)) = &mut self.reemit {
+            emu.set_theme(&t);
+        }
+        self.frame = None;
+        self.changed();
     }
 
     fn changed(&self) {
@@ -354,7 +383,7 @@ impl Machine {
     fn reemit_part(&mut self, seq: u64, end: bool, data: &[u8]) {
         if !matches!(&self.reemit, Some((_, s)) if *s == seq) {
             let size = self.reemit_size.unwrap_or(Size { cols: 80, rows: 24, cell_w: 8, cell_h: 16 });
-            let mut emu = Emulator::new(size.cols, size.rows, SCROLLBACK_ROWS, &default_theme(), |_| {}, |_| {});
+            let mut emu = Emulator::new(size.cols, size.rows, SCROLLBACK_ROWS, &self.current_theme(), |_| {}, |_| {});
             apply_resize(Some(&mut emu), size);
             self.reemit = Some((emu, seq));
         }
@@ -401,7 +430,7 @@ impl Machine {
             Ok(Progress::Pending) => {}
             Ok(Progress::Ready) => {
                 let prefix = self.asm.bytes().to_vec();
-                match Emulator::from_snapshot_ready(&prefix, SCROLLBACK_ROWS, &default_theme(), |_| {}, |_| {}) {
+                match Emulator::from_snapshot_ready(&prefix, SCROLLBACK_ROWS, &self.current_theme(), |_| {}, |_| {}) {
                     Ok(emu) => {
                         self.install(emu, f.seq);
                         self.history_pending = true;
@@ -409,7 +438,7 @@ impl Machine {
                     Err(e) => self.fail(format!("bad snapshot: {e}")),
                 }
             }
-            Ok(Progress::Done(bytes)) => match Emulator::from_snapshot(&bytes, SCROLLBACK_ROWS, &default_theme(), |_| {}, |_| {}) {
+            Ok(Progress::Done(bytes)) => match Emulator::from_snapshot(&bytes, SCROLLBACK_ROWS, &self.current_theme(), |_| {}, |_| {}) {
                 Ok(mut emu) => {
                     for later in std::mem::take(&mut self.backlog) {
                         match later {
@@ -556,11 +585,21 @@ pub(crate) struct ScreenStore {
     host_names: Mutex<HashMap<String, String>>,
     /// C13: which Hosts sent a VT re-emit (the "update JAIT" flag).
     pub(crate) notices: Arc<crate::version::Notices>,
+    theme: SharedTheme,
 }
 
 impl ScreenStore {
     pub(crate) fn new(emitter: Emitter) -> Self {
-        Self { inner: Default::default(), notices: Arc::new(crate::version::Notices::new(emitter.clone())), emitter, device_name: Default::default(), host_names: Default::default() }
+        Self { theme: Arc::new(Mutex::new(theme_for_key(jait_theme::DEFAULT_THEME_KEY))), inner: Default::default(), notices: Arc::new(crate::version::Notices::new(emitter.clone())), emitter, device_name: Default::default(), host_names: Default::default() }
+    }
+
+    /// Store the Theme's palette and recolor every attached Terminal.
+    pub(crate) fn set_theme(&self, key: &str) {
+        let inner = self.inner.lock().unwrap();
+        *self.theme.lock().unwrap() = theme_for_key(key);
+        for a in inner.actors.values() {
+            a.owner.post(|m| m.apply_theme());
+        }
     }
 
     fn attach(&self, host_id: &str, terminal_id: &str) -> Result<(), TermError> {
@@ -598,8 +637,8 @@ impl ScreenStore {
             has_screen: AtomicBool::new(false),
             seq: AtomicU64::new(0),
         });
-        let (h, t, s, e) = (host_id.to_string(), terminal_id.to_string(), shared.clone(), self.emitter.clone());
-        let owner = Owner::spawn("jait-term-screen", move || Machine::new(h, t, s, e))
+        let (h, t, s, e, th) = (host_id.to_string(), terminal_id.to_string(), shared.clone(), self.emitter.clone(), self.theme.clone());
+        let owner = Owner::spawn("jait-term-screen", move || Machine::new(h, t, s, e, th))
             .map_err(|e| TermError::Setup(e.to_string()))?;
         inner.actors.insert(key, Arc::new(Actor { owner, shared }));
         Ok(true)
@@ -763,6 +802,14 @@ pub(crate) fn holder_of(h: Option<InputHolder>, own: Option<&str>) -> GridHolder
 
 #[uniffi::export]
 impl TermCore {
+    /// Draw every Terminal in a Theme's Terminal palette (ADR 0027). An unknown
+    /// key is the default Theme. Terminals attached or re-snapshotted later start
+    /// in it too. Fires `TermChange::Screen` for each attached Terminal so the
+    /// app re-reads `grid()`.
+    pub fn set_theme(&self, key: String) {
+        self.screen.set_theme(&key);
+    }
+
     /// Show a Terminal: ask the Host to stream it (this starts a Stopped
     /// Terminal) and keep a screen for it. Returns at once. If the Host is not
     /// connected yet the attach is sent when it is; after a reconnect it is sent
@@ -826,7 +873,7 @@ mod tests {
             seq: AtomicU64::new(0),
         });
         let emitter = start_dispatcher(Default::default()).unwrap();
-        Machine::new("h".into(), ID.into(), shared, emitter)
+        Machine::new("h".into(), ID.into(), shared, emitter, Arc::new(Mutex::new(default_theme())))
     }
 
     fn snapshot_frames(text: &str, seq: u64) -> Vec<Frame> {
@@ -860,6 +907,26 @@ mod tests {
             m.frame(f);
         }
         assert_eq!(first_line(&mut m), "fresh screen");
+    }
+
+    #[test]
+    fn a_snapshot_after_set_theme_builds_its_emulator_in_the_theme() {
+        let mut m = machine();
+        for f in snapshot_frames("themed", 5) {
+            m.frame(f);
+        }
+        let g = |m: &mut Machine| m.grid(GridHolder { kind: GridHolderKind::Nobody, device_name: None, badge: None }).unwrap();
+        let p = theme_for_key("nervosa");
+        assert_ne!(g(&mut m).bg, rgb(p.bg));
+        *m.theme.lock().unwrap() = p.clone();
+        m.apply_theme();
+        assert_eq!((g(&mut m).fg, g(&mut m).bg), (rgb(p.fg), rgb(p.bg)));
+        // A newer snapshot (catch-up / reconnect) builds a fresh Emulator: still in the theme.
+        m.restart();
+        for f in snapshot_frames("again", 9) {
+            m.frame(f);
+        }
+        assert_eq!((first_line(&mut m), g(&mut m).bg), ("again".to_string(), rgb(p.bg)));
     }
 
     #[test]
