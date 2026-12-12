@@ -2,9 +2,9 @@
 # crates (Terminal Host protocol/core, jait-host) go under crates/ and are added
 # to `members`. Shared dependency pins live in [workspace.dependencies]. Shared build output stays in the root target/.
 [workspace]
-members = [".", "crates/jait-core", "crates/jait-data", "crates/jait-ffi", "crates/jait-proto", "crates/jait-host", "crates/jait-term", "crates/jait-host-client", "crates/jait-term-ffi"]
+members = [".", "crates/jait-core", "crates/jait-data", "crates/jait-ffi", "crates/jait-proto", "crates/jait-host", "crates/jait-term", "crates/jait-host-client", "crates/jait-term-ffi", "crates/jait-theme"]
 # Plain `cargo build` / `cargo test` cover the app and the Host (jait-proto comes in as its dependency).
-default-members = [".", "crates/jait-core", "crates/jait-data", "crates/jait-host", "crates/jait-term", "crates/jait-host-client"]
+default-members = [".", "crates/jait-core", "crates/jait-data", "crates/jait-host", "crates/jait-term", "crates/jait-host-client", "crates/jait-theme"]
 resolver = "2"
 
 [workspace.dependencies]
@@ -59,6 +59,8 @@ jait-core = { path = "crates/jait-core", features = ["rusqlite"] }
 # The db layer, API client, sync engine and migration runner (ADR 0017, step 3).
 jait-data = { path = "crates/jait-data" }
 jait-host = { path = "crates/jait-host" }
+# Themes, scales and colour maths (ADR 0027); src/theme.rs converts to Iced.
+jait-theme = { path = "crates/jait-theme" }
 # Pairing and Paired-devices client logic (ADR 0017); re-exported from src/host_client.
 jait-host-client = { path = "crates/jait-host-client" }
 tokio-tungstenite = "0.26"

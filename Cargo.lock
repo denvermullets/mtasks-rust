@@ -2667,6 +2667,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "jait-theme"
+version = "0.0.0"
+dependencies = [
+ "jait-core",
+]
+
+[[package]]
 name = "jni"
 version = "0.21.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3164,6 +3171,7 @@ dependencies = [
  "jait-host-client",
  "jait-proto",
  "jait-term",
+ "jait-theme",
  "libc",
  "libghostty-vt",
  "mac-notification-sys",
