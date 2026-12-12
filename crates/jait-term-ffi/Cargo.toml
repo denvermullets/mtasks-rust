@@ -14,6 +14,7 @@ crate-type = ["cdylib", "lib"]
 jait-host-client = { path = "../jait-host-client" }
 jait-term = { path = "../jait-term" }
 jait-proto = { path = "../jait-proto" }
+jait-theme = { path = "../jait-theme" }
 # Pinned exactly, same as jait-ffi: the Android repo's binding generator must match (ADR 0013).
 uniffi = { version = "=0.33.0" }
 thiserror = "1"

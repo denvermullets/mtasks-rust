@@ -433,3 +433,58 @@ async fn output_gone_from_the_ring_arrives_as_a_catch_up_snapshot() {
     // A tiny ring: the missed frames are evicted, so the Host sends a snapshot instead.
     away_then_back("resume-snap", Some(200), 40).await;
 }
+
+fn palette(key: &str) -> jait_theme::TermPalette {
+    jait_theme::term_theme(&jait_theme::THEMES[jait_theme::index_for_key(key)])
+}
+
+fn hex(c: [u8; 3]) -> u32 {
+    (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32
+}
+
+const COLORED: &str = "printf 'plain \\033[31mred\\033[0m\\r\\n'; sleep 60";
+
+fn red_row(g: &TermGrid) -> usize {
+    text(g).iter().position(|l| l == "plain red").expect("the colored line")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn set_theme_recolors_an_attached_terminal_and_announces_it() {
+    let mut r = rig("theme-live").await;
+    let id = r.terminal(COLORED).await;
+    r.core.connect().unwrap();
+    r.core.attach("mac-1".into(), id.clone()).unwrap();
+    r.grid_where(&id, "the screen", |g| text(g).iter().any(|l| l == "plain red")).await;
+    let before = r.screen_changes(&id);
+
+    let light = jait_theme::THEMES.iter().find(|t| t.light).unwrap().key;
+    for key in ["nervosa", light] {
+        let p = palette(key);
+        r.core.set_theme(key.into());
+        let g = r.grid_where(&id, "the theme", |g| g.bg == hex(p.bg)).await;
+        let at = red_row(&g);
+        assert_eq!((g.fg, g.bg), (hex(p.fg), hex(p.bg)), "{key}");
+        assert_eq!(g.rows[at].cells[0].fg, hex(p.fg), "{key}");
+        assert_eq!(g.rows[at].cells[6].fg, hex(p.ansi[1]), "{key}");
+    }
+    assert!(r.screen_changes(&id) > before, "a switch fires the screen-changed callback");
+
+    // An unknown key is the default Theme.
+    r.core.set_theme("no-such-theme".into());
+    let p = palette(jait_theme::DEFAULT_THEME_KEY);
+    r.grid_where(&id, "the default theme", |g| g.bg == hex(p.bg) && g.rows[red_row(g)].cells[6].fg == hex(p.ansi[1])).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_attached_after_set_theme_starts_in_it() {
+    let mut r = rig("theme-late").await;
+    let id = r.terminal(COLORED).await;
+    r.core.set_theme("nervosa".into());
+    r.core.connect().unwrap();
+    r.core.attach("mac-1".into(), id.clone()).unwrap();
+    let p = palette("nervosa");
+    let g = r.grid_where(&id, "the screen", |g| text(g).iter().any(|l| l == "plain red")).await;
+    let at = red_row(&g);
+    assert_eq!((g.fg, g.bg), (hex(p.fg), hex(p.bg)));
+    assert_eq!(g.rows[at].cells[6].fg, hex(p.ansi[1]));
+}

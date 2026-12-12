@@ -2587,6 +2587,7 @@ dependencies = [
  "chrono",
  "jait-core",
  "jait-data",
+ "jait-theme",
  "jni 0.21.1",
  "rusqlite",
  "rustls-platform-verifier",
@@ -2656,6 +2657,7 @@ dependencies = [
  "jait-host-client",
  "jait-proto",
  "jait-term",
+ "jait-theme",
  "rustls",
  "rustls-platform-verifier",
  "serde",
@@ -2664,6 +2666,13 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "uniffi",
+]
+
+[[package]]
+name = "jait-theme"
+version = "0.0.0"
+dependencies = [
+ "jait-core",
 ]
 
 [[package]]
@@ -3164,6 +3173,7 @@ dependencies = [
  "jait-host-client",
  "jait-proto",
  "jait-term",
+ "jait-theme",
  "libc",
  "libghostty-vt",
  "mac-notification-sys",
