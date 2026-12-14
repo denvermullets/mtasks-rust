@@ -8,7 +8,7 @@ use jait_core::models::{Issue, Priority, Project};
 use jait_core::progress_chart::{self, ChartData};
 use rusqlite::{Connection, Result};
 
-use super::team_projects::{status_label, target_label};
+use super::team_projects::{project_key, status_label, target_label};
 use super::{queries, sync_queue};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +46,8 @@ pub struct ProgressCard {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectView {
     pub id: String,
+    /// "PROJ-360"; `None` until the project has synced.
+    pub key: Option<String>,
     pub team_id: String,
     pub title: String,
     /// Markdown source, empty when there is none.
@@ -137,6 +139,7 @@ fn build(conn: &Connection, project: &Project, issues: &[Issue], today: NaiveDat
     let series = progress_chart::compute(project, issues, today);
     Ok(ProjectView {
         id: project.id.clone(),
+        key: project_key(project.remote_id),
         team_id: project.team_id.clone(),
         title: project.name.clone(),
         description: project.description.clone().unwrap_or_default(),

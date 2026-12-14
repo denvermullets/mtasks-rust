@@ -53,6 +53,8 @@ pub struct ProgressNumbers {
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ProjectScreen {
     pub id: String,
+    /// "PROJ-360"; absent until the project has synced.
+    pub key: Option<String>,
     pub team_id: String,
     pub title: String,
     /// Markdown source, empty when there is none.
@@ -98,6 +100,7 @@ impl From<view::ProjectView> for ProjectScreen {
         let date = |d: view::DateValue| ProjectDate { date: d.date, label: d.label };
         Self {
             id: v.id,
+            key: v.key,
             team_id: v.team_id,
             title: v.title,
             description: v.description,
@@ -236,6 +239,7 @@ mod tests {
         let (core, launch, _bare, _r) = synced("page");
         let s = screen(&core, &launch, "2026-01-20");
         assert_eq!(s.title, "Launch");
+        assert_eq!(s.key.as_deref(), Some("PROJ-31"));
         assert_eq!(s.description, "# Plan\nShip it.");
         assert_eq!((s.status.as_deref(), s.status_label.as_str()), (Some("started"), "Started"));
         assert_eq!((s.priority, s.priority_label.as_str()), (1, "High"));

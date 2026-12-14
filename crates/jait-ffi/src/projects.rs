@@ -29,6 +29,8 @@ impl From<Commitment> for RoadmapCommitment {
 pub struct ProjectRow {
     /// Local project id (what `EntityKind.Project` change events carry).
     pub id: String,
+    /// "PROJ-360"; absent until the project has synced.
+    pub key: Option<String>,
     pub name: String,
     /// `backlog`, `started`, `paused` or `cancelled`; absent when the server sent none.
     pub status: Option<String>,
@@ -74,6 +76,7 @@ impl From<view::ProjectSection> for ProjectSection {
                 .into_iter()
                 .map(|r| ProjectRow {
                     id: r.id,
+                    key: r.key,
                     name: r.name,
                     status: r.status,
                     status_label: r.status_label,
@@ -261,6 +264,7 @@ mod tests {
         let (core, _e, team) = synced(&rails(), "rows");
         let screen = core.team_projects(team).unwrap().unwrap();
         let early = &screen.sections[0].rows[0];
+        assert_eq!(early.key.as_deref(), Some("PROJ-33"));
         assert_eq!(early.status.as_deref(), Some("started"));
         assert_eq!(early.status_label, "Started");
         assert_eq!(early.target_date.as_deref(), Some("2027-01-05"));

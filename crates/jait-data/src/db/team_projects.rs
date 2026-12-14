@@ -11,6 +11,8 @@ use super::{queries, sync_queue};
 
 pub struct ProjectRow {
     pub id: String,
+    /// "PROJ-360"; `None` until the project has synced (see [`project_key`]).
+    pub key: Option<String>,
     pub name: String,
     /// `backlog`, `started`, `paused` or `cancelled`; `None` when Rails sent no status.
     pub status: Option<String>,
@@ -41,6 +43,11 @@ const LANES: [(RoadmapCommitment, &str, &str); 3] = [
     (RoadmapCommitment::Next, "Next", "Starting once Now slots open"),
     (RoadmapCommitment::Later, "Later", "On the radar, not committed"),
 ];
+
+/// A project's display ID, "PROJ-360", from its server id; `None` before its first sync.
+pub fn project_key(remote_id: Option<i64>) -> Option<String> {
+    remote_id.map(|n| format!("PROJ-{n}"))
+}
 
 pub fn status_label(status: Option<ProjectStatus>) -> String {
     let Some(status) = status else { return "No status".into() };
@@ -79,6 +86,7 @@ pub fn team_projects(conn: &Connection, team_id: &str, today: NaiveDate) -> rusq
     let row = |p: &Project| -> rusqlite::Result<ProjectRow> {
         Ok(ProjectRow {
             id: p.id.clone(),
+            key: project_key(p.remote_id),
             name: p.name.clone(),
             status: p.status.map(|s| s.as_str().to_string()),
             status_label: status_label(p.status),
