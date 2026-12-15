@@ -29,6 +29,8 @@ pub mod input;
 pub mod live;
 pub mod ring;
 pub mod pairing;
+pub mod idle;
+pub mod rails_report;
 pub mod session;
 pub mod sleep;
 pub mod status;

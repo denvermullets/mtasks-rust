@@ -55,6 +55,8 @@ pub enum Pending {
     Approval,
     /// JRST-842: Restart Terminals to update; NeedsConfirm turns into the Busy confirm.
     RestartToUpdate,
+    /// The Host's Rails registration, to keep it in step with sign-in (ADR 0012).
+    Rails,
 }
 
 /// A response to a tracked call, left for the app in [`HostState::take_answers`].

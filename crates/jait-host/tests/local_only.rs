@@ -41,6 +41,9 @@ fn local_only_calls() -> Vec<Call> {
                 ansi: vec![[0; 3]; 16],
             },
         },
+        Call::SetRails { host_id: "7".into(), token: "t".into(), base_url: "http://x".into() },
+        Call::ClearRails {},
+        Call::Rails {},
     ]
 }
 

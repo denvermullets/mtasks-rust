@@ -220,6 +220,17 @@ pub enum Call {
     /// starts new Terminals with this palette. Answers `Done {}`; a palette
     /// without 16 ANSI colours is `Invalid`. Devices are refused.
     SetTheme { theme: ThemeInfo },
+    /// Store the Host's Rails registration (local socket only, ADR 0012): the
+    /// Rails Host id, its `host`-scoped token and the Rails base URL. The Host
+    /// starts reporting its Terminal states to Rails at once. Replaces any
+    /// earlier registration. Answers `Done {}`; an empty field is `Invalid`.
+    SetRails { host_id: String, token: String, base_url: String },
+    /// Forget the Rails registration (local socket only): the desktop signed
+    /// out. Reporting stops. Answers `Done {}` whether or not there was one.
+    ClearRails {},
+    /// Ask for the Rails registration (local socket only). Replies with
+    /// [`RailsResult`], which never carries the token.
+    Rails {},
     /// A logical key press for a Terminal. The Host encodes it with the
     /// Terminal's current emulator modes (ADR 0007) and writes it to the PTY;
     /// answers `Done {}`. Stopped Terminals answer `Refused`.
@@ -518,6 +529,16 @@ pub struct DeviceInfo {
     /// Unix seconds of the last accepted connection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen: Option<i64>,
+}
+
+/// Result of [`Call::Rails`]: the Host's Rails registration, without its
+/// token. Both `None` when the Host is not registered.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RailsResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
 }
 
 /// Result of [`Call::ListDevices`], oldest pairing first.
@@ -1362,6 +1383,22 @@ mod tests {
         assert_eq!(resp.result_as::<TailnetResult>(), Some(r));
         let v: serde_json::Value = serde_json::from_str(r#"{"state":"from_the_future"}"#).unwrap();
         assert_eq!(serde_json::from_value::<TailnetState>(v).unwrap(), TailnetState::Unknown);
+    }
+
+    #[test]
+    fn rails_calls_roundtrip_and_the_result_never_needs_a_token() {
+        for call in [
+            Call::SetRails { host_id: "7".into(), token: "t".into(), base_url: "https://j.example".into() },
+            Call::ClearRails {},
+            Call::Rails {},
+        ] {
+            let text = Request::new(3, call.clone()).encode();
+            assert_eq!(Request::decode(&text).unwrap(), Decoded::Message(Request::new(3, call)));
+        }
+        let r = RailsResult { host_id: Some("7".into()), base_url: Some("https://j.example".into()) };
+        assert_eq!(Response::ok(3, &r).result_as::<RailsResult>(), Some(r));
+        let none = Response::ok(3, &RailsResult::default());
+        assert_eq!(none.result_as::<RailsResult>(), Some(RailsResult::default()));
     }
 
     #[test]
