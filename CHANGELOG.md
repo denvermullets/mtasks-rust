@@ -1,5 +1,9 @@
-<!-- last-sha: 3758f932146a382f87cb2cd2544cb894652e2e3a -->
+<!-- last-sha: 3ff5ccf241b97d5f9763cb36b8ca147e8b3a8daa -->
 # What's new
+
+## 0.25.2 · 2026-12-15
+- **Your phone hears "A Terminal needs you" wherever it is.** While you're signed in, your Mac now passes that alert to JAIT, so a paired phone is told even when it isn't connected to the Mac at that moment. If you're away from the Mac it goes out straight away; if you've been using the Mac recently, JAIT waits a minute and sends it only if the Terminal still needs you.
+- **Project IDs on your phone.** The phone's projects list and project page now show each project's ID next to its name, once the project has synced.
 
 ## 0.25.1 · 2026-12-12
 - **Pick a project from any team.** The Project picker on the issue form and issue page now opens a menu with a search field: it lists No project and your team's projects, with Other teams › to drill into another team's. Typing searches every team's projects at once. Completed and cancelled projects are hidden unless the issue is already in one.
