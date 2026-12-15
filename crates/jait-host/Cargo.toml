@@ -30,3 +30,5 @@ serde = { workspace = true }
 sha2 = "0.10"
 subtle = "2"
 uuid = { version = "1", features = ["v4"] }
+# Reports to Rails (rails_report.rs). Default TLS, as the desktop ships.
+reqwest = { workspace = true, features = ["default-tls"] }

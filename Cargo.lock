@@ -2607,6 +2607,7 @@ dependencies = [
  "jait-proto",
  "jait-term",
  "libc",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",

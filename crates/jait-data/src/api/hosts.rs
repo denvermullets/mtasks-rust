@@ -50,6 +50,45 @@ pub async fn list_conditional(
     })
 }
 
+/// What `POST /api/v1/hosts` hands back: the Host's Rails id and its new
+/// `host`-scoped token (shown once; the desktop passes it to the Host).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Registered {
+    pub host_id: String,
+    pub token: String,
+}
+
+/// Never print the token, even in a `{:?}` of a whole answer.
+impl std::fmt::Debug for Registered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Registered").field("host_id", &self.host_id).field("token", &"<redacted>").finish()
+    }
+}
+
+#[derive(Deserialize)]
+struct RegisterEnvelope {
+    host: RegisterHost,
+    token: String,
+}
+
+#[derive(Deserialize)]
+struct RegisterHost {
+    #[serde(deserialize_with = "id_string")]
+    id: String,
+}
+
+/// Register a Host with the signed-in user (ADR 0012). With `host_id` (one
+/// this user already owns), Rails keeps the Host and rotates its token
+/// instead of making a new one.
+pub async fn register(client: &ApiClient, host_id: Option<&str>) -> Result<Registered, ApiError> {
+    let body = match host_id {
+        Some(id) => serde_json::json!({ "host_id": id }),
+        None => serde_json::json!({}),
+    };
+    let r: RegisterEnvelope = client.post("api/v1/hosts", &body).await?;
+    Ok(Registered { host_id: r.host.id, token: r.token })
+}
+
 /// Rails ids may arrive as numbers or strings; the phone treats them as text.
 fn id_string<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     #[derive(Deserialize)]

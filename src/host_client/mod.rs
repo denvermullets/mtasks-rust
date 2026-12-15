@@ -21,6 +21,7 @@ pub mod git;
 pub mod import;
 mod link;
 pub mod quit;
+pub mod rails;
 pub mod login_item;
 mod spawn;
 pub mod theme;

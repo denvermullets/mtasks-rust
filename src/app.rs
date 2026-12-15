@@ -658,6 +658,8 @@ pub enum Message {
     /// The asked-for Tab is open and its list sent: answer the Host with its
     /// id (or why there is none), by request id.
     HostTabOpened(String, Result<String, String>),
+    /// Rails answered the Host registration for this server (ADR 0012).
+    HostRailsRegistered(String, Result<crate::api::hosts::Registered, String>),
     /// Retry from the Terminal panel's Host-down state.
     HostRetry,
     /// JRST-843: restart the Host from the "need a restart to update" screen.
@@ -1544,6 +1546,8 @@ pub struct App {
     host_foreground: crate::host_client::foreground::Foreground,
     /// JRST-856: the Paired devices shown in Settings.
     host_devices: crate::host_client::devices::Devices,
+    /// Keeps the Host registered with Rails while signed in (ADR 0012).
+    host_rails: crate::host_client::rails::RailsLink,
     /// The screen state last sent to the watcher.
     claude_sent_screen: Option<(Vec<String>, bool)>,
     /// The drilled-in Subagents last sent as `SetSubagentsOnScreen`.
@@ -4728,6 +4732,7 @@ impl App {
             claude_sent_terminals: Vec::new(),
             host_foreground: Default::default(),
             host_devices: Default::default(),
+            host_rails: Default::default(),
             claude_sent_screen: None,
             claude_sent_subs: Vec::new(),
             claude_usage_wake_gen: 0,
@@ -9327,9 +9332,13 @@ impl App {
                     } else {
                         Some(token.to_string())
                     };
+                    let account_changed = new_cfg.api_token != self.config.api_token
+                        || new_cfg.api_base_url != self.config.api_base_url;
                     match config::save(&new_cfg) {
                         Ok(()) => {
                             self.config = new_cfg;
+                            self.host_rails.mark_stale(account_changed);
+                            let rails = self.host_rails_step(&[]);
                             if self.files_unlocked() {
                                 // Failed fetches (no token before) may retry.
                                 self.images.clear();
@@ -9346,7 +9355,7 @@ impl App {
                             self.last_sync_error = None;
                             self.push_toast("Settings saved", ToastKind::Info, false);
                             // Un-pausing the scheduler runs a full cycle now.
-                            return self.drive_sync(SchedEvent::AuthPaused(false));
+                            return Task::batch([rails, self.drive_sync(SchedEvent::AuthPaused(false))]);
                         }
                         Err(e) => {
                             if let Some(ref mut f) = self.settings_form {
@@ -9382,6 +9391,7 @@ impl App {
                 }
                 if connected {
                     self.host_devices.mark_stale();
+                    self.host_rails.mark_stale(false);
                 }
                 if lost {
                     self.host_devices.link_lost();
@@ -9436,6 +9446,7 @@ impl App {
                 }
                 let answers = self.host.take_answers();
                 self.host_devices_step(&answers);
+                let rails = self.host_rails_step(&answers);
                 self.host_import_step(&answers);
                 self.host_terminals_step(&answers);
                 self.host_attach_step(&answers);
@@ -9458,14 +9469,15 @@ impl App {
                     None => Task::none(),
                 };
                 if changed || reconnect || pids_changed {
-                    return Task::batch([replay, git_refresh, opens, self.claude_sync()]);
+                    return Task::batch([replay, git_refresh, opens, rails, self.claude_sync()]);
                 }
-                return Task::batch([replay, git_refresh, opens]);
+                return Task::batch([replay, git_refresh, opens, rails]);
             }
             Message::HostOpenTab(req) => return self.host_open_tab(req),
             Message::HostTabOpened(request_id, answer) => return self.host_tab_answer(request_id, answer),
             Message::HostRestartToUpdate => self.host_restart_to_update(false),
             Message::HostRestartToUpdateConfirmed => self.host_restart_to_update(true),
+            Message::HostRailsRegistered(base_url, result) => self.host_rails_registered(base_url, result),
             Message::HostRetry => {
                 self.host.retry();
             }

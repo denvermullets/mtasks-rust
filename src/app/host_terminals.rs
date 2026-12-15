@@ -363,6 +363,68 @@ impl App {
         }
     }
 
+    /// ADR 0012: keeps the Host's Rails registration in step with sign-in,
+    /// so the Host can report Needs you to Rails for the phone. Asks the Host
+    /// after a connect or a Settings save, then registers or clears.
+    pub(super) fn host_rails_step(&mut self, answers: &[Answer]) -> iced::Task<super::Message> {
+        use crate::host_client::rails::Step;
+        for a in answers.iter().filter(|a| a.pending == Pending::Rails) {
+            self.host_rails.answered(&a.response);
+        }
+        let base = self.config.api_base_url.trim().to_string();
+        let token = self.config.api_token.clone().unwrap_or_default();
+        let signed_in = !base.is_empty() && !token.trim().is_empty();
+        match self.host_rails.next(self.host.is_up(), signed_in.then_some(base.as_str())) {
+            None => iced::Task::none(),
+            Some(Step::Ask) => {
+                if self.host.call_tracked(Call::Rails {}, Pending::Rails).is_none() {
+                    self.host_rails.unsent();
+                }
+                iced::Task::none()
+            }
+            Some(Step::Clear) => {
+                if let Some(h) = self.host.handle() {
+                    h.call(Call::ClearRails {});
+                }
+                iced::Task::none()
+            }
+            Some(Step::Register { base_url }) => {
+                let Ok(client) = crate::api::ApiClient::new(base_url.clone(), token) else {
+                    self.host_rails.registered(false);
+                    return iced::Task::none();
+                };
+                iced::Task::perform(
+                    async move { crate::api::hosts::register(&client, None).await.map_err(|e| e.to_string()) },
+                    move |r| super::Message::HostRailsRegistered(base_url.clone(), r),
+                )
+            }
+        }
+    }
+
+    /// Rails registered the Host: hand the id and token to the Host, which
+    /// starts reporting at once.
+    pub(super) fn host_rails_registered(
+        &mut self,
+        base_url: String,
+        result: Result<crate::api::hosts::Registered, String>,
+    ) {
+        match (result, self.host.handle()) {
+            (Ok(reg), Some(h)) => {
+                h.call(Call::SetRails { host_id: reg.host_id, token: reg.token, base_url });
+                self.host_rails.registered(true);
+            }
+            (Ok(_), None) => {
+                // The link dropped meanwhile; the next connect asks again (Rails
+                // rotates nothing for an unused registration, it just lingers).
+                self.host_rails.registered(false);
+            }
+            (Err(why), _) => {
+                eprintln!("Terminal Host: could not register with Rails: {why}");
+                self.host_rails.registered(false);
+            }
+        }
+    }
+
     /// Copies the Host's device list into the open Settings form.
     pub(super) fn sync_devices_form(&mut self) {
         let list = self.host_devices.list().map(|l| l.to_vec());

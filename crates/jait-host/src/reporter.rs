@@ -7,7 +7,8 @@
 //! directories, Tabs or the Mac's name.
 //!
 //! JRST-861 extends [`Inputs`] (and [`State`]) with heartbeat, the 2-minute
-//! input rule, and asleep / offline; `Inputs` and `State` implement
+//! input rule (now a grace period, see [`ACK_GRACE_MS`]), and asleep /
+//! offline; `Inputs` and `State` implement
 //! `Default`, so adding fields is non-breaking for callers that use
 //! `..Default::default()`.
 
@@ -24,9 +25,14 @@ pub const COALESCE_MS: Millis = 5_000;
 /// With nothing else to say, report this often so Rails knows the Host is up.
 pub const HEARTBEAT_MS: Millis = 600_000;
 
-/// The Mac had user input within this long: the person is at it, so no
-/// Terminal is left in `notify`.
+/// The Mac had user input within this long: the person is at it.
 pub const INPUT_QUIET_MS: Millis = 120_000;
+
+/// A notify that arrives while the person is at the Mac is held this long,
+/// so they can deal with the Terminal there first. If it is still Needs you
+/// when the grace ends (nobody acknowledged it), it is sent; if it left Needs
+/// you, it is dropped.
+pub const ACK_GRACE_MS: Millis = 60_000;
 
 /// A Terminal's state as Rails sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -67,16 +73,24 @@ pub struct ReportedTerminal {
     pub state: ReportedState,
 }
 
-/// The report body (`PUT /api/v1/hosts/:id/state`). A full snapshot.
+/// The report body (`PUT /api/v1/hosts/:id/state`). A full snapshot. Rails
+/// refuses any key it does not know, so the fields here are exactly its
+/// `host_id protocol_version status terminals notify`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Report {
     pub host_id: String,
+    /// The protocol major: Rails keeps one positive integer.
+    #[serde(rename = "protocol_version", serialize_with = "major_only")]
     pub protocol: ProtocolVersion,
     pub status: Status,
     /// Sorted by id so equal states give equal bodies.
     pub terminals: Vec<ReportedTerminal>,
     /// Terminal ids the Host decided to notify about.
     pub notify: Vec<String>,
+}
+
+fn major_only<S: serde::Serializer>(v: &ProtocolVersion, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_u32(v.major)
 }
 
 impl Report {
@@ -97,8 +111,8 @@ pub struct Inputs {
     /// Accumulated until the next send.
     pub notify: Vec<String>,
     /// When the Mac last had user input (same clock as `now`); `None` if
-    /// unknown or never. Within [`INPUT_QUIET_MS`] of `now`, `notify` is left
-    /// empty.
+    /// unknown or never. Within [`INPUT_QUIET_MS`] of `now`, a new notify is
+    /// held for [`ACK_GRACE_MS`].
     pub last_input_at: Option<Millis>,
 }
 
@@ -123,10 +137,23 @@ pub struct State {
     /// When the oldest unsent change was first seen.
     dirty_since: Option<Millis>,
     /// Notify ids waiting for the next send.
-    pending_notify: Vec<String>,
+    pending_notify: Vec<Held>,
     /// Status and time of the last send, for status changes and the heartbeat.
     last_status: Option<Status>,
     last_sent_at: Option<Millis>,
+}
+
+/// A notify waiting to go out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Held {
+    id: String,
+    /// Sent at (or after) this time.
+    release_at: Millis,
+    /// Held for the grace period (the person was at the Mac), so it is
+    /// dropped if the Terminal is dealt with meanwhile.
+    held: bool,
+    /// The Terminal has been seen in Needs you since the notify arrived.
+    seen: bool,
 }
 
 /// When the next heartbeat is due, if one applies (only while Online and
@@ -157,51 +184,66 @@ pub enum Decision {
 /// changes inside the window make one send. A Terminal moving into Needs you,
 /// a non-empty `notify`, or a change of `status` (asleep, offline, back
 /// online) sends at once. With nothing changed, an Online Host sends a
-/// heartbeat [`HEARTBEAT_MS`] after the last send. While the Mac has had input
-/// within [`INPUT_QUIET_MS`], notify ids are dropped, not held.
+/// heartbeat [`HEARTBEAT_MS`] after the last send.
+///
+/// A notify goes out at once while nobody is at the Mac. While the Mac has had
+/// input within [`INPUT_QUIET_MS`], it is held for [`ACK_GRACE_MS`]: sent then
+/// unless the Terminal left Needs you meanwhile (the person dealt with it).
 pub fn decide(prev: &State, inputs: &Inputs, now: Millis) -> (State, Decision) {
     let mut next = prev.clone();
     let at_the_mac = inputs.last_input_at.is_some_and(|t| now.saturating_sub(t) < INPUT_QUIET_MS);
-    if at_the_mac {
-        next.pending_notify.clear();
-    } else {
-        for id in &inputs.notify {
-            if !next.pending_notify.contains(id) {
-                next.pending_notify.push(id.clone());
-            }
+    for id in &inputs.notify {
+        if !next.pending_notify.iter().any(|h| &h.id == id) {
+            let release_at = if at_the_mac { now.saturating_add(ACK_GRACE_MS) } else { now };
+            next.pending_notify.push(Held { id: id.clone(), release_at, held: at_the_mac, seen: false });
         }
     }
 
     let mut terminals = inputs.terminals.clone();
     terminals.sort_by(|a, b| a.id.cmp(&b.id));
 
+    // Acknowledged: a held Terminal seen in Needs you that has since left it.
+    let needs_you = |id: &str| terminals.iter().any(|t| t.id == id && t.state == ReportedState::NeedsYou);
+    next.pending_notify.retain_mut(|h| {
+        let now_needs = needs_you(&h.id);
+        let keep = !(h.held && h.seen && !now_needs);
+        h.seen |= now_needs;
+        keep
+    });
+    let ready: Vec<String> =
+        next.pending_notify.iter().filter(|h| h.release_at <= now).map(|h| h.id.clone()).collect();
+    let next_release = next.pending_notify.iter().filter(|h| h.release_at > now).map(|h| h.release_at).min();
+
     let changed = next.last_sent.as_ref() != Some(&terminals);
     let status_changed = next.last_status.is_some_and(|s| s != inputs.status);
     let heartbeat = inputs.status == Status::Online
         && next.last_sent_at.is_some_and(|at| now >= at.saturating_add(HEARTBEAT_MS));
-    if !changed && next.pending_notify.is_empty() && !status_changed && !heartbeat {
+    if !changed && ready.is_empty() && !status_changed && !heartbeat {
         next.dirty_since = None;
-        return (next, Decision::Nothing);
+        let d = next_release.map_or(Decision::Nothing, |until| Decision::Wait { until });
+        return (next, d);
     }
 
     // The first report has nothing to coalesce with, so it goes at once.
     let send_now = next.last_sent.is_none()
-        || !next.pending_notify.is_empty()
+        || !ready.is_empty()
         || status_changed
         || heartbeat
         || moved_into_needs_you(&next.last_sent, &terminals);
     let since = *next.dirty_since.get_or_insert(now);
     let due = since.saturating_add(COALESCE_MS);
     if !send_now && now < due {
-        return (next, Decision::Wait { until: due });
+        let until = next_release.map_or(due, |r| r.min(due));
+        return (next, Decision::Wait { until });
     }
 
+    next.pending_notify.retain(|h| h.release_at > now);
     let report = Report {
         host_id: inputs.host_id.clone(),
         protocol: inputs.protocol,
         status: inputs.status,
         terminals: terminals.clone(),
-        notify: std::mem::take(&mut next.pending_notify),
+        notify: ready,
     };
     next.last_sent = Some(terminals);
     next.last_status = Some(inputs.status);
@@ -334,7 +376,7 @@ mod tests {
             json,
             serde_json::json!({
                 "host_id": "host-1",
-                "protocol": {"major": 1, "minor": 2},
+                "protocol_version": ProtocolVersion::CURRENT.major,
                 "status": "online",
                 "terminals": [
                     {"id": "t-1", "state": "needs_you"},
@@ -392,46 +434,62 @@ mod tests {
     }
 
     #[test]
-    fn notify_is_empty_with_input_one_minute_ago_and_kept_at_three() {
+    fn away_from_the_mac_a_notify_goes_at_once() {
         let now = 1_000_000;
-        for (input_ago, expect) in [
-            (Some(60_000), false),
-            (Some(119_999), false),
-            (Some(120_000), true),
-            (Some(180_000), true),
-            (None, true),
-        ] {
+        for input_ago in [Some(120_000), Some(180_000), None] {
             let mut i = inputs(&[("t-1", NeedsYou)]);
             i.notify = vec!["t-1".into()];
             i.last_input_at = input_ago.map(|a| now - a);
             let (_, d) = decide(&State::default(), &i, now);
-            assert_eq!(!sent(&d).notify.is_empty(), expect, "input {input_ago:?} ago");
+            assert_eq!(sent(&d).notify, vec!["t-1".to_string()], "input {input_ago:?} ago");
         }
     }
 
     #[test]
-    fn dropped_notify_is_not_held_for_later() {
+    fn at_the_mac_a_notify_is_held_for_the_grace_then_sent_if_unacknowledged() {
         let (st, _) = baseline();
         let mut i = inputs(&[("a", Idle), ("b", NeedsYou)]);
         i.notify = vec!["b".into()];
-        i.last_input_at = Some(0);
+        i.last_input_at = Some(29_000);
+        // The move into Needs you still reaches Rails at once, without the notify.
         let (st, d) = decide(&st, &i, 30_000);
         assert!(sent(&d).notify.is_empty());
         i.notify.clear();
-        assert_eq!(quiet_at(&st, &i, 400_000), Decision::Nothing);
+        assert_eq!(quiet_at(&st, &i, 31_000), Decision::Wait { until: 30_000 + ACK_GRACE_MS });
+        let (st, d) = decide(&st, &i, 30_000 + ACK_GRACE_MS);
+        assert_eq!(sent(&d).notify, vec!["b".to_string()]);
+        assert_eq!(quiet_at(&st, &i, 200_000), Decision::Nothing);
     }
 
     #[test]
-    fn input_arriving_during_a_wait_drops_the_held_notify() {
+    fn a_held_notify_is_dropped_once_the_terminal_is_dealt_with() {
         let (st, _) = baseline();
-        let mut i = inputs(&[("a", Working), ("b", Working)]);
-        i.notify = vec!["a".into()];
-        let (st, d) = decide(&st, &i, 400_000);
-        assert_eq!(sent(&d).notify, vec!["a".to_string()]);
-        // A held id (none here) would be dropped by recent input.
+        let mut i = inputs(&[("a", Idle), ("b", NeedsYou)]);
+        i.notify = vec!["b".into()];
+        i.last_input_at = Some(29_000);
+        let (st, _) = decide(&st, &i, 30_000);
         i.notify.clear();
-        i.last_input_at = Some(399_000);
-        assert_eq!(quiet_at(&st, &i, 401_000), Decision::Nothing);
+        // The person answers it at the Mac: it leaves Needs you.
+        let acked = Inputs { last_input_at: Some(40_000), ..inputs(&[("a", Idle), ("b", Working)]) };
+        let (st, d) = decide(&st, &acked, 40_000);
+        assert!(matches!(d, Decision::Wait { until: 45_000 }), "{d:?}");
+        let (st, d) = decide(&st, &acked, 45_000);
+        assert!(sent(&d).notify.is_empty());
+        assert_eq!(quiet_at(&st, &acked, 30_000 + ACK_GRACE_MS), Decision::Nothing);
+    }
+
+    #[test]
+    fn a_held_notify_waits_for_the_roster_to_show_needs_you_before_judging() {
+        // The notify can arrive before the roster shows the Terminal in Needs you.
+        let (st, _) = baseline();
+        let mut i = inputs(&[("a", Idle), ("b", Working)]);
+        i.notify = vec!["b".into()];
+        i.last_input_at = Some(0);
+        let (st, d) = decide(&st, &i, 1_000);
+        assert_eq!(d, Decision::Wait { until: 1_000 + ACK_GRACE_MS });
+        i.notify.clear();
+        let (_, d) = decide(&st, &i, 1_000 + ACK_GRACE_MS);
+        assert_eq!(sent(&d).notify, vec!["b".to_string()]);
     }
 
     #[test]

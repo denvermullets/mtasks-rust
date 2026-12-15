@@ -31,6 +31,7 @@ mod wheel;
 mod paste;
 mod retarget;
 mod open_tab;
+mod rails;
 mod set_tabs;
 mod set_theme;
 mod rename;
@@ -68,6 +69,9 @@ pub fn is_local_only(call: &Call) -> bool {
             | Call::RemoveDevice { .. }
             | Call::Tailnet
             | Call::SetTheme { .. }
+            | Call::SetRails { .. }
+            | Call::ClearRails {}
+            | Call::Rails {}
             | Call::TabOpened { .. }
     )
 }
@@ -86,6 +90,9 @@ pub async fn dispatch(ctx: &Ctx, session: &Session, req: Request) -> Response {
         Call::Tailnet => tailnet::handle(ctx, session, req.id).await,
         Call::Detach { terminal_id } => detach::handle(ctx, session, req.id, terminal_id).await,
         Call::SetTheme { theme } => set_theme::handle(ctx, session, req.id, theme).await,
+        Call::SetRails { host_id, token, base_url } => rails::set(ctx, session, req.id, host_id, token, base_url).await,
+        Call::ClearRails {} => rails::clear(ctx, session, req.id).await,
+        Call::Rails {} => rails::get(ctx, session, req.id).await,
         Call::Blur {} => blur::handle(ctx, session, req.id).await,
         Call::Focus { terminal_id } => focus::handle(ctx, session, req.id, terminal_id).await,
         Call::Key { terminal_id, key } => key::handle(ctx, session, req.id, terminal_id, key).await,

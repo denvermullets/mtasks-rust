@@ -49,6 +49,8 @@ pub struct Ctx {
     pub device_sessions: crate::device_sessions::DeviceSessions,
     /// Devices' `open_tab` requests waiting on the desktop, and whether one is connected.
     pub tab_requests: crate::tab_requests::TabRequests,
+    /// Wakes the Rails reporter when the registration is set or cleared.
+    pub rails_kick: Arc<tokio::sync::Notify>,
     /// The deadline for an unauthenticated peer's upgrade + `hello` (tests shorten it).
     hello_timeout: Mutex<std::time::Duration>,
 }
@@ -67,6 +69,11 @@ impl Ctx {
     /// Push an event to every connected client. No clients is fine.
     pub fn broadcast(&self, event: Event) {
         let _ = self.events.send(event);
+    }
+
+    /// The Rails registration was set or cleared: the reporter starts over.
+    pub fn rails_changed(&self) {
+        self.rails_kick.notify_one();
     }
 
     /// Tell every client the Paired device list changed (a device paired or
@@ -248,12 +255,14 @@ impl Host {
             tailnet: Default::default(),
             device_sessions: Default::default(),
             tab_requests: Default::default(),
+            rails_kick: Default::default(),
             hello_timeout: Mutex::new(crate::session::HELLO_TIMEOUT),
         });
         crate::live::spawn_reaper(&ctx, exits);
         crate::live::spawn_catch_up(&ctx, catch_ups);
         crate::status::spawn(&ctx);
         crate::git_watch::spawn(&ctx);
+        crate::rails_report::spawn(&ctx);
         let (stop, stop_rx) = watch::channel(false);
         let tailnet_task = tailnet
             .clone()
