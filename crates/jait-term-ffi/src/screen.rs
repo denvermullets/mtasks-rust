@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use jait_host_client::connection::{Event, Handle};
-use jait_proto::control::{AttachResult, Call, ResumeResult, ClientKind, InputHolder, Outcome, RequestId};
+use jait_proto::control::{AttachResult, Call, Event as HostEvent, GitBar, ResumeResult, ClientKind, InputHolder, Outcome, RequestId};
 use jait_proto::envelope::{Assembler, Body, Frame, Progress, Size};
 use jait_term::engine::emulator::Emulator;
 use jait_term::{CursorShape, Frame as TermFrame, TermTheme};
@@ -99,6 +99,44 @@ pub struct GridHolder {
     pub badge: Option<String>,
 }
 
+/// The git bar for an attached Terminal: the Host's `Event::Git` (JRST-807).
+/// Counts, not file lists. The Host reads git only while someone is attached.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TermGitBar {
+    /// The work tree's folder.
+    pub root: String,
+    /// Branch name; `None` when detached.
+    pub branch: Option<String>,
+    /// Short commit when detached (`None` before the first commit).
+    pub commit: Option<String>,
+    /// Commits ahead of / behind the upstream; `None` without one.
+    pub ahead: Option<u32>,
+    pub behind: Option<u32>,
+    pub staged: u32,
+    pub modified: u32,
+    pub untracked: u32,
+    pub conflicted: u32,
+    /// "Rebasing", "Merging", ... while git is mid-operation.
+    pub operation: Option<String>,
+}
+
+impl From<GitBar> for TermGitBar {
+    fn from(b: GitBar) -> Self {
+        Self {
+            root: b.root,
+            branch: b.branch,
+            commit: b.commit,
+            ahead: b.ahead,
+            behind: b.behind,
+            staged: b.staged,
+            modified: b.modified,
+            untracked: b.untracked,
+            conflicted: b.conflicted,
+            operation: b.operation,
+        }
+    }
+}
+
 /// One screen of a Terminal, at the Input holder's size.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct TermGrid {
@@ -126,6 +164,9 @@ pub struct TermGrid {
     /// The Host's seq this screen is current as of.
     pub seq: u64,
     pub holder: GridHolder,
+    /// The git bar, as the Host last sent it. `None` outside a git repo or
+    /// before the Host's first `Event::Git` (it sends one soon after attach).
+    pub git: Option<TermGitBar>,
 }
 
 /// Where an attach stands.
@@ -195,6 +236,8 @@ struct Shared {
     has_screen: AtomicBool,
     /// The Host's seq the screen is current as of (C12: sent in `hello` to resume).
     seq: AtomicU64,
+    /// The Host's last `Event::Git` for this Terminal.
+    git: Mutex<Option<TermGitBar>>,
 }
 
 /// An event after the snapshot, replayed onto the full Emulator when the
@@ -509,6 +552,7 @@ impl Machine {
             stale: self.shared.stale.load(Ordering::SeqCst),
             seq: self.last_seq,
             holder,
+            git: self.shared.git.lock().unwrap().clone(),
         }
     }
 }
@@ -636,6 +680,7 @@ impl ScreenStore {
             stale: AtomicBool::new(false),
             has_screen: AtomicBool::new(false),
             seq: AtomicU64::new(0),
+            git: Mutex::new(None),
         });
         let (h, t, s, e, th) = (host_id.to_string(), terminal_id.to_string(), shared.clone(), self.emitter.clone(), self.theme.clone());
         let owner = Owner::spawn("jait-term-screen", move || Machine::new(h, t, s, e, th))
@@ -757,6 +802,15 @@ impl ScreenStore {
                     }
                 }
             }
+            LiveEvent::Event(Event::Host(HostEvent::Git { terminal_id, repo })) => {
+                let Some(a) = inner.actors.get(&(host_id.to_string(), terminal_id)) else { return };
+                let bar = repo.map(TermGitBar::from);
+                let mut git = a.shared.git.lock().unwrap();
+                if *git != bar {
+                    *git = bar;
+                    a.owner.post(|m| m.changed());
+                }
+            }
             LiveEvent::Event(_) => {}
         }
     }
@@ -871,6 +925,7 @@ mod tests {
             stale: AtomicBool::new(false),
             has_screen: AtomicBool::new(false),
             seq: AtomicU64::new(0),
+            git: Mutex::new(None),
         });
         let emitter = start_dispatcher(Default::default()).unwrap();
         Machine::new("h".into(), ID.into(), shared, emitter, Arc::new(Mutex::new(default_theme())))

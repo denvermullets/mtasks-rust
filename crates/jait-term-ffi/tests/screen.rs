@@ -488,3 +488,59 @@ async fn a_terminal_attached_after_set_theme_starts_in_it() {
     assert_eq!((g.fg, g.bg), (hex(p.fg), hex(p.bg)));
     assert_eq!(g.rows[at].cells[6].fg, hex(p.ansi[1]));
 }
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_grid_carries_the_hosts_git_bar() {
+    let mut r = rig("git").await;
+    let repo = dir("git-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = repo.canonicalize().unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "first"]);
+    git(&repo, &["switch", "-q", "-c", "feat/bar"]);
+    std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+    std::fs::write(repo.join("new.txt"), "x\n").unwrap();
+
+    r.host.as_ref().unwrap().ctx().live.set_program(Some(("/bin/sh".into(), vec!["-c".into(), "sleep 60".into()])));
+    r.tabs(&[("t1", "Work")]).await;
+    let id = r
+        .desktop
+        .call(Call::Create { tab_id: "t1".into(), name: "g".into(), cwd: Some(repo.to_string_lossy().into()), team_id: None, project_id: None })
+        .await
+        .result_as::<CreateResult>()
+        .expect("create")
+        .terminal_id;
+    r.core.connect().unwrap();
+    r.core.attach("mac-1".into(), id.clone()).unwrap();
+    r.grid_where(&id, "a screen", |_| true).await;
+
+    // Only the phone is attached: the Host reads git for it. Drive the watcher.
+    let ctx = r.host.as_ref().unwrap().ctx().clone();
+    let mut now = std::time::Instant::now();
+    let g = loop {
+        now += jait_host::git_watch::GIT_POLL + Duration::from_millis(1);
+        jait_host::git_watch::tick(&ctx, now).await;
+        if let Some(g) = r.core.grid("mac-1".into(), id.clone()).filter(|g| g.git.is_some()) {
+            break g;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let bar = g.git.unwrap();
+    assert_eq!(bar.branch.as_deref(), Some("feat/bar"));
+    assert_eq!(bar.root, repo.to_string_lossy());
+    assert_eq!((bar.modified, bar.untracked, bar.staged), (1, 1, 0));
+    assert_eq!(bar.ahead, None, "no upstream");
+}
