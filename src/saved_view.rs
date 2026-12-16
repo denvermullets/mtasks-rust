@@ -191,6 +191,9 @@ pub fn decode(query: &RawQuery, mirror: &Mirror, local: &BoardState) -> Decoded 
     if let Some(v) = get("assignee_ids") {
         s.filters.assignees = local_ids(v, mirror.members.iter().map(|m| (m.remote_id, &m.id)));
     }
+    if let Some(v) = get("creator_ids") {
+        s.filters.creators = local_ids(v, mirror.members.iter().map(|m| (m.remote_id, &m.id)));
+    }
     if let Some(v) = get("label_ids") {
         s.filters.labels = local_ids(v, mirror.labels.iter().map(|l| (l.remote_id, &l.id)));
     }
@@ -335,7 +338,7 @@ fn card_property(v: &str) -> Option<CardProperty> {
 }
 
 /// The query keys the desktop models (everything else is passed through).
-pub const MODELLED_KEYS: [&str; 16] = [
+pub const MODELLED_KEYS: [&str; 17] = [
     "view_mode",
     "group_by",
     "sub_group_by",
@@ -348,6 +351,7 @@ pub const MODELLED_KEYS: [&str; 16] = [
     "visible_properties",
     "lane_ids",
     "assignee_ids",
+    "creator_ids",
     "label_ids",
     "project_ids",
     "priority",
@@ -423,6 +427,14 @@ pub fn encode(state: &BoardState, raw: &RawQuery, mirror: &Mirror) -> RawQuery {
         remote_ids(
             &f.assignees,
             raw_get("assignee_ids"),
+            mirror.members.iter().map(|m| (m.remote_id, &m.id)),
+        ),
+    );
+    put(
+        "creator_ids",
+        remote_ids(
+            &f.creators,
+            raw_get("creator_ids"),
             mirror.members.iter().map(|m| (m.remote_id, &m.id)),
         ),
     );
@@ -1146,6 +1158,18 @@ mod tests {
         assert_eq!(query.get("q").map(String::as_str), Some("crash"));
         state.filters.assignees = vec!["m1".into()];
         assert!(!has_unassigned(&state));
+    }
+
+    #[test]
+    fn creator_ids_round_trip() {
+        let d = Fx::new().decode(&q(&[("creator_ids", "21,999")]));
+        assert_eq!(d.state.filters.creators, vec!["m-b"]);
+        let members = [member("m1", Some(5))];
+        let mirror = Mirror { lanes: &[], members: &members, labels: &[], projects: &[] };
+        let mut state = BoardState::default();
+        state.filters.creators = vec!["m1".into()];
+        let query = new_view_query(&state, &mirror);
+        assert_eq!(query.get("creator_ids").map(String::as_str), Some("5"));
     }
 
     fn sv_with(name: &str, pairs: &[(&str, &str)]) -> crate::db::saved_views::SavedView {

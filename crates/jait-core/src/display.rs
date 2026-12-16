@@ -400,6 +400,7 @@ pub fn list_jump_section(counts: &[usize], lane: usize, forward: bool) -> usize 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilterField {
     Assignee,
+    Creator,
     Priority,
     Label,
     Status,
@@ -414,6 +415,8 @@ pub struct Filters {
     #[serde(default)]
     pub assignees: Vec<String>,
     #[serde(default)]
+    pub creators: Vec<String>,
+    #[serde(default)]
     pub priorities: Vec<String>,
     #[serde(default)]
     pub labels: Vec<String>,
@@ -427,6 +430,7 @@ impl Filters {
     fn list(&self, f: FilterField) -> &Vec<String> {
         match f {
             FilterField::Assignee => &self.assignees,
+            FilterField::Creator => &self.creators,
             FilterField::Priority => &self.priorities,
             FilterField::Label => &self.labels,
             FilterField::Status => &self.statuses,
@@ -437,6 +441,7 @@ impl Filters {
     fn list_mut(&mut self, f: FilterField) -> &mut Vec<String> {
         match f {
             FilterField::Assignee => &mut self.assignees,
+            FilterField::Creator => &mut self.creators,
             FilterField::Priority => &mut self.priorities,
             FilterField::Label => &mut self.labels,
             FilterField::Status => &mut self.statuses,
@@ -460,6 +465,7 @@ impl Filters {
     /// Total number of selected values (drives the filter-button badge).
     pub fn count(&self) -> usize {
         self.assignees.len()
+            + self.creators.len()
             + self.priorities.len()
             + self.labels.len()
             + self.statuses.len()
@@ -490,6 +496,10 @@ impl Filters {
             members.iter().map(|m| m.id.as_str()).collect(),
         );
         keep(
+            &mut self.creators,
+            members.iter().map(|m| m.id.as_str()).collect(),
+        );
+        keep(
             &mut self.labels,
             labels.iter().map(|l| l.id.as_str()).collect(),
         );
@@ -510,6 +520,9 @@ impl Filters {
         one(
             &self.assignees,
             issue.assignee_id.as_deref().unwrap_or(NONE_KEY),
+        ) && one(
+            &self.creators,
+            issue.creator_id.as_deref().unwrap_or(NONE_KEY),
         ) && one(&self.priorities, &issue.priority.to_string())
             && one(&self.statuses, &issue.lane_id)
             && one(
@@ -1666,6 +1679,22 @@ mod tests {
         assert!(f.matches(&issue("4", "a", 0), &[label("bug")]));
         f.clear();
         assert_eq!(f.count(), 0);
+    }
+
+    #[test]
+    fn creator_filter() {
+        let mut f = Filters::default();
+        f.toggle(FilterField::Creator, "m1");
+        assert_eq!(f.count(), 1);
+        let mut i = issue("1", "a", 1);
+        assert!(!f.matches(&i, &[]));
+        i.creator_id = Some("m1".into());
+        assert!(f.matches(&i, &[]));
+        i.creator_id = Some("m2".into());
+        assert!(!f.matches(&i, &[]));
+        // A creator id that isn't a known member is stale and pruned.
+        assert!(f.prune(&[], &[], &[], &[]));
+        assert!(f.creators.is_empty());
     }
 
     #[test]

@@ -247,7 +247,7 @@ fn option_group<'a>(
 }
 
 /// The filter panel: free-text search (shared with the header box) plus
-/// assignee / priority / label / status / project multi-selects.
+/// assignee / creator / priority / label / status / project multi-selects.
 pub fn filter_view<'a>(
     filters: &'a Filters,
     search: &'a str,
@@ -266,6 +266,8 @@ pub fn filter_view<'a>(
         .map(|m| (m.id.clone(), m.name.clone()))
         .collect();
     assignees.sort_by_key(|(_, n)| n.to_lowercase());
+    // Every issue has a creator, so there's no "none" option here.
+    let creators = assignees.clone();
     if data.offer_unassigned {
         assignees.push((String::new(), "Unassigned".to_string()));
     }
@@ -314,6 +316,12 @@ pub fn filter_view<'a>(
             FilterField::Assignee,
             filters,
             assignees,
+        ));
+        groups = groups.push(option_group(
+            "CREATED BY",
+            FilterField::Creator,
+            filters,
+            creators,
         ));
     }
     let groups = groups

@@ -4,7 +4,7 @@
 //!
 //! A press outside the menu dismisses it and is swallowed, like a native menu,
 //! except on the anchor, which is left to toggle the state itself. Escape also
-//! dismisses.
+//! dismisses. Wheel and hover over the menu never reach the page beneath.
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::overlay;
@@ -248,7 +248,14 @@ impl<'a, 'b, Message: Clone> overlay::Overlay<Message, Theme, iced::Renderer> fo
         let viewport = layout.bounds();
         self.content.as_widget_mut().update(
             self.tree, event, layout, cursor, renderer, clipboard, shell, &viewport,
-        )
+        );
+        // A wheel over the menu never reaches the page underneath, even
+        // when the menu has nothing to scroll (or is at its scroll limit).
+        if matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. }))
+            && cursor.is_over(layout.bounds())
+        {
+            shell.capture_event();
+        }
     }
 
     fn mouse_interaction(
@@ -257,7 +264,17 @@ impl<'a, 'b, Message: Clone> overlay::Overlay<Message, Theme, iced::Renderer> fo
         cursor: mouse::Cursor,
         renderer: &iced::Renderer,
     ) -> mouse::Interaction {
-        self.content.as_widget().mouse_interaction(self.tree, layout, cursor, &layout.bounds(), renderer)
+        let interaction =
+            self.content.as_widget().mouse_interaction(self.tree, layout, cursor, &layout.bounds(), renderer);
+        // iced hides the cursor from the page beneath an overlay only when
+        // the overlay reports an interaction, and plain text or padding
+        // reports `None`: without this the board under the menu still
+        // hovers and scrolls.
+        if interaction == mouse::Interaction::None && cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Idle
+        } else {
+            interaction
+        }
     }
 }
 

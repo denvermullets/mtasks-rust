@@ -252,6 +252,7 @@ impl BoardOptions {
         let f = &self.filters;
         let filters = Filters {
             assignees: f.assignees.clone(),
+            creators: Vec::new(),
             priorities: f.priorities.clone(),
             labels: f.labels.clone(),
             statuses: f.statuses.clone(),
