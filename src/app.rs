@@ -3577,16 +3577,20 @@ impl App {
     }
 
     /// Open `issue` from the Inbox: select its own team (like My Issues) so the
-    /// detail is that team's, and remember to return to the Inbox on Back.
-    /// With `new_tab`, it opens in a new Tab (on the Inbox, so Back works) and
-    /// the Tab the click came from stays on the Inbox.
+    /// detail is that team's. In place, Back returns to the Inbox. With
+    /// `new_tab`, it opens in a new Tab on the issue's team (Back goes to
+    /// that team's Board) and the Tab the click came from stays as it was.
     fn open_issue_from_inbox(&mut self, issue: Issue, new_tab: bool) -> Task<Message> {
         let tab = if new_tab { self.open_new_tab() } else { Task::none() };
         self.selected_team_id = Some(issue.team_id.clone());
         self.view = View::Board;
         self.reload_data();
         self.detail_from_my_issues = false;
-        self.detail_from_inbox = true;
+        self.detail_from_dashboard = None;
+        // In a new Tab the issue belongs to its team: the Tab follows to the
+        // team (no Inbox origin), so its Back and crumbs go to the team's
+        // Board and the Inbox Tab stays the only one (JRST-896).
+        self.detail_from_inbox = !new_tab;
         Task::batch([tab, self.open_issue_detail(&issue)])
     }
 
@@ -6814,7 +6818,9 @@ impl App {
             }
             Message::InboxOpen => return self.open_selected_inbox(true),
             Message::InboxIssueFetched(issue_remote_id, new_tab, result) => {
-                if self.view != View::Inbox {
+                // In place, only if the Tab is still on the Inbox; a new Tab
+                // leaves wherever you are alone.
+                if !new_tab && self.view != View::Inbox {
                     return Task::none();
                 }
                 let found = match result {
@@ -6845,20 +6851,9 @@ impl App {
                 if let crate::db::notifications::BannerTarget::Terminal(raw) = target {
                     return Task::batch([focus, self.reveal_terminal(crate::terminal::TerminalId(raw))]);
                 }
-                // A Notification opens in a new Tab (on the Inbox, then its
-                // issue), leaving the Tab you were on as it was.
-                let tab = match target {
-                    crate::db::notifications::BannerTarget::Notification(_) => self.open_new_tab(),
-                    _ => Task::none(),
-                };
-                self.commit_issue_detail();
-                self.commit_project_detail();
-                self.detail_from_my_issues = false;
-                self.detail_from_inbox = false;
-                self.detail_from_dashboard = None;
-                self.switch_view(View::Inbox);
                 let crate::db::notifications::BannerTarget::Notification(remote_id) = target else {
-                    return Task::batch([focus, self.scroll_inbox_to_selection()]);
+                    let tab = self.open_inbox_tab();
+                    return Task::batch([focus, tab, self.scroll_inbox_to_selection()]);
                 };
                 // Already read (e.g. on another device) hides it from Unread.
                 if self.inbox.index_of(remote_id).is_none()
@@ -6874,15 +6869,20 @@ impl App {
                         self.inbox.set_items(all);
                     }
                 }
-                // Pruned locally: stay on the Inbox.
+                // A Notification's issue opens in a new Tab on its team,
+                // leaving the Tab you were on as it was (JRST-896). Pruned
+                // locally: go to the Inbox.
                 let open = match self.inbox.index_of(remote_id) {
                     Some(i) => {
                         self.inbox.selected = i;
-                        self.open_selected_inbox(false)
+                        self.open_selected_inbox(true)
                     }
-                    None => self.scroll_inbox_to_selection(),
+                    None => {
+                        let tab = self.open_inbox_tab();
+                        Task::batch([tab, self.scroll_inbox_to_selection()])
+                    }
                 };
-                return Task::batch([focus, tab, open]);
+                return Task::batch([focus, open]);
             }
             Message::InboxMarkAllRead => {
                 let conn = self.db();
