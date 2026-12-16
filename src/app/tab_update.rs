@@ -1028,7 +1028,7 @@ impl App {
     /// Scroll the live view's scrollables to `scroll_state`. Widgets keep
     /// their offset across Tabs, so this runs on every switch, back to 0 for a
     /// view the Tab never scrolled.
-    fn restore_scroll(&self) -> Task<Message> {
+    pub(super) fn restore_scroll(&self) -> Task<Message> {
         let (list_mode, lanes) = match self.view {
             View::Board | View::MyIssues => (
                 self.board_display().view_mode == crate::display::ViewMode::List,

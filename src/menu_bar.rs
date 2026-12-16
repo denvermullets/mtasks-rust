@@ -107,10 +107,12 @@ pub static MENUS: &[Menu] = &[
             Entry::item("Settings", || Message::OpenSettings),
         ],
     },
-    // Every shortcut here is keys.rs's (Cmd+], Cmd+[, Cmd+P, Cmd+K, Shift+I), so no item owns a key.
+    // Every shortcut here is keys.rs's (Cmd+Left, Cmd+], Cmd+[, Cmd+P, Cmd+K, Shift+I), so no item owns a key.
     Menu {
         title: "Go",
         entries: &[
+            Entry::item("Back", || Message::NavigateBack),
+            Entry::Separator,
             Entry::item("My Issues", || Message::NavigateToView(View::MyIssues)),
             Entry::item("Inbox", || Message::NavigateToView(View::Inbox)),
             Entry::Separator,
@@ -370,6 +372,7 @@ mod tests {
 
     #[test]
     fn go_menu_items_send_the_messages_of_their_shortcuts_and_sidebar_entries() {
+        assert!(matches!(click("Go", "Back"), Message::NavigateBack));
         assert!(matches!(click("Go", "My Issues"), Message::NavigateToView(View::MyIssues)));
         assert!(matches!(click("Go", "Inbox"), Message::NavigateToView(View::Inbox)));
         assert!(matches!(click("Go", "Next Tab"), Message::Tab(TabMessage::Cycle(1))));

@@ -96,6 +96,7 @@ pub fn accent_fill(status: button::Status) -> Color {
 }
 
 /// WCAG contrast ratio between two opaque colors (1.0 to 21.0).
+#[cfg(test)]
 pub fn contrast_ratio(a: Color, b: Color) -> f32 {
     jt::contrast_ratio(from_iced(a), from_iced(b))
 }
@@ -239,7 +240,6 @@ macro_rules! semantic {
 }
 
 semantic!(
-    priority_urgent,
     priority_high,
     priority_medium,
     priority_low,
@@ -254,6 +254,13 @@ semantic!(
 pub const CODE_BLOCK_BG: Color = to_iced(jt::CODE_BLOCK_BG);
 /// Plain text inside a code block frame; legible on `CODE_BLOCK_BG`.
 pub const CODE_BLOCK_TEXT: Color = to_iced(jt::CODE_BLOCK_TEXT);
+
+/// Urgent's fixed hue. Only the tests read it; the app gets it through
+/// `priority_color`.
+#[cfg(test)]
+pub fn priority_urgent() -> Color {
+    to_iced(jt::priority_urgent(tok()))
+}
 
 /// The None priority is drawn in the theme's muted text color.
 pub fn priority_none() -> Color {

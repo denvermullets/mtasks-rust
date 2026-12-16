@@ -30,6 +30,7 @@ pub const GROUPS: &[Group] = &[
             s("\u{2318}W", "Close the Tab"),
             s("\u{2318}\u{2325}\u{2190} \u{2192}", "Switch Tab (also \u{2318}[ and \u{2318}])"),
             s("\u{2318}1-9", "Go to the Nth Tab"),
+            s("\u{2318}\u{2190}", "Back to the previous page in this Tab"),
             s("S", "Sync now"),
             s("P", "New project"),
             s("L", "Labels page"),

@@ -38,6 +38,7 @@ mod form_keys;
 mod claude_wiring;
 mod host_open_tab;
 mod host_terminals;
+mod nav_back;
 mod tab_update;
 mod updater_wiring;
 pub use tab_update::{NewTabTarget, TabMessage};
@@ -852,6 +853,8 @@ pub enum Message {
 
     // Keyboard event
     KeyPressed(keyboard::Key, keyboard::Modifiers),
+    /// Cmd+Left: go back to the active Tab's previous place (JRST-894).
+    NavigateBack,
     /// Tab (`forward`) or Shift+Tab in a form, from the focused text field
     /// (`None`: no field of the form's has focus).
     FormTabFrom { from: Option<String>, forward: bool },
@@ -1285,6 +1288,12 @@ pub struct App {
     /// was closed from and the page it was on, for Cmd+Shift+T.
     closed_tabs: Vec<tab_update::ClosedTab>,
     parked_tabs: crate::tab_state::Parked,
+    /// Each Tab's back stack, for Cmd+Left (JRST-894).
+    back_stack: crate::back_stack::BackStack,
+    /// How deep `update` is nested; history is recorded at depth 0.
+    nav_depth: u8,
+    /// Set by `navigate_back`, so the message that went back isn't recorded.
+    nav_went_back: bool,
     /// Project id to (name, team id) for each open project Tab, for its label.
     tab_projects: HashMap<String, (String, String)>,
     /// Terminals, their panel and its canvas. Outside every Tab.
@@ -4686,6 +4695,9 @@ impl App {
                 terminals
             },
             parked_tabs: Default::default(),
+            back_stack: Default::default(),
+            nav_depth: 0,
+            nav_went_back: false,
             open_view: None,
             save_view_name: String::new(),
             save_view_error: None,
@@ -5386,9 +5398,19 @@ impl App {
         let team_nav = matches!(message, Message::SelectTeamView(..));
         let terminal_keys_before = self.terminals.takes_keys(self.modal != Modal::None);
         let list_untouched = leaves_terminal_list_alone(&message);
+        // The back stack is recorded once per outermost message (a key press
+        // nests the message it maps to), and not for a message that went back.
+        let place_before = (self.nav_depth == 0)
+            .then(|| self.active_tab_id().map(|id| (id, self.nav_location())))
+            .flatten();
+        self.nav_depth += 1;
         let mut task = self.update_inner(message);
+        self.nav_depth -= 1;
         // Navigation stays in the active Tab, which follows where it went.
         self.follow_active_tab();
+        if self.nav_depth == 0 && !std::mem::take(&mut self.nav_went_back) {
+            self.record_navigation(place_before);
+        }
         if form_page_before
             && self.form_page_open()
             && (team_nav
@@ -6974,6 +6996,8 @@ impl App {
             }
 
             Message::NavigateToView(View::Inbox) => return self.open_inbox_tab(),
+
+            Message::NavigateBack => return self.navigate_back(),
 
             Message::NavigateToView(view) => {
                 // A team page asked for from a cross-team page goes to a team:

@@ -104,6 +104,13 @@ pub fn handle_key_press(
             keyboard::key::Named::ArrowRight if modifiers.command() && modifiers.alt() => {
                 Some(Message::Tab(TabMessage::Cycle(1)))
             }
+            // Cmd+Left goes back (JRST-894). A focused text field captures it
+            // first (start of line), so it never gets here from one.
+            keyboard::key::Named::ArrowLeft
+                if modifiers.command() && !modifiers.shift() && !modifiers.control() =>
+            {
+                Some(Message::NavigateBack)
+            }
             keyboard::key::Named::Escape => Some(Message::CloseModal),
             keyboard::key::Named::Enter if on_board => Some(Message::EditFocusedIssue),
             keyboard::key::Named::ArrowDown if on_board => Some(Message::FocusNextIssue),
@@ -711,6 +718,29 @@ mod tests {
             ));
         }
         assert!(handle_key_press(Key::Named(Named::ArrowRight), mods, true, false, false).is_none());
+    }
+
+    #[test]
+    fn cmd_left_goes_back_on_any_page_but_not_under_a_modal() {
+        use iced::keyboard::key::Named;
+        for on_board in [false, true] {
+            assert!(matches!(
+                handle_key_press(Key::Named(Named::ArrowLeft), Modifiers::COMMAND, false, false, on_board),
+                Some(Message::NavigateBack)
+            ));
+        }
+        assert!(handle_key_press(Key::Named(Named::ArrowLeft), Modifiers::COMMAND, true, false, false).is_none());
+        // Cmd+Shift+Left is text selection, not Back.
+        let shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        assert!(!matches!(
+            handle_key_press(Key::Named(Named::ArrowLeft), shift, false, false, false),
+            Some(Message::NavigateBack)
+        ));
+        // A bare Left still moves board focus.
+        assert!(matches!(
+            handle_key_press(Key::Named(Named::ArrowLeft), Modifiers::empty(), false, false, true),
+            Some(Message::FocusPrevLane)
+        ));
     }
 
     #[test]
