@@ -1,5 +1,12 @@
-<!-- last-sha: 3ff5ccf241b97d5f9763cb36b8ca147e8b3a8daa -->
+<!-- last-sha: 1d5c4fb9ae2f0028b66a8a2fc89a87f05c47be81 -->
 # What's new
+
+## 0.26.0 · 2026-12-17
+- **Move an issue to another team.** The issue form now has a team chip with a search field, so you can make a new issue in any team or move an existing one when you edit it. The lane keeps its name if the new team has one, the assignee stays if they're on that team, and labels are cleared because each team has its own. A new sub-issue always stays in its parent's team.
+- **Go back with Cmd+Left.** Each Tab now remembers where it's been, so Cmd+Left (or Go → Back) takes you to the previous page, like a browser.
+- **Filter by who created an issue.** The filter panel has a new Created by section, and Saved views keep it.
+- **Your phone shows the git bar.** A paired phone's Terminal view now shows the same git bar you see on the Mac.
+- **Fixes.** A Tab whose issue or project was deleted or moved to another team now says it has moved and asks you to close the Tab. Opening a notification in a new Tab no longer leaves you with a second Inbox Tab. Scrolling over an open menu no longer scrolls the page behind it.
 
 ## 0.25.2 · 2026-12-15
 - **Your phone hears "A Terminal needs you" wherever it is.** While you're signed in, your Mac now passes that alert to JAIT, so a paired phone is told even when it isn't connected to the Mac at that moment. If you're away from the Mac it goes out straight away; if you've been using the Mac recently, JAIT waits a minute and sends it only if the Terminal still needs you.
