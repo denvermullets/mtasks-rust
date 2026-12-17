@@ -10914,7 +10914,8 @@ impl App {
                             self.date_picker.as_ref(),
                         )
                     }
-                    // Project removed by a background sync, or state desync → fallback.
+                    // Project deleted on web or moved to another team.
+                    (None, _) => placeholder::moved("project"),
                     _ => placeholder::view("Project"),
                 }
             }
@@ -10923,6 +10924,7 @@ impl App {
                     (Some(project), Some(data)) => {
                         crate::views::project_dependency_map::view(project, data, active_only)
                     }
+                    (None, _) => placeholder::moved("project"),
                     _ => placeholder::view("Project dependency map"),
                 }
             }
@@ -10942,8 +10944,8 @@ impl App {
                             flipped: &self.map_flipped,
                         },
                     ),
-                    // Issue removed by a background sync, or state desync → fallback.
-                    None => placeholder::view("Dependency map"),
+                    // Issue deleted on web or moved to another team.
+                    None => placeholder::moved("issue"),
                 }
             }
             View::IssueDetail(ref issue_id) => {
@@ -10999,7 +11001,8 @@ impl App {
                             self.more_properties,
                         )
                     }
-                    // Issue removed by a background sync, or state desync → graceful fallback.
+                    // Issue deleted on web or moved to another team.
+                    (None, _) => placeholder::moved("issue"),
                     _ => placeholder::view("Issue"),
                 }
             }
