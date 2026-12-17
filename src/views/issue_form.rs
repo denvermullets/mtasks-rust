@@ -3,7 +3,7 @@ use crate::views::{checkbox, text};
 use iced::{Alignment, Border, Element, Length, Theme};
 
 use crate::app::Message;
-use jait_core::models::{Issue, Label, Lane, Member, Priority};
+use jait_core::models::{Issue, Label, Lane, Member, Priority, Team};
 use crate::theme::{self as t, radius, space, type_scale};
 use crate::views::dropdown::dropdown;
 use crate::form_focus::{self, MenuId, Stop};
@@ -14,6 +14,11 @@ pub struct IssueFormState {
     pub description: crate::undo_editor::UndoableContent,
     pub priority: Priority,
     pub lane_id: String,
+    /// The team the issue is saved under (web `issue[team_id]`). On create it
+    /// is the team the issue is made in; on edit, a team other than the
+    /// issue's own is the one it moves to on save. Lanes, labels and members
+    /// on the form are this team's.
+    pub team_id: String,
     pub editing_issue_id: Option<String>,
     /// The local id the issue is saved with: minted up front for a create (as
     /// a comment draft's id is), the issue's own id on edit. It owns the
@@ -55,6 +60,8 @@ pub struct IssueFormState {
     pub project_level: ProjectLevel,
     /// The project menu's search text: filters the level as you type.
     pub project_query: String,
+    /// The team menu's search text: filters teams by identifier or name.
+    pub team_query: String,
     /// The keyboard's chip and menu cursor (Tab, arrows).
     pub keys: form_focus::Keys,
 }
@@ -62,6 +69,7 @@ pub struct IssueFormState {
 /// The issue form's property chips that open a dropdown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormMenu {
+    Team,
     Lane,
     Priority,
     Assignee,
@@ -71,12 +79,13 @@ pub enum FormMenu {
 }
 
 impl IssueFormState {
-    pub fn new(default_lane_id: String) -> Self {
+    pub fn new(team_id: String, default_lane_id: String) -> Self {
         Self {
             title: String::new(),
             description: crate::undo_editor::UndoableContent::new(),
             priority: Priority::None,
             lane_id: default_lane_id,
+            team_id,
             editing_issue_id: None,
             issue_id: uuid::Uuid::new_v4().to_string(),
             selected_label_ids: Vec::new(),
@@ -94,29 +103,70 @@ impl IssueFormState {
             open_menu: None,
             project_level: ProjectLevel::Root,
             project_query: String::new(),
+            team_query: String::new(),
             keys: form_focus::Keys::default(),
         }
     }
 
-    /// The blank form "Create more" opens after a create: same parent (and
-    /// its project, as web's redirect keeps `parent_issue_id`), box still ticked.
+    /// The blank form "Create more" opens after a create: same team, same
+    /// parent (and its project, as web's redirect keeps `parent_issue_id`),
+    /// box still ticked.
     pub fn next_after_create(&self, default_lane_id: String) -> Self {
         Self {
             parent_issue_id: self.parent_issue_id.clone(),
             project_id: self.parent_issue_id.as_ref().and(self.project_id.clone()),
             create_more: true,
-            ..Self::new(default_lane_id)
+            ..Self::new(self.team_id.clone(), default_lane_id)
         }
     }
 
-    /// Blank create form for a sub-issue of `parent`: links the parent and
-    /// inherits its project so the child shows up alongside it.
+    /// Blank create form for a sub-issue of `parent`: made in the parent's
+    /// team, links the parent and inherits its project so the child shows up
+    /// alongside it.
     pub fn new_sub_issue(default_lane_id: String, parent: &Issue) -> Self {
         Self {
             parent_issue_id: Some(parent.id.clone()),
             project_id: parent.project_id.clone(),
-            ..Self::new(default_lane_id)
+            ..Self::new(parent.team_id.clone(), default_lane_id)
         }
+    }
+
+    /// Whether the form offers the team chip. A new sub-issue stays in its
+    /// parent's team (a parent must share the child's team), so it doesn't.
+    pub fn team_pickable(&self) -> bool {
+        self.editing_issue_id.is_some() || self.parent_issue_id.is_none()
+    }
+
+    /// Point the form at `team_id`, whose `lanes` and `members` it now offers.
+    /// As the web's switch and Rails' `IssueTeamMover`: the lane keeps its name
+    /// when the team has one (else the first lane), the assignee stays when on
+    /// that team, and labels (team-scoped) are cleared. The project stays: the
+    /// menu offers other teams' projects too. An unresolved project or
+    /// assignee shown on edit is dropped, as the move drops it.
+    pub fn switch_team(&mut self, team_id: String, old_lanes: &[Lane], lanes: &[Lane], members: &[Member]) {
+        if team_id == self.team_id {
+            return;
+        }
+        let old_name = old_lanes
+            .iter()
+            .find(|l| l.id == self.lane_id)
+            .map(|l| l.name.to_lowercase());
+        self.lane_id = old_name
+            .and_then(|n| lanes.iter().find(|l| l.name.to_lowercase() == n))
+            .or_else(|| lanes.first())
+            .map(|l| l.id.clone())
+            .unwrap_or_default();
+        if !self
+            .assignee_id
+            .as_ref()
+            .is_some_and(|a| members.iter().any(|m| &m.id == a))
+        {
+            self.assignee_id = None;
+        }
+        self.selected_label_ids.clear();
+        self.ext_project_label = None;
+        self.ext_assignee_name = None;
+        self.team_id = team_id;
     }
 
     /// Build an edit form pre-filled from an existing issue and its attached
@@ -128,6 +178,7 @@ impl IssueFormState {
             description: crate::undo_editor::UndoableContent::with_text(&body),
             priority: Priority::from_i32(issue.priority),
             lane_id: issue.lane_id.clone(),
+            team_id: issue.team_id.clone(),
             editing_issue_id: Some(issue.id.clone()),
             issue_id: issue.id.clone(),
             selected_label_ids: label_ids,
@@ -145,6 +196,7 @@ impl IssueFormState {
             open_menu: None,
             project_level: ProjectLevel::Root,
             project_query: String::new(),
+            team_query: String::new(),
             keys: form_focus::Keys::default(),
         }
     }
@@ -250,6 +302,18 @@ pub fn menu_options(
     choices: &Choices<'_>,
 ) -> Vec<(String, bool, Message)> {
     match which {
+        FormMenu::Team => choices
+            .teams
+            .iter()
+            .filter(|t| team_matches(t, &form.team_query))
+            .map(|t| {
+                (
+                    format!("{} \u{b7} {}", t.identifier, t.name),
+                    t.id == form.team_id,
+                    Message::IssueTeamChanged(t.id.clone()),
+                )
+            })
+            .collect(),
         FormMenu::Lane => lanes
             .iter()
             .map(|l| (l.name.clone(), l.id == form.lane_id, Message::IssueLaneChanged(l.id.clone())))
@@ -289,9 +353,19 @@ pub fn menu_options(
     }
 }
 
-/// The team's members and projects the form offers, and whether "New
+/// Whether `team` matches the team menu's search: its identifier or name
+/// contains the text, case ignored. Blank matches every team.
+fn team_matches(team: &Team, query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    q.is_empty() || team.identifier.to_lowercase().contains(&q) || team.name.to_lowercase().contains(&q)
+}
+
+/// The teams, members and projects the form offers, and whether "New
 /// Project" can make one for this issue's team.
 pub struct Choices<'a> {
+    /// The teams the team chip offers: the form's own, then the others the
+    /// issue can be made in or moved to.
+    pub teams: Vec<&'a Team>,
     pub members: Vec<&'a Member>,
     pub projects: crate::views::project_menu::Scope,
     pub can_create_project: bool,
@@ -303,6 +377,14 @@ const PROJECT_SEARCH_KEY: &str = "issue-form-project-search";
 /// The project menu's search field `Id`: it takes focus when the menu opens.
 pub fn project_search_id() -> iced::widget::Id {
     crate::undo_input::id(PROJECT_SEARCH_KEY)
+}
+
+/// The team menu's search field.
+const TEAM_SEARCH_KEY: &str = "issue-form-team-search";
+
+/// The team menu's search field `Id`: it takes focus when the menu opens.
+pub fn team_search_id() -> iced::widget::Id {
+    crate::undo_input::id(TEAM_SEARCH_KEY)
 }
 
 /// Web order: "No priority" first.
@@ -339,10 +421,13 @@ const TITLE_PLACEHOLDER: &str = "Issue title";
 const DESCRIPTION_KEY: &str = "issue-form-description";
 
 /// The form's Tab order, as on screen: title, description, then the
-/// property chips left to right (the due date chip is a text field).
-pub fn tab_order() -> Vec<Stop> {
+/// property chips left to right (the due date chip is a text field). The
+/// team pill above the title leads when the form offers it.
+pub fn tab_order(form: &IssueFormState) -> Vec<Stop> {
     let menu = |m| Stop::Menu(MenuId::Issue(m));
-    vec![
+    let team = form.team_pickable().then(|| menu(FormMenu::Team));
+    team.into_iter()
+    .chain([
         Stop::field(form_page::title_input_key(TITLE_PLACEHOLDER)),
         Stop::field(DESCRIPTION_KEY),
         menu(FormMenu::Lane),
@@ -352,7 +437,8 @@ pub fn tab_order() -> Vec<Stop> {
         menu(FormMenu::Estimate),
         Stop::field(date_picker::input_key(date_picker::DateField::IssueDue)),
         menu(FormMenu::Labels),
-    ]
+    ])
+    .collect()
 }
 
 /// The title field's `Id`: a new issue's form opens with it focused.
@@ -367,6 +453,9 @@ pub struct PageContext {
     pub chip: String,
     /// Parent's identifier and title when creating a sub-issue.
     pub parent: Option<(String, String)>,
+    /// Edit only, when the team chip names another team: the note under the
+    /// chips (web "Moves to X on save (new identifier)").
+    pub move_note: Option<String>,
 }
 
 /// The full-page issue form (web `issues/new` and `issues/edit`): context
@@ -382,22 +471,6 @@ pub fn page<'a>(
     let keys = form.keys;
     let editing = form.editing_issue_id.is_some();
 
-    let context_row = row![]
-        .spacing(space::S2)
-        .align_y(Alignment::Center)
-        .push(context_chip(context.chip, !editing))
-        .push(text("\u{203a}").size(type_scale::SM).color(t::text_muted()))
-        .push(match (&context.parent, editing) {
-            (_, true) => Element::from(text("Edit issue").size(type_scale::SM).color(t::text_secondary())),
-            (Some((id, title)), false) => row![]
-                .spacing(space::S2)
-                .align_y(Alignment::Center)
-                .push(text("New sub-issue of").size(type_scale::SM).color(t::text_secondary()))
-                .push(parent_chip(id, title))
-                .into(),
-            (None, false) => text("New issue").size(type_scale::SM).color(t::text_secondary()).into(),
-        });
-
     let open = form.open_menu;
     // A chip and, while it is the open one, its dropdown. The keyboard's
     // focused chip draws a ring; its open menu highlights the cursor row.
@@ -405,7 +478,7 @@ pub fn page<'a>(
         let is_open = open == Some(which);
         let width = match which {
             FormMenu::Labels => LABEL_MENU_WIDTH,
-            FormMenu::Project => PROJECT_MENU_WIDTH,
+            FormMenu::Project | FormMenu::Team => PROJECT_MENU_WIDTH,
             _ => MENU_WIDTH,
         };
         let cursor = is_open.then_some(keys.cursor.row);
@@ -431,6 +504,20 @@ pub fn page<'a>(
                 menu_options(form, which, lanes, labels, &choices),
                 cursor,
                 "No projects found.",
+            ),
+            FormMenu::Team => form_page::search_option_menu(
+                crate::undo_input::text_input(
+                    TEAM_SEARCH_KEY,
+                    "Search teams...",
+                    &form.team_query,
+                    Message::IssueTeamQuery,
+                )
+                .list_keys()
+                .size(type_scale::SM)
+                .padding([space::S1, space::S2]),
+                menu_options(form, which, lanes, labels, &choices),
+                cursor,
+                "No teams found.",
             ),
             _ => form_page::option_menu(menu_options(form, which, lanes, labels, &choices), cursor),
         });
@@ -495,6 +582,36 @@ pub fn page<'a>(
         FormMenu::Labels,
         form_page::chip_face(ICON_TAG, form_page::labels_summary(labels, &form.selected_label_ids)),
     );
+
+    // The context pill is the team picker (web `issue[team_id]`): the team
+    // on create, the issue's identifier on edit. A new sub-issue stays in its
+    // parent's team, so its pill is locked.
+    let team_pill = if form.team_pickable() {
+        chip(FormMenu::Team, form_page::chip_face(ICON_CHAT, context.chip))
+    } else {
+        context_chip(context.chip, true)
+    };
+    let context_row = row![]
+        .spacing(space::S2)
+        .align_y(Alignment::Center)
+        .push(team_pill)
+        .push(text("\u{203a}").size(type_scale::SM).color(t::text_muted()))
+        .push(match (&context.parent, editing) {
+            (_, true) => Element::from(text("Edit issue").size(type_scale::SM).color(t::text_secondary())),
+            (Some((id, title)), false) => row![]
+                .spacing(space::S2)
+                .align_y(Alignment::Center)
+                .push(text("New sub-issue of").size(type_scale::SM).color(t::text_secondary()))
+                .push(parent_chip(id, title))
+                .into(),
+            (None, false) => text("New issue").size(type_scale::SM).color(t::text_secondary()).into(),
+        });
+    let context_row = column![].push(context_row).push(context.move_note.map(|note| {
+        column![
+            Space::new().height(space::S1),
+            text(note).size(type_scale::XS).color(t::text_muted()),
+        ]
+    }));
 
     // Web order: lane, priority, assignee, project, estimate, due date, labels.
     // Wraps to a second line on a narrow window.
@@ -678,9 +795,10 @@ mod tests {
 
     #[test]
     fn tab_order_is_title_description_then_the_chips_in_web_order() {
-        let order = tab_order();
-        assert_eq!(order[0], Stop::field("title-Issue title"));
-        assert_eq!(order[1], Stop::field(DESCRIPTION_KEY));
+        let order = tab_order(&IssueFormState::new("h".into(), "l".into()));
+        assert_eq!(order[0], Stop::Menu(MenuId::Issue(FormMenu::Team)));
+        assert_eq!(order[1], Stop::field("title-Issue title"));
+        assert_eq!(order[2], Stop::field(DESCRIPTION_KEY));
         let due = order.iter().position(|s| *s == Stop::field("date-IssueDue")).unwrap();
         let estimate = order.iter().position(|s| *s == Stop::Menu(MenuId::Issue(FormMenu::Estimate))).unwrap();
         assert_eq!(due, estimate + 1);
@@ -688,8 +806,84 @@ mod tests {
     }
 
     #[test]
+    fn a_new_sub_issue_has_no_team_chip() {
+        let team = Stop::Menu(MenuId::Issue(FormMenu::Team));
+        let mut f = IssueFormState::new("h".into(), "l".into());
+        assert_eq!(tab_order(&f)[0], team);
+        f.parent_issue_id = Some("p".into());
+        assert!(!tab_order(&f).contains(&team));
+        f.editing_issue_id = Some("i".into());
+        assert!(tab_order(&f).contains(&team), "an edit can still move the issue");
+    }
+
+    fn lane(id: &str, name: &str, team: &str) -> Lane {
+        Lane {
+            id: id.into(),
+            name: name.into(),
+            color: None,
+            position: 0,
+            team_id: team.into(),
+            remote_id: None,
+            category: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    fn member(id: &str, team: &str) -> Member {
+        Member {
+            id: id.into(),
+            remote_id: None,
+            team_id: team.into(),
+            name: id.into(),
+            email: String::new(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn switching_team_keeps_the_lane_by_name_and_members_on_the_new_team() {
+        let old = [lane("h-todo", "Todo", "h"), lane("h-doing", "In Progress", "h")];
+        let new = [lane("o-back", "Backlog", "o"), lane("o-doing", "in progress", "o")];
+        let mut f = IssueFormState::new("h".into(), "h-doing".into());
+        f.assignee_id = Some("both".into());
+        f.selected_label_ids = vec!["lbl".into()];
+        f.project_id = Some("p".into());
+        f.ext_assignee_name = Some("ext".into());
+        f.switch_team("o".into(), &old, &new, &[member("both", "o")]);
+        assert_eq!(f.team_id, "o");
+        assert_eq!(f.lane_id, "o-doing");
+        assert_eq!(f.assignee_id.as_deref(), Some("both"));
+        assert!(f.selected_label_ids.is_empty() && f.ext_assignee_name.is_none());
+        assert_eq!(f.project_id.as_deref(), Some("p"));
+
+        // No lane of that name: the first; an assignee not on the team: cleared.
+        f.lane_id = "o-back".into();
+        f.switch_team("h".into(), &new, &old, &[]);
+        assert_eq!((f.lane_id.as_str(), f.assignee_id.as_deref()), ("h-todo", None));
+    }
+
+    #[test]
+    fn the_team_menu_searches_identifier_and_name() {
+        let (_, ts) = crate::views::project_menu::tests::fixture();
+        let mut c = choices(&[], &ts, false);
+        c.teams = ts.iter().collect();
+        let mut f = IssueFormState::new(ts[0].id.clone(), "l".into());
+        let all = menu_options(&f, FormMenu::Team, &[], &[], &c);
+        assert_eq!(all.len(), ts.len());
+        assert!(all[0].1, "the form's team is current");
+        let probe = &ts[ts.len() - 1];
+        f.team_query = probe.identifier.to_lowercase();
+        let found = menu_options(&f, FormMenu::Team, &[], &[], &c);
+        assert!(found.iter().any(|(_, _, m)| matches!(m, Message::IssueTeamChanged(id) if *id == probe.id)));
+        f.team_query = "no such team".into();
+        assert!(menu_options(&f, FormMenu::Team, &[], &[], &c).is_empty());
+    }
+
+    #[test]
     fn single_choice_menus_mark_the_current_value() {
-        let f = IssueFormState::new("l".into());
+        let f = IssueFormState::new("h".into(), "l".into());
         let choices = choices(&[], &[], true);
         let current = |which| {
             menu_options(&f, which, &[], &[], &choices).iter().position(|(_, c, _)| *c)
@@ -704,7 +898,7 @@ mod tests {
     }
 
     fn choices(ps: &[jait_core::models::Project], ts: &[jait_core::models::Team], create: bool) -> Choices<'static> {
-        Choices { members: vec![], projects: crate::views::project_menu::Scope::new(ps, ts, "h", None), can_create_project: create }
+        Choices { teams: vec![], members: vec![], projects: crate::views::project_menu::Scope::new(ps, ts, "h", None), can_create_project: create }
     }
 
     fn labels(rows: &[(String, bool, Message)]) -> Vec<&str> {
@@ -715,7 +909,7 @@ mod tests {
     fn the_project_menu_drills_into_other_teams_and_offers_new_project_only_on_top() {
         let (ps, ts) = crate::views::project_menu::tests::fixture();
         let choices = choices(&ps, &ts, true);
-        let mut f = IssueFormState::new("l".into());
+        let mut f = IssueFormState::new("h".into(), "l".into());
         let rows = menu_options(&f, FormMenu::Project, &[], &[], &choices);
         assert_eq!(labels(&rows), ["No project", "alpha", "beta", "Other teams \u{203a}", "+ New Project"]);
         assert!(rows[0].1, "No project is current");
@@ -748,7 +942,7 @@ mod tests {
 
     #[test]
     fn due_date_blank_is_none_and_garbage_is_an_error() {
-        let mut f = IssueFormState::new("l".into());
+        let mut f = IssueFormState::new("h".into(), "l".into());
         assert_eq!(f.parsed_due_date(), Ok(None));
         f.due_date = " 2026-12-31 ".into();
         assert_eq!(f.parsed_due_date(), Ok(Some("2026-12-31".into())));
@@ -760,7 +954,7 @@ mod tests {
 
     #[test]
     fn create_more_keeps_the_parent_and_its_project_but_clears_the_rest() {
-        let mut f = IssueFormState::new("l".into());
+        let mut f = IssueFormState::new("h".into(), "l".into());
         f.title = "one".into();
         f.assignee_id = Some("m".into());
         f.estimate = Some(3.0);
@@ -780,7 +974,7 @@ mod tests {
 
     #[test]
     fn adding_the_same_file_twice_keeps_one() {
-        let mut f = IssueFormState::new("l".into());
+        let mut f = IssueFormState::new("h".into(), "l".into());
         f.add_files(vec!["a.txt".into(), "b.txt".into()]);
         f.add_files(vec!["a.txt".into()]);
         assert_eq!(f.files.len(), 2);

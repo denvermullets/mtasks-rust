@@ -172,6 +172,9 @@ pub enum Message {
     IssueDescriptionChanged(crate::undo_editor::EditorAction),
     IssuePriorityChanged(Priority),
     IssueLaneChanged(String),
+    /// The issue form's team chip: the team the issue is made in, or moves
+    /// to on save when editing (by local UUID).
+    IssueTeamChanged(String),
     /// Toggle a label in the issue form's multi-select (by local UUID).
     IssueLabelToggled(String),
     /// Open/close one property chip's dropdown on the issue form page.
@@ -200,6 +203,8 @@ pub enum Message {
     IssueProjectLevel(crate::views::issue_form::ProjectLevel),
     /// Issue form Project menu: its search text changed.
     IssueProjectQuery(String),
+    /// The issue form's team menu search text.
+    IssueTeamQuery(String),
     /// "New Project" at the bottom of the issue form's Project list: open the
     /// project form, then come back to the issue form with it picked.
     IssueFormNewProject,
@@ -1419,8 +1424,9 @@ pub struct App {
     /// Buffered edit state while the right pane shows `View::IssueDetail`.
     issue_detail: Option<issue_detail::IssueDetailState>,
     /// Buffered edit state while the right pane shows `View::ProjectDetail`.
-    /// Lanes and labels of the team a new issue from My Issues goes to.
-    new_issue_scope: Option<(Vec<Lane>, Vec<Label>)>,
+    /// Lanes, labels and members of the open issue form's team (its
+    /// `team_id`), which may not be the selected team's.
+    issue_form_data: Option<IssueFormData>,
     /// The open project form came from the issue form's "New Project": saving
     /// or cancelling it returns to the issue form.
     project_form_from_issue: bool,
@@ -1904,6 +1910,9 @@ impl App {
 
         self.load_project_scope(&conn);
         self.pickable_projects = queries::pickable_projects(&conn, "").unwrap_or_default();
+        if let Some(team_id) = self.issue_form.as_ref().map(|f| f.team_id.clone()) {
+            self.issue_form_data = Some(IssueFormData::load(&conn, team_id));
+        }
         self.reload_dashboard_config(&conn);
         self.reload_recurring(&conn);
         self.reload_detail_origin(&conn);
@@ -2823,16 +2832,23 @@ impl App {
         &'a self,
         form: &issue_form::IssueFormState,
     ) -> (&'a [Lane], &'a [Label], issue_form::Choices<'a>) {
-        let editing = form
-            .editing_issue_id
-            .as_ref()
-            .and_then(|id| self.issues.iter().find(|i| i.id == *id));
-        let form_team = editing
-            .map(|i| i.team_id.as_str())
-            .or(self.selected_team_id.as_deref())
-            .unwrap_or_default();
+        let form_team = form.team_id.as_str();
+        let data = self.issue_form_data.as_ref().filter(|d| d.team_id == form_team);
+        let (lanes, labels, members) = match data {
+            Some(d) => (d.lanes.as_slice(), d.labels.as_slice(), d.members.as_slice()),
+            None => (self.lanes.as_slice(), self.labels.as_slice(), self.members.as_slice()),
+        };
+        // The form's own team, then the ones an issue can go to (as the
+        // "Move to team" picker offers).
+        let teams = self
+            .teams
+            .iter()
+            .filter(|t| t.id == form_team)
+            .chain(crate::views::team_picker::move_targets(&self.teams, form_team))
+            .collect();
         let choices = issue_form::Choices {
-            members: self.members.iter().filter(|m| m.team_id == form_team).collect(),
+            teams,
+            members: members.iter().filter(|m| m.team_id == form_team).collect(),
             projects: crate::views::project_menu::Scope::new(
                 &self.pickable_projects,
                 &self.teams,
@@ -2842,15 +2858,29 @@ impl App {
             // A new project goes to the selected team.
             can_create_project: self.selected_team_id.as_deref() == Some(form_team),
         };
-        let (lanes, labels) = match &self.new_issue_scope {
-            Some((lanes, labels))
-                if form.editing_issue_id.is_none() && form.parent_issue_id.is_none() =>
-            {
-                (lanes.as_slice(), labels.as_slice())
-            }
-            _ => (self.lanes.as_slice(), self.labels.as_slice()),
-        };
         (lanes, labels, choices)
+    }
+
+    /// Load the open issue form's team's lanes, labels and members (see
+    /// `issue_form_data`). Called when the form opens, when its team chip
+    /// changes, and on every reload while it is open.
+    fn load_issue_form_data(&mut self) {
+        let Some(team_id) = self.issue_form.as_ref().map(|f| f.team_id.clone()) else {
+            self.issue_form_data = None;
+            return;
+        };
+        let conn = self.db();
+        self.issue_form_data = Some(IssueFormData::load(&conn, team_id));
+    }
+
+    /// The form data for `team_id`, loaded now: the lanes a new form picks
+    /// its default from.
+    fn open_issue_form_data(&mut self, team_id: &str) -> String {
+        let conn = self.db();
+        let data = IssueFormData::load(&conn, team_id.to_string());
+        let lane = data.lanes.first().map(|l| l.id.clone()).unwrap_or_default();
+        self.issue_form_data = Some(data);
+        lane
     }
 
     /// Whether a create/edit form fills the page (issue, project, recurring
@@ -2865,11 +2895,14 @@ impl App {
         let (label, page): (String, Element<'_, Message>) = match self.modal {
             Modal::IssueForm => {
                 let form = self.issue_form.as_ref()?;
-                let team_ident = self
-                    .selected_team()
+                let team_of = |id: &str| self.teams.iter().find(|t| t.id == id);
+                let ident = |i: &Issue| {
+                    let key = team_of(&i.team_id).map_or("", |t| t.identifier.as_str());
+                    format!("{key}-{}", i.team_number.unwrap_or(0))
+                };
+                let team_ident = team_of(&form.team_id)
                     .map(|t| t.identifier.clone())
                     .unwrap_or_default();
-                let ident = |i: &Issue| format!("{team_ident}-{}", i.team_number.unwrap_or(0));
                 let editing = form
                     .editing_issue_id
                     .as_ref()
@@ -2887,9 +2920,15 @@ impl App {
                 } else {
                     "New issue"
                 };
+                // Web: "Moves to X on save (new identifier)".
+                let move_note = editing
+                    .filter(|i| i.team_id != form.team_id)
+                    .and_then(|_| team_of(&form.team_id))
+                    .map(|t| format!("Moves to {} on save (new identifier).", t.name));
                 let context = issue_form::PageContext {
                     chip: editing.map(ident).unwrap_or_else(|| team_ident.clone()),
                     parent,
+                    move_note,
                 };
                 let (lanes, labels, choices) = self.issue_form_scope(form);
                 let page = issue_form::page(form, lanes, labels, choices, context, self.date_picker.as_ref());
@@ -2979,16 +3018,6 @@ impl App {
             .iter()
             .any(|t| t.id == team && t.archived_at.is_some());
         if archived { first } else { Some(team.to_string()) }
-    }
-
-    /// The lanes and labels a new issue's form offers when My Issues loaded
-    /// every team's: only the selected team's.
-    fn new_issue_scope(&self) -> Option<(Vec<Lane>, Vec<Label>)> {
-        let team = self.selected_team_id.as_deref()?;
-        Some((
-            self.lanes.iter().filter(|l| l.team_id == team).cloned().collect(),
-            self.labels.iter().filter(|l| l.team_id == team).cloned().collect(),
-        ))
     }
 
     /// What the header "+ New" button creates on the current view, if anything.
@@ -4321,28 +4350,34 @@ impl App {
                     .map_or("team", |t| t.name.as_str())
                     .to_string();
                 self.push_toast(summary.toast(&name), ToastKind::Info, false);
-                if self.issue_detail.as_ref().is_some_and(|d| d.issue_id == issue_id) {
-                    if self.back_to_dashboard() {
-                        self.reload_data();
-                        return;
-                    }
-                    let back = if self.detail_from_my_issues {
-                        View::MyIssues
-                    } else if self.detail_from_inbox {
-                        View::Inbox
-                    } else {
-                        View::Board
-                    };
-                    self.detail_from_my_issues = false;
-                    self.detail_from_inbox = false;
-                    self.detail_from_dashboard = None;
-                    self.issue_detail = None;
-                    self.switch_view(back);
-                }
+                self.close_moved_issue_detail(issue_id);
                 self.reload_data();
             }
             Err(e) => self.push_toast(format!("Move failed: {e}"), ToastKind::Error, false),
         }
+    }
+
+    /// The moved issue leaves the current team's list, so an open detail for
+    /// it goes back to where it was opened from.
+    fn close_moved_issue_detail(&mut self, issue_id: &str) {
+        if !self.issue_detail.as_ref().is_some_and(|d| d.issue_id == issue_id) {
+            return;
+        }
+        if self.back_to_dashboard() {
+            return;
+        }
+        let back = if self.detail_from_my_issues {
+            View::MyIssues
+        } else if self.detail_from_inbox {
+            View::Inbox
+        } else {
+            View::Board
+        };
+        self.detail_from_my_issues = false;
+        self.detail_from_inbox = false;
+        self.detail_from_dashboard = None;
+        self.issue_detail = None;
+        self.switch_view(back);
     }
 
     /// Remove a dependency edge. Captures the remote ids the sync delete needs
@@ -4627,7 +4662,7 @@ impl App {
             issue_form: None,
             date_picker: None,
             issue_detail: None,
-            new_issue_scope: None,
+            issue_form_data: None,
             project_form_from_issue: false,
             project_detail: None,
             project_scope: None,
@@ -7154,24 +7189,20 @@ impl App {
                     };
                     self.selected_team_id = Some(team_id);
                 }
-                self.new_issue_scope = if self.view == View::MyIssues {
-                    self.new_issue_scope()
-                } else {
-                    None
-                };
-                let lanes = self.new_issue_scope.as_ref().map_or(&self.lanes, |(l, _)| l);
-                let default_lane = lanes.first().map(|l| l.id.clone()).unwrap_or_default();
-                self.issue_form = Some(issue_form::IssueFormState::new(default_lane));
+                let team_id = self.selected_team_id.clone().unwrap_or_default();
+                let default_lane = self.open_issue_form_data(&team_id);
+                self.issue_form = Some(issue_form::IssueFormState::new(team_id, default_lane));
                 self.modal = Modal::IssueForm;
                 return iced::widget::operation::focus(issue_form::title_input_id());
             }
 
             Message::CreateSubIssue(parent_id) => {
-                if let Some(parent) = self.issues.iter().find(|i| i.id == parent_id) {
-                    let default_lane = self.lanes.first().map(|l| l.id.clone()).unwrap_or_default();
+                if let Some(parent) = self.issues.iter().find(|i| i.id == parent_id).cloned() {
+                    // In the parent's team, whatever the board shows.
+                    let default_lane = self.open_issue_form_data(&parent.team_id);
                     self.issue_form = Some(issue_form::IssueFormState::new_sub_issue(
                         default_lane,
-                        parent,
+                        &parent,
                     ));
                     self.modal = Modal::IssueForm;
                     return iced::widget::operation::focus(issue_form::title_input_id());
@@ -7195,6 +7226,7 @@ impl App {
                     form.open_menu = (form.open_menu != Some(which)).then_some(which);
                     form.project_level = issue_form::ProjectLevel::Root;
                     form.project_query.clear();
+                    form.team_query.clear();
                     if form.open_menu.is_some() {
                         return self.form_menu_opened(crate::form_focus::MenuId::Issue(which));
                     }
@@ -7250,6 +7282,32 @@ impl App {
                     form.open_menu = None;
                 }
             }
+            Message::IssueTeamChanged(team_id) => {
+                let Some(form) = self.issue_form.as_ref() else {
+                    return Task::none();
+                };
+                if !form.team_pickable() || form.team_id == team_id {
+                    if let Some(form) = self.issue_form.as_mut() {
+                        form.open_menu = None;
+                    }
+                    return Task::none();
+                }
+                let old_lanes = self
+                    .issue_form_data
+                    .as_ref()
+                    .map(|d| d.lanes.clone())
+                    .unwrap_or_else(|| self.lanes.clone());
+                let conn = self.db();
+                let data = IssueFormData::load(&conn, team_id.clone());
+                if let Some(form) = self.issue_form.as_mut() {
+                    form.switch_team(team_id, &old_lanes, &data.lanes, &data.members);
+                    form.open_menu = None;
+                    form.team_query.clear();
+                    form.project_level = issue_form::ProjectLevel::Root;
+                    form.project_query.clear();
+                }
+                self.issue_form_data = Some(data);
+            }
             Message::IssueAssigneeChanged(member_id) => {
                 if let Some(ref mut form) = self.issue_form {
                     form.assignee_id = member_id;
@@ -7271,6 +7329,12 @@ impl App {
                     form.open_menu = Some(issue_form::FormMenu::Project);
                 }
                 return self.form_menu_opened(crate::form_focus::MenuId::Issue(issue_form::FormMenu::Project));
+            }
+            Message::IssueTeamQuery(query) => {
+                if let Some(ref mut form) = self.issue_form {
+                    form.team_query = query;
+                }
+                return self.form_menu_cursor_to_top();
             }
             Message::IssueProjectQuery(query) => {
                 if let Some(ref mut form) = self.issue_form {
@@ -7357,6 +7421,36 @@ impl App {
                     }
                     form.error = None;
                 }
+                // Edit with another team picked: move first, as the web form
+                // does, so the form's lane, labels and assignee then apply in
+                // that team. The move is queued before the update, whose push
+                // then goes to the new team.
+                let move_to = self.issue_form.as_ref().and_then(|f| {
+                    let id = f.editing_issue_id.clone()?;
+                    Some((id, f.team_id.clone()))
+                });
+                if let Some((issue_id, target)) = move_to {
+                    let conn = self.db();
+                    let source = queries::get_issue(&conn, &issue_id).ok().flatten().map(|i| i.team_id);
+                    if let Some(source) = source.filter(|s| *s != target) {
+                        let moved = queries::move_issue_to_team(&conn, &issue_id, &target)
+                            .and_then(|_| queries::queue_issue_move(&conn, &issue_id, &source));
+                        if let Err(e) = moved {
+                            if let Some(form) = self.issue_form.as_mut() {
+                                form.error = Some(format!("Move failed: {e}"));
+                            }
+                            return Task::none();
+                        }
+                        let name = self
+                            .teams
+                            .iter()
+                            .find(|t| t.id == target)
+                            .map_or("team", |t| t.name.as_str())
+                            .to_string();
+                        self.push_toast(format!("Moved to {name}"), ToastKind::Info, false);
+                        self.close_moved_issue_detail(&issue_id);
+                    }
+                }
                 // The saved issue's id, for queuing the form's files.
                 let mut saved_id = None;
                 if let Some(ref form) = self.issue_form {
@@ -7372,10 +7466,9 @@ impl App {
                     };
 
                     if let Some(ref issue_id) = form.editing_issue_id {
-                        // Update existing
-                        if let Some(mut issue) =
-                            self.issues.iter().find(|i| i.id == *issue_id).cloned()
-                        {
+                        // Update existing (read fresh: a move above changed
+                        // its team, number and lane).
+                        if let Ok(Some(mut issue)) = queries::get_issue(&conn, issue_id) {
                             issue.title = form.title.trim().to_string();
                             issue.description = description.clone();
                             issue.priority = form.priority.to_i32();
@@ -7410,8 +7503,8 @@ impl App {
                             );
                         }
                     } else {
-                        // Create new
-                        let team_id = self.selected_team_id.clone().unwrap_or_default();
+                        // Create new, in the form's team (web `issue[team_id]`).
+                        let team_id = form.team_id.clone();
                         let team_number = queries::next_team_number(&conn, &team_id).unwrap_or(1);
                         // Stamp the signed-in user as creator (local member UUID
                         // resolved from their Rails id). Rails also forces the
@@ -7478,11 +7571,13 @@ impl App {
                 if let Some(form) = more {
                     // "Create more": a blank form for the next issue, as the
                     // web redirects back to `new` (keeping the parent).
-                    let lanes = match (&self.new_issue_scope, &form.parent_issue_id) {
-                        (Some((lanes, _)), None) => lanes,
-                        _ => &self.lanes,
-                    };
-                    let default_lane = lanes.first().map(|l| l.id.clone()).unwrap_or_default();
+                    let default_lane = self
+                        .issue_form_data
+                        .as_ref()
+                        .filter(|d| d.team_id == form.team_id)
+                        .and_then(|d| d.lanes.first())
+                        .map(|l| l.id.clone())
+                        .unwrap_or_default();
                     self.issue_form = Some(form.next_after_create(default_lane));
                     self.push_toast("Issue created. Create another?", ToastKind::Info, false);
                     self.reload_data();
@@ -9694,6 +9789,7 @@ impl App {
                             form.ext_assignee_name = ext.assignee.map(|a| a.1);
                             form.error = Some(errs.join("; "));
                             self.issue_form = Some(form);
+                            self.load_issue_form_data();
                             self.modal = Modal::IssueForm;
                         }
                     }
@@ -11620,6 +11716,27 @@ fn breadcrumb(
         View::MyIssues | View::Inbox | View::Dashboard(_) | View::Settings | View::SessionArchive | View::Shortcuts => {}
     }
     crumbs
+}
+
+/// The open issue form's team's lanes, labels and members: the form can
+/// name a team other than the selected one (its team chip, a sub-issue of
+/// another team's parent, My Issues), whose rows `reload_data` didn't load.
+struct IssueFormData {
+    team_id: String,
+    lanes: Vec<Lane>,
+    labels: Vec<Label>,
+    members: Vec<Member>,
+}
+
+impl IssueFormData {
+    fn load(conn: &rusqlite::Connection, team_id: String) -> Self {
+        Self {
+            lanes: queries::lanes_for_team(conn, &team_id).unwrap_or_default(),
+            labels: queries::labels_for_team(conn, &team_id).unwrap_or_default(),
+            members: queries::members_for_team(conn, &team_id).unwrap_or_default(),
+            team_id,
+        }
+    }
 }
 
 /// Group the team's issue↔label join rows into a per-issue map for the board.

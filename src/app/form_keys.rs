@@ -13,7 +13,7 @@ impl App {
     pub(super) fn form_tab_order(&self) -> Option<Vec<Stop>> {
         let fields = |keys: &[&str]| keys.iter().map(|k| Stop::field(*k)).collect();
         match &self.modal {
-            Modal::IssueForm if self.issue_form.is_some() => Some(issue_form::tab_order()),
+            Modal::IssueForm => self.issue_form.as_ref().map(issue_form::tab_order),
             Modal::ProjectForm if self.project_form.is_some() => Some(projects::tab_order()),
             Modal::RecurringForm => self.recurring_form.as_ref().map(recurring_issue_form::tab_order),
             // The Settings page is a Tab, not a modal: its fields while it shows.
@@ -126,6 +126,10 @@ impl App {
         if menu == MenuId::Issue(issue_form::FormMenu::Project) {
             return scroll.chain(iced::widget::operation::focus(issue_form::project_search_id()));
         }
+        // So is the team menu.
+        if menu == MenuId::Issue(issue_form::FormMenu::Team) {
+            return scroll.chain(iced::widget::operation::focus(issue_form::team_search_id()));
+        }
         scroll
     }
 
@@ -148,6 +152,7 @@ impl App {
                     form.open_menu = Some(which);
                     form.project_level = issue_form::ProjectLevel::Root;
                     form.project_query.clear();
+                    form.team_query.clear();
                 }
             }
             MenuId::Project(which) => {
